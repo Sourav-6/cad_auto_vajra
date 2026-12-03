@@ -1,0 +1,2010 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SolidFlow CAD — 2D-to-3D Modeling Workbench</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg-canvas: #F5F6F8;
+      --bg-surface: #FFFFFF;
+      --bg-subtle: #F9FAFB;
+      --bg-muted: #F1F3F5;
+
+      --border: #E5E7EB;
+      --border-strong: #D1D5DB;
+
+      --ink-primary: #111827;
+      --ink-secondary: #4B5563;
+      --ink-muted: #6B7280;
+      --ink-faint: #9CA3AF;
+
+      --accent: #2563EB;
+      --accent-hover: #1D4ED8;
+      --accent-soft: #EFF6FF;
+      --accent-border: #BFDBFE;
+
+      --ok-text: #15803D;
+      --ok-bg: #F0FDF4;
+      --ok-border: #BBF7D0;
+
+      --warn-text: #B45309;
+      --warn-bg: #FFFBEB;
+      --warn-border: #FDE68A;
+
+      --err-text: #B91C1C;
+      --err-bg: #FEF2F2;
+      --err-border: #FECACA;
+
+      --radius-sm: 6px;
+      --radius-md: 8px;
+      --radius-lg: 12px;
+
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+      --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.04), 0 8px 24px -12px rgba(15, 23, 42, 0.08);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    @keyframes spin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: var(--bg-canvas);
+      color: var(--ink-primary);
+      font-size: 13px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* Top Bar */
+    header {
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border);
+      height: 56px;
+      padding: 0 28px;
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      display: flex;
+      align-items: center;
+    }
+
+    .header-inner {
+      max-width: 1520px;
+      width: 100%;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-mark {
+      width: 30px;
+      height: 30px;
+      border-radius: var(--radius-md);
+      background: var(--ink-primary);
+      color: #FFFFFF;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .brand-text {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+    }
+
+    .brand-name {
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--ink-primary);
+    }
+
+    .brand-sub {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-muted);
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .conn-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--ink-secondary);
+    }
+
+    .conn-pill.online {
+      background: var(--ok-bg);
+      border-color: var(--ok-border);
+      color: var(--ok-text);
+    }
+
+    .conn-pill.standby {
+      background: var(--warn-bg);
+      border-color: var(--warn-border);
+      color: var(--warn-text);
+    }
+
+    .conn-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      flex-shrink: 0;
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      border-radius: var(--radius-sm);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.14s ease;
+      text-decoration: none;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      padding: 7px 13px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .btn:hover:not(:disabled):not(.is-disabled) {
+      background: var(--bg-subtle);
+      border-color: #9CA3AF;
+    }
+
+    .btn:disabled, .btn.is-disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+      pointer-events: none;
+      box-shadow: none;
+    }
+
+    .btn-sm {
+      padding: 5px 10px;
+      font-size: 11.5px;
+      box-shadow: none;
+    }
+
+    .btn-ghost {
+      background: transparent;
+      border-color: transparent;
+      box-shadow: none;
+      color: var(--ink-secondary);
+    }
+
+    .btn-ghost:hover:not(:disabled) {
+      background: var(--bg-muted);
+      border-color: transparent;
+      color: var(--ink-primary);
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #FFFFFF;
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(37, 99, 235, 0.25);
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+
+    /* Workspace Shell */
+    main {
+      max-width: 1520px;
+      width: 100%;
+      margin: 22px auto 36px;
+      padding: 0 28px;
+      flex: 1;
+      display: grid;
+      grid-template-columns: 360px 1fr;
+      gap: 22px;
+      align-items: start;
+    }
+
+    @media (max-width: 1060px) {
+      main {
+        grid-template-columns: 1fr;
+        padding: 0 18px;
+      }
+      header { padding: 0 18px; }
+      .brand-sub { display: none; }
+    }
+
+    .sidebar-stack, .workspace-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      min-width: 0;
+    }
+
+    /* Surface Cards */
+    .surface-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-card);
+      overflow: hidden;
+    }
+
+    .surface-head {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .surface-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-primary);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .surface-badge {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--ink-muted);
+      background: var(--bg-muted);
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+
+    .surface-body {
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* Upload Area */
+    .dropzone {
+      border: 1.5px dashed var(--border-strong);
+      border-radius: var(--radius-md);
+      padding: 16px 14px;
+      text-align: center;
+      background: var(--bg-subtle);
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+    }
+
+    .dropzone:hover, .dropzone.dragover {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .dropzone-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      color: var(--accent);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .dropzone-copy {
+      text-align: left;
+    }
+
+    .dropzone-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink-primary);
+    }
+
+    .dropzone-sub {
+      font-size: 11.5px;
+      color: var(--ink-muted);
+    }
+
+    /* File List */
+    .attachments-tray {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 256px;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+
+    .attachment-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      cursor: pointer;
+      transition: all 0.12s ease;
+    }
+
+    .attachment-card:hover {
+      background: var(--bg-subtle);
+      border-color: var(--border-strong);
+    }
+
+    .attachment-card.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+    }
+
+    .att-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .att-thumb {
+      width: 36px;
+      height: 36px;
+      border-radius: 5px;
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--ink-muted);
+      overflow: hidden;
+    }
+
+    .att-info {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .att-name {
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--ink-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .att-meta {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      color: var(--ink-muted);
+    }
+
+    .att-remove {
+      background: transparent;
+      border: none;
+      color: var(--ink-faint);
+      font-size: 16px;
+      line-height: 1;
+      padding: 4px 6px;
+      cursor: pointer;
+      border-radius: 4px;
+    }
+
+    .att-remove:hover {
+      color: var(--err-text);
+      background: var(--err-bg);
+    }
+
+    /* Unified Tabbed Inspector */
+    .tab-bar {
+      display: flex;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-subtle);
+      padding: 0 12px;
+      gap: 4px;
+    }
+
+    .tab-btn {
+      background: transparent;
+      border: none;
+      border-bottom: 2px solid transparent;
+      padding: 11px 12px;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-muted);
+      cursor: pointer;
+      transition: all 0.12s ease;
+    }
+
+    .tab-btn:hover {
+      color: var(--ink-primary);
+    }
+
+    .tab-btn.active {
+      color: var(--accent);
+      border-bottom-color: var(--accent);
+    }
+
+    .tab-panel {
+      padding: 18px;
+      display: none;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .tab-panel.active {
+      display: flex;
+    }
+
+    .kv-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .kv-box {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 10px 12px;
+    }
+
+    .kv-label {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--ink-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      display: block;
+    }
+
+    .kv-val {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-primary);
+      margin-top: 3px;
+      display: block;
+    }
+
+    .section-micro-label {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--ink-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 6px;
+      display: block;
+    }
+
+    .callout-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .callout-chip {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      font-weight: 500;
+      background: var(--bg-muted);
+      border: 1px solid var(--border);
+      color: var(--ink-primary);
+      padding: 3px 8px;
+      border-radius: 4px;
+    }
+
+    .feature-ol {
+      padding-left: 18px;
+      font-size: 12px;
+      color: var(--ink-secondary);
+      line-height: 1.6;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .preset-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .chip-btn {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      color: var(--ink-secondary);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 5px 10px;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      transition: all 0.12s ease;
+    }
+
+    .chip-btn:hover {
+      background: var(--bg-muted);
+      border-color: var(--border-strong);
+      color: var(--ink-primary);
+    }
+
+    .chip-btn.active {
+      background: var(--ink-primary);
+      border-color: var(--ink-primary);
+      color: #FFFFFF;
+    }
+
+    .textarea, .form-control {
+      width: 100%;
+      padding: 9px 11px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      font-family: inherit;
+      font-size: 12.5px;
+      line-height: 1.5;
+      outline: none;
+    }
+
+    .textarea:focus, .form-control:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+    }
+
+    .input-mono, .code-textarea {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11.5px;
+    }
+
+    .code-textarea {
+      height: 120px;
+      resize: vertical;
+      background: var(--bg-subtle);
+    }
+
+    .segmented {
+      display: inline-flex;
+      background: var(--bg-muted);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .segment-btn {
+      border: none;
+      background: transparent;
+      padding: 5px 10px;
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--ink-secondary);
+      border-radius: 4px;
+      cursor: pointer;
+      transition: all 0.12s ease;
+    }
+
+    .segment-btn.active {
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+    }
+
+    .form-group {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .form-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink-secondary);
+    }
+
+    /* Right Hero Viewport */
+    .viewport-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-card);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      height: 440px;
+    }
+
+    .viewport-toolbar {
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .viewport-meta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .viewport-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--ink-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 440px;
+    }
+
+    .toolbar-controls {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .sheet-nav, .zoom-tools {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .sheet-counter, .zoom-readout {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      color: var(--ink-muted);
+      min-width: 44px;
+      text-align: center;
+    }
+
+    .viewport-stage {
+      flex: 1;
+      position: relative;
+      background-color: #FAFBFD;
+      background-image: radial-gradient(#CBD5E1 1px, transparent 1px);
+      background-size: 20px 20px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      cursor: crosshair;
+    }
+
+    .preview-canvas-img {
+      max-width: 94%;
+      max-height: 340px;
+      object-fit: contain;
+      transition: transform 0.14s ease;
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      box-shadow: 0 8px 24px -8px rgba(15, 23, 42, 0.12);
+    }
+
+    .preview-empty-state {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      color: var(--ink-muted);
+      text-align: center;
+    }
+
+    .hud-coords {
+      position: absolute;
+      bottom: 12px;
+      right: 14px;
+      background: rgba(17, 24, 39, 0.84);
+      color: #F9FAFB;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      pointer-events: none;
+    }
+
+    /* Build Action & Telemetry Dock */
+    .build-dock-top {
+      padding: 18px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .build-action-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex: 1;
+      min-width: 260px;
+    }
+
+    .btn-build-main {
+      padding: 10px 20px;
+      font-size: 13px;
+      font-weight: 600;
+      border-radius: var(--radius-md);
+      white-space: nowrap;
+    }
+
+    .build-action-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .pace-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .pace-caption {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .progress-track {
+      height: 3px;
+      width: 100%;
+      background: var(--bg-muted);
+      overflow: hidden;
+    }
+
+    .progress-bar {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      transition: width 0.25s ease;
+    }
+
+    .metrics-strip {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      border-bottom: 1px solid var(--border);
+    }
+
+    @media (max-width: 720px) {
+      .metrics-strip {
+        grid-template-columns: 1fr 1fr;
+      }
+    }
+
+    .metric-cell {
+      padding: 14px 18px;
+      border-right: 1px solid var(--border);
+      min-width: 0;
+    }
+
+    .metric-cell:last-child {
+      border-right: none;
+    }
+
+    .metric-label {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--ink-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .metric-val {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--ink-primary);
+      margin-top: 4px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Console Section */
+    .console-wrap {
+      background: #0F172A;
+      color: #E2E8F0;
+    }
+
+    .console-bar {
+      background: #162033;
+      padding: 8px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid #1E293B;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      color: #94A3B8;
+    }
+
+    .console-clear {
+      background: transparent;
+      border: 1px solid #334155;
+      color: #CBD5E1;
+      font-family: inherit;
+      font-size: 10.5px;
+      padding: 2px 8px;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+
+    .console-clear:hover {
+      background: #1E293B;
+      color: #FFFFFF;
+    }
+
+    .terminal-body {
+      padding: 12px 18px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11.5px;
+      line-height: 1.6;
+      height: 150px;
+      overflow-y: auto;
+    }
+
+    .log-cherry { color: #93C5FD; }
+    .log-success { color: #4ADE80; }
+    .log-warning { color: #FBBF24; }
+    .log-muted { color: #94A3B8; }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z"/>
+            <path d="M3 7l9 5 9-5"/>
+            <path d="M12 22V12"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">SolidFlow CAD</span>
+          <span class="brand-sub">2D Blueprint to 3D B-Rep Workbench</span>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <div class="conn-pill" id="solidcraftStatus" title="SolidCraft Desktop MCP Connection">
+          <span class="conn-dot"></span>
+          <span id="solidcraftStatusText">Checking SolidCraft...</span>
+        </div>
+        <button class="btn btn-sm" onclick="openOutputDirectory()">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+          </svg>
+          Output Folder
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- LEFT RAIL: Drawings + Tabbed Inspector -->
+    <aside class="sidebar-stack">
+
+      <!-- Card 1: Drawings Queue -->
+      <section class="surface-card">
+        <div class="surface-head">
+          <div class="surface-title">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+              <polyline points="14 2 14 8 20 8"/>
+            </svg>
+            Drawings
+          </div>
+          <span class="surface-badge" id="attachmentCount">0 files</span>
+        </div>
+
+        <div class="surface-body">
+          <div class="dropzone" id="dropzone" onclick="document.getElementById('multiFileInput').click()">
+            <input type="file" id="multiFileInput" style="display: none;" multiple accept=".pdf,.png,.jpg,.jpeg,.svg,.dxf" onchange="handleFilesSelected(event)">
+            <div class="dropzone-icon">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="17 8 12 3 7 8"/>
+                <line x1="12" y1="3" x2="12" y2="15"/>
+              </svg>
+            </div>
+            <div class="dropzone-copy">
+              <div class="dropzone-title">Upload Blueprint</div>
+              <div class="dropzone-sub">PDF, PNG, JPG, or DXF</div>
+            </div>
+          </div>
+
+          <div class="attachments-tray" id="attachmentsTray"></div>
+
+          <div style="display: flex; justify-content: space-between; align-items: center;" id="trayActions">
+            <button class="btn btn-sm" onclick="document.getElementById('multiFileInput').click()">Add File</button>
+            <button class="btn btn-sm btn-ghost" onclick="clearAllAttachments()">Clear All</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Card 2: Unified Tabbed Inspector -->
+      <section class="surface-card">
+        <div class="tab-bar" role="tablist">
+          <button class="tab-btn active" id="tabBtnAnalysis" onclick="switchInspectorTab('analysis')">Analysis</button>
+          <button class="tab-btn" id="tabBtnSpecs" onclick="switchInspectorTab('specs')">Specifications</button>
+          <button class="tab-btn" id="tabBtnScript" onclick="switchInspectorTab('script')">Script &amp; Bridge</button>
+        </div>
+
+        <!-- Tab 1: Blueprint Analysis -->
+        <div class="tab-panel active" id="panelAnalysis">
+          <div id="analysisEmpty" style="font-size: 12px; color: var(--ink-muted);">
+            Select or upload a drawing to inspect extracted measurements and operations.
+          </div>
+
+          <div id="analysisCard" style="display: none; flex-direction: column; gap: 14px;">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;">
+              <div style="min-width: 0;">
+                <div style="font-weight: 600; font-size: 13px; color: var(--ink-primary);" id="analysisTitle">—</div>
+                <div style="font-size: 11px; color: var(--ink-muted); margin-top: 2px;" id="analysisSubtitle">—</div>
+              </div>
+              <span class="surface-badge" id="analysisUnitsTag">MMGS</span>
+            </div>
+
+            <div class="kv-grid">
+              <div class="kv-box">
+                <span class="kv-label">Target Volume</span>
+                <span class="kv-val" id="analysisTargetVol" style="color: var(--accent);">—</span>
+              </div>
+              <div class="kv-box">
+                <span class="kv-label">Origin / Config</span>
+                <span class="kv-val" id="analysisConfig">—</span>
+              </div>
+            </div>
+
+            <div>
+              <span class="section-micro-label">Detected Dimensions</span>
+              <div id="analysisCallouts" class="callout-list"></div>
+            </div>
+
+            <div>
+              <span class="section-micro-label">Planned Operations</span>
+              <ol id="analysisFeaturesList" class="feature-ol"></ol>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Specifications & Templates -->
+        <div class="tab-panel" id="panelSpecs">
+          <div>
+            <span class="section-micro-label">Quick Part Templates</span>
+            <div class="preset-chips">
+              <button type="button" class="chip-btn" onclick="applyPreset('cswa_10_9b', this)">CSWA 10.9B</button>
+              <button type="button" class="chip-btn" onclick="applyPreset('cswa_1_1', this)">CSWA 1.1</button>
+              <button type="button" class="chip-btn" onclick="applyPreset('cswa_1_3', this)">CSWA 1.3</button>
+              <button type="button" class="chip-btn" onclick="applyPreset('packer', this)">Packer Plate</button>
+              <button type="button" class="chip-btn" onclick="applyPreset('flange', this)">Flange</button>
+              <button type="button" class="chip-btn" onclick="applyPreset('bracket', this)">L-Bracket</button>
+              <button type="button" class="chip-btn" onclick="applyPreset('enclosure', this)">Enclosure</button>
+              <button type="button" class="chip-btn" onclick="applyPreset('shaft', this)">Drive Shaft</button>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="designPrompt">Dimension Notes / Specification</label>
+            <textarea
+              class="textarea"
+              id="designPrompt"
+              rows="4"
+              placeholder="Optional dimension notes, e.g. 'Length 120mm, width 60mm, thickness 12mm' or leave populated from selected drawing."
+            ></textarea>
+          </div>
+
+          <div style="display: flex; justify-content: space-between; align-items: center;">
+            <span style="font-size: 11px; color: var(--ink-muted);">Applies scale or text-driven geometry</span>
+            <button class="btn btn-sm btn-ghost" onclick="document.getElementById('designPrompt').value=''; clearPresetActive();">Clear</button>
+          </div>
+        </div>
+
+        <!-- Tab 3: Script & Bridge -->
+        <div class="tab-panel" id="panelScript">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+            <div class="segmented" style="width: 100%;">
+              <button class="segment-btn active" style="flex: 1;" id="tabOpenCode" onclick="switchAgentTab('opencode')">Local Bridge</button>
+              <button class="segment-btn" style="flex: 1;" id="tabChatGPT" onclick="switchAgentTab('chatgpt')">Raw JSON Script</button>
+            </div>
+          </div>
+
+          <div id="opencodePane" style="display: flex; flex-direction: column; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label" for="modelSelect">Pipeline Profile</label>
+              <select class="form-control" id="modelSelect">
+                <option value="qwen2.5-coder-32b" selected>Standard CAD Pipeline</option>
+                <option value="deepseek-coder-v2">DeepSeek Coder V2</option>
+                <option value="codellama-70b">CodeLlama 70B</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="endpointInput">Bridge Endpoint</label>
+              <input type="text" class="form-control input-mono" id="endpointInput" value="http://127.0.0.1:4096">
+            </div>
+
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+              <span style="font-size: 11.5px; color: var(--ink-muted);" id="pingStatusText">Bridge standby</span>
+              <button class="btn btn-sm" onclick="pingOpenCode()">Test Connection</button>
+            </div>
+          </div>
+
+          <div id="chatgptPane" style="display: none; flex-direction: column; gap: 10px;">
+            <div style="display: flex; gap: 8px;">
+              <button class="btn btn-sm" style="flex: 1;" onclick="copyChatGPTSystemPrompt()">Copy Schema</button>
+              <button class="btn btn-sm" style="flex: 1;" onclick="loadExampleChatGPTCode()">Load Sample</button>
+            </div>
+
+            <textarea class="textarea code-textarea" id="chatgptCodeInput" placeholder="Paste SolidCraft JSON command array here..."></textarea>
+
+            <div style="display: flex; gap: 8px;">
+              <button class="btn btn-primary btn-sm" style="flex: 1.6;" id="btnRunChatGPT" onclick="executeChatGPTCode()">Execute Script</button>
+              <button class="btn btn-sm btn-ghost" style="flex: 0.6;" onclick="document.getElementById('chatgptCodeInput').value=''">Clear</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </aside>
+
+    <!-- RIGHT WORKSPACE: Hero 2D Viewport + Execution Dock -->
+    <div class="workspace-stack">
+
+      <!-- 2D Drawing Viewport -->
+      <section class="viewport-card">
+        <div class="viewport-toolbar">
+          <div class="viewport-meta">
+            <span class="viewport-title" id="previewTitle">No drawing selected</span>
+            <span class="surface-badge" id="sheetCounter">0 / 0</span>
+          </div>
+
+          <div class="toolbar-controls">
+            <div class="sheet-nav">
+              <button class="btn btn-sm" id="btnPrevSheet" onclick="navSheet(-1)" disabled>Prev</button>
+              <button class="btn btn-sm" id="btnNextSheet" onclick="navSheet(1)" disabled>Next</button>
+            </div>
+
+            <div class="zoom-tools">
+              <button class="btn btn-sm" onclick="zoom(0.8)">-</button>
+              <span class="zoom-readout" id="zoomReadout">100%</span>
+              <button class="btn btn-sm" onclick="zoom(1.2)">+</button>
+              <button class="btn btn-sm" onclick="resetZoom()">Fit</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="viewport-stage" id="previewStage" onmousemove="updateCoords(event)">
+          <div class="preview-empty-state" id="emptyPreview">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+              <rect x="3" y="3" width="18" height="18" rx="2"/>
+              <circle cx="8.5" cy="8.5" r="1.5"/>
+              <polyline points="21 15 16 10 5 21"/>
+            </svg>
+            <div style="font-size: 13px; font-weight: 600; color: var(--ink-primary);">No Drawing Loaded</div>
+            <div style="font-size: 12px;">Select a sheet from the left rail or upload a PDF/image.</div>
+          </div>
+
+          <img src="" alt="2D Blueprint Preview" class="preview-canvas-img" id="previewImg" style="display: none;">
+          <div class="hud-coords" id="coordsReadout">U 0.00  V 0.00</div>
+        </div>
+      </section>
+
+      <!-- Execution, Telemetry & Exports Dock -->
+      <section class="surface-card">
+        <div class="build-dock-top">
+          <div class="build-action-left">
+            <button class="btn btn-primary btn-build-main" id="btnBuild" onclick="triggerBuild()">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                <polygon points="5 3 19 12 5 21 5 3"/>
+              </svg>
+              Build 3D Model in SolidCraft
+            </button>
+
+            <div class="pace-group">
+              <span class="pace-caption">Pace</span>
+              <div class="segmented" role="group" aria-label="Build pace">
+                <button type="button" class="segment-btn" data-pace="0.5" onclick="setPace(0.5, this)">0.5x</button>
+                <button type="button" class="segment-btn active" data-pace="1.0" onclick="setPace(1.0, this)">1.0x</button>
+                <button type="button" class="segment-btn" data-pace="2.0" onclick="setPace(2.0, this)">2.0x</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="build-action-right">
+            <a class="btn btn-sm is-disabled" id="btnDownloadStep" download="model.step">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="7 10 12 15 17 10"/>
+                <line x1="12" y1="15" x2="12" y2="3"/>
+              </svg>
+              Export .STEP
+            </a>
+            <a class="btn btn-sm is-disabled" id="btnDownloadSc" download="model.sc">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                <polyline points="14 2 14 8 20 8"/>
+              </svg>
+              Export .SC
+            </a>
+          </div>
+        </div>
+
+        <div class="progress-track">
+          <div class="progress-bar" id="progressBar"></div>
+        </div>
+
+        <div class="metrics-strip">
+          <div class="metric-cell">
+            <div class="metric-label">Status</div>
+            <div class="metric-val" id="metricStatus">Idle</div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-label">Active Part</div>
+            <div class="metric-val" id="metricPart" title="Active Model">—</div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-label">Measured Volume</div>
+            <div class="metric-val" id="metricVolume">—</div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-label">Operations</div>
+            <div class="metric-val" id="metricFeatures">—</div>
+          </div>
+        </div>
+
+        <div class="console-wrap">
+          <div class="console-bar">
+            <span>Build Console &middot; SolidCraft MCP 127.0.0.1:27878</span>
+            <button type="button" class="console-clear" onclick="document.getElementById('terminalLog').innerHTML=''">Clear Log</button>
+          </div>
+          <div class="terminal-body" id="terminalLog"></div>
+        </div>
+      </section>
+
+    </div>
+  </main>
+
+  <script>
+    let attachedFiles = [
+      {
+        id: 'att_cswa_8_13',
+        name: 'PracticeProblems_8_13_ENG.pdf',
+        size: 722130,
+        type: 'application/pdf',
+        previewUrl: '/uploads/PracticeProblems_8_13_ENG.pdf.png',
+        dataUrl: '/uploads/PracticeProblems_8_13_ENG.pdf.png',
+        detectedTitle: 'SolidWorks CSWA 8.13 Revolved Mug (Vol: 142,312 mm³)'
+      },
+      {
+        id: 'att_cswa_8_9',
+        name: 'PracticeProblems_8_9_ENG.pdf',
+        size: 637165,
+        type: 'application/pdf',
+        previewUrl: '/uploads/drawing_8_9.png',
+        dataUrl: '/uploads/drawing_8_9.png',
+        detectedTitle: 'SolidWorks CSWA 8.9 Lofted Cap (Vol: 3,476 mm³)'
+      },
+      {
+        id: 'att_cswa_10_10c',
+        name: 'PracticeProblems_10_10C_ENG.pdf',
+        size: 160402,
+        type: 'application/pdf',
+        previewUrl: '/uploads/drawing_10_10c.png',
+        dataUrl: '/uploads/drawing_10_10c.png',
+        detectedTitle: 'SolidWorks CSWA 10.10C Electronics Cover Plate (Vol: 103,051 mm³)'
+      },
+      {
+        id: 'att_cswa_8_8',
+        name: 'PracticeProblems_8_8_ENG.pdf',
+        size: 630008,
+        type: 'application/pdf',
+        previewUrl: '/uploads/drawing_8_8.png',
+        dataUrl: '/uploads/drawing_8_8.png',
+        detectedTitle: 'SolidWorks CSWA 8.8 Lofted Clevis Yoke (Vol: 88,897 mm³)'
+      },
+      {
+        id: 'att_cswa_10_9b',
+        name: 'PracticeProblems_10_9B_ENG.pdf',
+        size: 661797,
+        type: 'application/pdf',
+        previewUrl: '/uploads/PracticeProblems_10_9B_ENG.pdf.png',
+        dataUrl: '/uploads/PracticeProblems_10_9B_ENG.pdf.png',
+        detectedTitle: 'SolidWorks CSWA 10.9B Bicycle Pedal (Vol: 42,139 mm³)'
+      },
+      {
+        id: 'att_cswa_1_1',
+        name: 'PracticeProblems_1_1_ENG.pdf',
+        size: 631405,
+        type: 'application/pdf',
+        previewUrl: '/uploads/PracticeProblems_1_1_ENG.pdf.png',
+        dataUrl: '/uploads/PracticeProblems_1_1_ENG.pdf.png',
+        detectedTitle: 'SolidWorks CSWA 1.1 Stepped Block (Vol: 72,593 mm³)'
+      },
+      {
+        id: 'att_cswa_1_3',
+        name: 'PracticeProblems_1_3_ENG.pdf',
+        size: 637937,
+        type: 'application/pdf',
+        previewUrl: '/uploads/PracticeProblems_1_3_ENG.pdf.png',
+        dataUrl: '/uploads/PracticeProblems_1_3_ENG.pdf.png',
+        detectedTitle: 'SolidWorks CSWA 1.3 Pivot Arm (Vol: 16,268 mm³)'
+      },
+      {
+        id: 'att_a1012117000',
+        name: 'A1012117000.pdf',
+        size: 3300384,
+        type: 'application/pdf',
+        previewUrl: '/uploads/A1012117000.pdf.png',
+        dataUrl: '/uploads/A1012117000.pdf.png',
+        detectedTitle: 'Baker Hughes A1012117000 RCX Base Plate (11.00x5.00x0.91 in)'
+      },
+      {
+        id: 'att_a1012118000',
+        name: 'A1012118000.pdf',
+        size: 101343,
+        type: 'application/pdf',
+        previewUrl: '/uploads/A1012118000.pdf.png',
+        dataUrl: '/uploads/A1012118000.pdf.png',
+        detectedTitle: 'Packer Assembly A1012118000 (11.00x5.00 in)'
+      }
+    ];
+
+    let currentPreviewIndex = 0;
+    let currentScale = 1.0;
+    let buildSpeed = 1.0;
+    let eventSource = null;
+
+    const DEFAULT_BUILD_BTN_HTML = `
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+        <polygon points="5 3 19 12 5 21 5 3"/>
+      </svg>
+      Build 3D Model in SolidCraft
+    `;
+
+    const dropzone = document.getElementById('dropzone');
+    dropzone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropzone.classList.add('dragover');
+    });
+    dropzone.addEventListener('dragleave', () => {
+      dropzone.classList.remove('dragover');
+    });
+    dropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('dragover');
+      if (e.dataTransfer.files.length > 0) {
+        processFiles(Array.from(e.dataTransfer.files));
+      }
+    });
+
+    function switchInspectorTab(tabName) {
+      const mapping = {
+        analysis: ['tabBtnAnalysis', 'panelAnalysis'],
+        specs: ['tabBtnSpecs', 'panelSpecs'],
+        script: ['tabBtnScript', 'panelScript']
+      };
+      Object.entries(mapping).forEach(([key, [btnId, panelId]]) => {
+        document.getElementById(btnId).classList.toggle('active', key === tabName);
+        document.getElementById(panelId).classList.toggle('active', key === tabName);
+      });
+    }
+
+    function setPace(val, el) {
+      buildSpeed = val;
+      document.querySelectorAll('.pace-group .segment-btn').forEach(b => b.classList.remove('active'));
+      if (el) el.classList.add('active');
+    }
+
+    function handleFilesSelected(e) {
+      if (e.target.files.length > 0) {
+        processFiles(Array.from(e.target.files));
+      }
+    }
+
+    function processFiles(files) {
+      files.forEach((file) => {
+        const fileObj = {
+          id: 'att_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
+          name: file.name,
+          size: file.size,
+          type: file.type,
+          dataUrl: null,
+          previewUrl: null,
+          detectedTitle: null
+        };
+
+        const reader = new FileReader();
+        reader.onload = function(evt) {
+          fileObj.dataUrl = evt.target.result;
+          renderAttachmentsTray();
+
+          fetch('/api/upload', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              files: [{
+                name: file.name,
+                type: file.type,
+                data: evt.target.result
+              }]
+            })
+          }).then(res => res.json()).then(data => {
+            if (data.ok && data.saved && data.saved.length > 0) {
+              const item = data.saved[0];
+              fileObj.uploadedName = item.name;
+              fileObj.previewUrl = item.preview_url;
+              fileObj.detectedTitle = item.detected_title;
+              if (item.preview_url) {
+                fileObj.dataUrl = item.preview_url;
+              }
+
+              appendLog(`[UPLOAD] ${item.name} -> ${item.detected_title || 'Ready'} (${item.feature_count || 0} ops)`, 'success');
+
+              const promptInput = document.getElementById('designPrompt');
+              if (promptInput) {
+                promptInput.value = item.detected_title || `Drawing: ${item.name}`;
+              }
+
+              const idx = attachedFiles.indexOf(fileObj);
+              if (idx !== -1) {
+                selectPreview(idx);
+              }
+              renderAttachmentsTray();
+            } else {
+              appendLog(`[ERROR] Upload failed: ${data.error || 'Unknown error'}`, 'warning');
+            }
+          }).catch(err => {
+            appendLog(`[ERROR] Upload request failed: ${err.message}`, 'warning');
+          });
+        };
+        reader.readAsDataURL(file);
+        attachedFiles.unshift(fileObj);
+      });
+
+      appendLog(`[UPLOAD] Processing ${files.length} drawing file(s)...`, 'muted');
+      selectPreview(0);
+      renderAttachmentsTray();
+    }
+
+    function renderAttachmentsTray() {
+      const tray = document.getElementById('attachmentsTray');
+      tray.innerHTML = '';
+
+      document.getElementById('attachmentCount').innerText = `${attachedFiles.length} file${attachedFiles.length === 1 ? '' : 's'}`;
+      document.getElementById('trayActions').style.display = attachedFiles.length > 0 ? 'flex' : 'none';
+
+      attachedFiles.forEach((file, index) => {
+        const card = document.createElement('div');
+        card.className = 'attachment-card' + (index === currentPreviewIndex ? ' active' : '');
+        card.onclick = (e) => {
+          if (!e.target.classList.contains('att-remove')) {
+            selectPreview(index);
+          }
+        };
+
+        const sizeFormatted = (file.size / 1024).toFixed(1) + ' KB';
+        const thumbSrc = file.previewUrl || file.dataUrl || (file.name.toLowerCase().endsWith('.pdf') ? `/uploads/${file.name}.png` : null);
+
+        const left = document.createElement('div');
+        left.className = 'att-left';
+
+        const thumb = document.createElement('div');
+        thumb.className = 'att-thumb';
+        if (thumbSrc) {
+          const img = document.createElement('img');
+          img.src = thumbSrc;
+          img.alt = file.name;
+          img.style.cssText = 'width:100%;height:100%;object-fit:cover;';
+          thumb.appendChild(img);
+        } else {
+          thumb.textContent = file.name.toLowerCase().endsWith('.pdf') ? 'PDF' : 'IMG';
+        }
+
+        const info = document.createElement('div');
+        info.className = 'att-info';
+
+        const nameEl = document.createElement('span');
+        nameEl.className = 'att-name';
+        nameEl.title = file.name;
+        nameEl.textContent = file.name;
+
+        const metaEl = document.createElement('span');
+        metaEl.className = 'att-meta';
+        metaEl.textContent = sizeFormatted;
+
+        info.append(nameEl, metaEl);
+        left.append(thumb, info);
+
+        const removeBtn = document.createElement('button');
+        removeBtn.className = 'att-remove';
+        removeBtn.title = 'Remove';
+        removeBtn.textContent = '×';
+        removeBtn.onclick = (e) => {
+          e.stopPropagation();
+          removeAttachment(index);
+        };
+
+        card.append(left, removeBtn);
+        tray.appendChild(card);
+      });
+
+      updateNavControls();
+    }
+
+    function selectPreview(index) {
+      if (index < 0 || index >= attachedFiles.length) return;
+      currentPreviewIndex = index;
+      const file = attachedFiles[index];
+
+      document.getElementById('previewTitle').innerText = file.name;
+      document.getElementById('sheetCounter').innerText = `${index + 1} / ${attachedFiles.length}`;
+
+      const img = document.getElementById('previewImg');
+      const empty = document.getElementById('emptyPreview');
+      const src = file.previewUrl || file.dataUrl || (file.name.toLowerCase().endsWith('.pdf') ? `/uploads/${file.name}.png` : null);
+
+      if (src) {
+        img.src = src;
+        img.style.display = 'block';
+        empty.style.display = 'none';
+      } else {
+        img.style.display = 'none';
+        empty.style.display = 'flex';
+      }
+
+      const promptInput = document.getElementById('designPrompt');
+      if (promptInput) {
+        promptInput.value = file.detectedTitle || `Drawing: ${file.name}`;
+      }
+
+      fetchBlueprintAnalysis(file.uploadedName || file.name);
+      resetZoom();
+      renderAttachmentsTray();
+    }
+
+    async function fetchBlueprintAnalysis(filename) {
+      const card = document.getElementById('analysisCard');
+      const empty = document.getElementById('analysisEmpty');
+      if (!card || !filename) return;
+
+      try {
+        const resp = await fetch(`/api/analyze?filename=${encodeURIComponent(filename)}`);
+        const data = await resp.json();
+        if (data && data.ok) {
+          card.style.display = 'flex';
+          if (empty) empty.style.display = 'none';
+          document.getElementById('analysisTitle').innerText = data.title || filename;
+          document.getElementById('analysisSubtitle').innerText = data.problem_id ? `Problem ID: ${data.problem_id}` : (data.filename || '');
+          document.getElementById('analysisUnitsTag').innerText = data.units || 'MMGS';
+
+          document.getElementById('analysisTargetVol').innerText = data.target_vol
+            ? `${Number(data.target_vol).toLocaleString(undefined, { maximumFractionDigits: 1 })} mm³`
+            : 'Unspecified';
+
+          const intentText = data.active_config || (data.design_intent && data.design_intent.length > 0 ? data.design_intent[0] : 'Standard Origin');
+          document.getElementById('analysisConfig').innerText = intentText;
+
+          const calloutsContainer = document.getElementById('analysisCallouts');
+          calloutsContainer.innerHTML = '';
+          if (data.callouts && data.callouts.length > 0) {
+            data.callouts.forEach(val => {
+              const tag = document.createElement('span');
+              tag.className = 'callout-chip';
+              tag.innerText = `${val} ${data.units === 'IPS' ? 'in' : 'mm'}`;
+              calloutsContainer.appendChild(tag);
+            });
+          } else {
+            calloutsContainer.innerHTML = '<span style="font-size:11.5px; color:var(--ink-muted);">Contour geometry extraction</span>';
+          }
+
+          const featuresList = document.getElementById('analysisFeaturesList');
+          featuresList.innerHTML = '';
+          if (data.features && data.features.length > 0) {
+            data.features.forEach(f => {
+              const li = document.createElement('li');
+              li.innerText = f;
+              featuresList.appendChild(li);
+            });
+          }
+
+          appendLog(`[ANALYZER] ${data.title} (${data.feature_count} ops)`, 'muted');
+        }
+      } catch (err) {
+        console.warn('Blueprint analysis fetch error:', err);
+      }
+    }
+
+    function navSheet(direction) {
+      const target = currentPreviewIndex + direction;
+      if (target >= 0 && target < attachedFiles.length) {
+        selectPreview(target);
+      }
+    }
+
+    function updateNavControls() {
+      const prevBtn = document.getElementById('btnPrevSheet');
+      const nextBtn = document.getElementById('btnNextSheet');
+
+      if (attachedFiles.length <= 1) {
+        prevBtn.disabled = true;
+        nextBtn.disabled = true;
+      } else {
+        prevBtn.disabled = currentPreviewIndex <= 0;
+        nextBtn.disabled = currentPreviewIndex >= attachedFiles.length - 1;
+      }
+
+      if (attachedFiles.length === 0) {
+        document.getElementById('sheetCounter').innerText = '0 / 0';
+        document.getElementById('previewTitle').innerText = 'No drawing selected';
+        document.getElementById('previewImg').style.display = 'none';
+        document.getElementById('emptyPreview').style.display = 'flex';
+        document.getElementById('analysisCard').style.display = 'none';
+        const empty = document.getElementById('analysisEmpty');
+        if (empty) empty.style.display = 'block';
+      }
+    }
+
+    function removeAttachment(index) {
+      attachedFiles.splice(index, 1);
+      if (currentPreviewIndex >= attachedFiles.length) {
+        currentPreviewIndex = attachedFiles.length - 1;
+      }
+      if (currentPreviewIndex >= 0) {
+        selectPreview(currentPreviewIndex);
+      } else {
+        currentPreviewIndex = -1;
+        renderAttachmentsTray();
+      }
+    }
+
+    function clearAllAttachments() {
+      attachedFiles = [];
+      currentPreviewIndex = -1;
+      const promptInput = document.getElementById('designPrompt');
+      if (promptInput && promptInput.value.startsWith('Drawing: ')) {
+        promptInput.value = '';
+      }
+      renderAttachmentsTray();
+      appendLog('[ATTACH] Cleared drawing queue.', 'muted');
+    }
+
+    function zoom(factor) {
+      currentScale = Math.min(4.0, Math.max(0.4, currentScale * factor));
+      document.getElementById('previewImg').style.transform = `scale(${currentScale})`;
+      document.getElementById('zoomReadout').innerText = `${Math.round(currentScale * 100)}%`;
+    }
+
+    function resetZoom() {
+      currentScale = 1.0;
+      document.getElementById('previewImg').style.transform = 'scale(1.0)';
+      document.getElementById('zoomReadout').innerText = '100%';
+    }
+
+    function updateCoords(e) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const u = ((e.clientX - rect.left) / rect.width).toFixed(2);
+      const v = ((rect.height - (e.clientY - rect.top)) / rect.height).toFixed(2);
+      document.getElementById('coordsReadout').innerText = `U ${u}  V ${v}`;
+    }
+
+    function appendLog(msg, type = 'muted') {
+      const log = document.getElementById('terminalLog');
+      const div = document.createElement('div');
+      div.className = 'log-' + type;
+      div.innerText = msg;
+      log.appendChild(div);
+      log.scrollTop = log.scrollHeight;
+    }
+
+    async function refreshStatus() {
+      const pill = document.getElementById('solidcraftStatus');
+      const label = document.getElementById('solidcraftStatusText');
+      try {
+        const res = await fetch('/api/status');
+        const data = await res.json();
+        const sc = data.solidcraft || {};
+        if (sc.connected) {
+          pill.className = 'conn-pill online';
+          label.innerText = 'SolidCraft :27878 Connected';
+        } else {
+          pill.className = 'conn-pill standby';
+          label.innerText = 'SolidCraft Headless';
+        }
+      } catch (e) {
+        pill.className = 'conn-pill standby';
+        label.innerText = 'Server Offline';
+      }
+    }
+
+    async function pingOpenCode() {
+      const statusText = document.getElementById('pingStatusText');
+      const model = document.getElementById('modelSelect').value;
+      statusText.innerText = 'Testing...';
+
+      try {
+        const res = await fetch('/api/test_opencode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ host: '127.0.0.1', port: 4096, model: model })
+        });
+        const data = await res.json();
+        statusText.innerText = data.is_live ? `Connected (${data.latency_ms} ms)` : 'Bridge Standby (127.0.0.1:4096)';
+        appendLog(`[BRIDGE] ${data.message}`, data.is_live ? 'success' : 'muted');
+      } catch (e) {
+        statusText.innerText = 'Unavailable';
+        appendLog('[BRIDGE] Connection test failed.', 'warning');
+      }
+    }
+
+    function applyPreset(type, el) {
+      clearPresetActive();
+      if (el) el.classList.add('active');
+      const promptInput = document.getElementById('designPrompt');
+      if (type === 'cswa_10_9b') {
+        promptInput.value = 'SolidWorks CSWA 10.9B Bicycle Pedal Body (83.5x72x16.5mm, dia 14mm boss, 3 pockets, Vol: 42,139 mm³)';
+      } else if (type === 'cswa_1_1') {
+        promptInput.value = 'SolidWorks CSWA 1.1 Stepped Block (60x30x28mm base, 75mm pillar, 50mm & 38mm steps, dia 12mm hole, Vol: 72,593 mm³)';
+      } else if (type === 'cswa_1_3') {
+        promptInput.value = 'SolidWorks CSWA 1.3 Pivot Arm (OD 32mm / ID 20mm boss, 38mm center dist, 24mm pin, dia 6mm hole, Vol: 16,268 mm³)';
+      } else if (type === 'flange') {
+        promptInput.value = 'Circular mounting flange OD 110mm, ID 35mm, 4 bolt holes M8 on 75mm PCD with 15mm raised hub';
+      } else if (type === 'bracket') {
+        promptInput.value = 'L-bracket 85x60mm base, 65mm upright flange, 8mm thickness with 2 counterbore mounting slots';
+      } else if (type === 'enclosure') {
+        promptInput.value = 'Machined electronics enclosure box 120x80x40mm with 5mm wall pocket and 4 corner standoff bosses';
+      } else if (type === 'shaft') {
+        promptInput.value = 'Stepped drive shaft 150mm length, 45mm drive journal, 28mm bearing seats, 20mm threaded stem with 6x30mm keyway';
+      } else if (type === 'packer') {
+        promptInput.value = 'Packer base plate 11.0x5.0x0.91 inch with dual pockets, bore chambers, and 18 fastener holes';
+      }
+      appendLog(`[SPEC] Loaded ${type.toUpperCase()} specification.`, 'muted');
+    }
+
+    function clearPresetActive() {
+      document.querySelectorAll('.chip-btn').forEach(btn => btn.classList.remove('active'));
+    }
+
+    function setExports(stepUrl, scUrl) {
+      const stepBtn = document.getElementById('btnDownloadStep');
+      const scBtn = document.getElementById('btnDownloadSc');
+      if (stepBtn && stepUrl) {
+        stepBtn.href = stepUrl;
+        stepBtn.setAttribute('download', stepUrl.split('/').pop());
+        stepBtn.classList.remove('is-disabled');
+      }
+      if (scBtn && scUrl) {
+        scBtn.href = scUrl;
+        scBtn.setAttribute('download', scUrl.split('/').pop());
+        scBtn.classList.remove('is-disabled');
+      }
+    }
+
+    function triggerBuild() {
+      const btn = document.getElementById('btnBuild');
+      btn.disabled = true;
+      btn.innerHTML = `<span style="display:inline-block; animation: spin 1s infinite linear;">↻</span> Building in SolidCraft...`;
+
+      const model = document.getElementById('modelSelect').value;
+      const bar = document.getElementById('progressBar');
+      bar.style.width = '5%';
+
+      const metricStatus = document.getElementById('metricStatus');
+      if (metricStatus) {
+        metricStatus.style.color = 'var(--accent)';
+        metricStatus.innerText = 'Building';
+      }
+
+      const promptInput = document.getElementById('designPrompt');
+      let prompt = promptInput ? promptInput.value.trim() : '';
+
+      let filename = '';
+      if (attachedFiles.length > 0 && currentPreviewIndex >= 0 && currentPreviewIndex < attachedFiles.length) {
+        const activeFile = attachedFiles[currentPreviewIndex];
+        filename = activeFile.uploadedName || activeFile.name || '';
+        if (!prompt && filename) {
+          prompt = activeFile.detectedTitle || filename;
+        }
+      }
+
+      let customCode = '';
+      const chatgptInput = document.getElementById('chatgptCodeInput');
+      if (chatgptInput && chatgptInput.value.trim() && document.getElementById('chatgptPane').style.display !== 'none') {
+        customCode = chatgptInput.value.trim();
+      }
+
+      const targetDesc = filename || prompt || 'Custom CAD Model';
+      appendLog(`[BUILD] Starting SolidCraft build for "${targetDesc}"`, 'cherry');
+
+      const sseUrl = `/api/stream_build?model=${encodeURIComponent(model)}&speed=${encodeURIComponent(buildSpeed)}&prompt=${encodeURIComponent(prompt)}&filename=${encodeURIComponent(filename)}&custom_code=${encodeURIComponent(customCode)}`;
+
+      try {
+        if (eventSource) eventSource.close();
+        eventSource = new EventSource(sseUrl);
+
+        eventSource.onmessage = function(event) {
+          try {
+            const data = JSON.parse(event.data);
+            if (data.type === 'log') {
+              appendLog(data.text, data.level || 'muted');
+            } else if (data.type === 'feature') {
+              bar.style.width = data.pct + '%';
+            } else if (data.type === 'complete') {
+              bar.style.width = '100%';
+              btn.disabled = false;
+              btn.innerHTML = DEFAULT_BUILD_BTN_HTML;
+              if (data.ok === false) {
+                if (metricStatus) {
+                  metricStatus.style.color = 'var(--err-text)';
+                  metricStatus.innerText = 'Failed';
+                }
+                appendLog(`[ERROR] ${data.error || 'Build failed'}`, 'warning');
+                eventSource.close();
+                eventSource = null;
+                return;
+              }
+
+              setExports(data.step_url, data.sc_url);
+
+              const metricPart = document.getElementById('metricPart');
+              const metricFeatures = document.getElementById('metricFeatures');
+              const metricVolume = document.getElementById('metricVolume');
+              if (metricPart && data.part_name) metricPart.innerText = data.part_name.split('(')[0].trim();
+              if (metricFeatures && data.features) metricFeatures.innerText = `${data.features} ops`;
+              if (metricVolume && data.volume_mm3) metricVolume.innerText = `${Number(data.volume_mm3).toLocaleString(undefined, { maximumFractionDigits: 1 })} mm³`;
+              if (metricStatus) {
+                metricStatus.style.color = data.closed === false ? 'var(--warn-text)' : 'var(--ok-text)';
+                metricStatus.innerText = data.closed === false ? 'Open Shell' : 'Watertight';
+              }
+
+              appendLog(`[DONE] ${data.part_name} exported (.sc / .step).`, 'success');
+
+              eventSource.close();
+              eventSource = null;
+            }
+          } catch (e) {
+            console.error('SSE parse error:', e);
+          }
+        };
+
+        eventSource.onerror = function() {
+          if (eventSource) eventSource.close();
+          eventSource = null;
+          fallbackDirectBuild();
+        };
+
+      } catch (err) {
+        fallbackDirectBuild();
+      }
+    }
+
+    async function fallbackDirectBuild() {
+      const btn = document.getElementById('btnBuild');
+      const bar = document.getElementById('progressBar');
+      const metricStatus = document.getElementById('metricStatus');
+      bar.style.width = '50%';
+
+      const promptInput = document.getElementById('designPrompt');
+      const prompt = promptInput ? promptInput.value.trim() : '';
+      const filename = (attachedFiles.length > 0 && currentPreviewIndex >= 0 && currentPreviewIndex < attachedFiles.length)
+        ? (attachedFiles[currentPreviewIndex].uploadedName || attachedFiles[currentPreviewIndex].name)
+        : '';
+
+      try {
+        const res = await fetch('/api/build', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: document.getElementById('modelSelect').value,
+            prompt: prompt,
+            filename: filename
+          })
+        });
+        const data = await res.json();
+        bar.style.width = '100%';
+        btn.disabled = false;
+        btn.innerHTML = DEFAULT_BUILD_BTN_HTML;
+        appendLog(`[DONE] ${data.message}`, 'success');
+
+        setExports(data.step_url, data.sc_url);
+
+        const metricPart = document.getElementById('metricPart');
+        const metricFeatures = document.getElementById('metricFeatures');
+        const metricVolume = document.getElementById('metricVolume');
+        if (metricPart && data.part_name) metricPart.innerText = data.part_name.split('(')[0].trim();
+        if (metricFeatures && data.features) metricFeatures.innerText = `${data.features} ops`;
+        if (metricVolume && data.volume_mm3) metricVolume.innerText = `${Number(data.volume_mm3).toLocaleString(undefined, { maximumFractionDigits: 1 })} mm³`;
+        if (metricStatus) {
+          metricStatus.style.color = data.closed === false ? 'var(--warn-text)' : 'var(--ok-text)';
+          metricStatus.innerText = data.closed === false ? 'Open Shell' : 'Watertight';
+        }
+      } catch (e) {
+        btn.disabled = false;
+        btn.innerHTML = DEFAULT_BUILD_BTN_HTML;
+        if (metricStatus) {
+          metricStatus.style.color = 'var(--err-text)';
+          metricStatus.innerText = 'Failed';
+        }
+        appendLog(`[ERROR] Build failed: ${e.message}`, 'warning');
+      }
+    }
+
+    function switchAgentTab(tab) {
+      const tabOpenCode = document.getElementById('tabOpenCode');
+      const tabChatGPT = document.getElementById('tabChatGPT');
+      const opencodePane = document.getElementById('opencodePane');
+      const chatgptPane = document.getElementById('chatgptPane');
+
+      if (tab === 'chatgpt') {
+        tabOpenCode.classList.remove('active');
+        tabChatGPT.classList.add('active');
+        opencodePane.style.display = 'none';
+        chatgptPane.style.display = 'flex';
+      } else {
+        tabChatGPT.classList.remove('active');
+        tabOpenCode.classList.add('active');
+        chatgptPane.style.display = 'none';
+        opencodePane.style.display = 'flex';
+      }
+    }
+
+    function copyChatGPTSystemPrompt() {
+      const activeDrawingName = currentPreviewIndex >= 0 ? attachedFiles[currentPreviewIndex].name : '2D Technical Drawing';
+      const promptText = `Target drawing: ${activeDrawingName}
+
+Generate a JSON array of SolidCraft MCP commands:
+- parameters.add: {"name": string, "expression": string}
+- sketch.create: {"plane": "XY"|"YZ"|"XZ", "name": string, "offset"?: string|number}
+- sketch.rectangle.rounded: {"p0": [x, y], "p1": [x, y], "radius": string|number}
+- sketch.circle.center: {"center": [x, y], "radius": string|number}
+- sketch.finish: {}
+- solid.extrude: {"distance": string|number, "operation"?: "new"|"join"|"cut", "name": string}
+- solid.cylinder: {"base": [x, y, z], "diameter": string|number, "height": string|number, "operation"?: "cut"|"new", "name": string}
+- solid.box: {"center": [x, y, z], "length": string|number, "width": string|number, "height": string|number, "operation"?: "cut"|"new", "name": string}
+
+Output only the JSON command array [ ... ].`;
+
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(promptText).then(() => {
+          appendLog('[CLIPBOARD] Copied SolidCraft command schema.', 'success');
+        }).catch(() => {
+          window.prompt('Copy SolidCraft command schema:', promptText);
+        });
+      } else {
+        window.prompt('Copy SolidCraft command schema:', promptText);
+      }
+    }
+
+    function loadExampleChatGPTCode() {
+      const sample = [
+        {"command": "parameters.add", "params": {"name": "L_base", "expression": "11 in"}},
+        {"command": "parameters.add", "params": {"name": "W_base", "expression": "5 in"}},
+        {"command": "parameters.add", "params": {"name": "H_flange", "expression": "0.47 in"}},
+        {"command": "parameters.add", "params": {"name": "H_total", "expression": "0.91 in"}},
+        {"command": "parameters.add", "params": {"name": "R_base", "expression": "1.9 in"}},
+        {"command": "sketch.create", "params": {"plane": "XY", "name": "BaseSketch"}},
+        {"command": "sketch.rectangle.rounded", "params": {"p0": [-139.7, -63.5], "p1": [139.7, 63.5], "radius": "R_base"}},
+        {"command": "sketch.finish", "params": {}},
+        {"command": "solid.extrude", "params": {"distance": "H_flange", "name": "BaseFlange"}},
+        {"command": "solid.cylinder", "params": {"base": [0, 0, -1.0], "diameter": "2.74 in", "height": "H_total + 2.0 mm", "operation": "cut", "name": "CenterBore"}}
+      ];
+      document.getElementById('chatgptCodeInput').value = JSON.stringify(sample, null, 2);
+      appendLog('[SCRIPT] Loaded sample SolidCraft command list.', 'muted');
+    }
+
+    async function executeChatGPTCode() {
+      const raw = document.getElementById('chatgptCodeInput').value.trim();
+      if (!raw) {
+        appendLog('[SCRIPT] Paste a command JSON array or click "Load Sample" first.', 'warning');
+        return;
+      }
+
+      const btn = document.getElementById('btnRunChatGPT');
+      btn.disabled = true;
+      btn.innerText = 'Executing...';
+      appendLog('[SCRIPT] Executing raw commands via SolidCraft MCP...', 'cherry');
+
+      try {
+        const res = await fetch('/api/execute_raw', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: raw, format: 'auto' })
+        });
+        const data = await res.json();
+        btn.disabled = false;
+        btn.innerText = 'Execute Script';
+
+        if (data.ok) {
+          appendLog(`[DONE] ${data.message} (${data.command_count || 0} ops)`, 'success');
+          const bar = document.getElementById('progressBar');
+          if (bar) bar.style.width = '100%';
+        } else {
+          appendLog(`[ERROR] ${data.error || 'Execution failed'}`, 'warning');
+        }
+      } catch (err) {
+        btn.disabled = false;
+        btn.innerText = 'Execute Script';
+        appendLog(`[ERROR] Request failed: ${err.message}`, 'warning');
+      }
+    }
+
+    function openOutputDirectory() {
+      fetch('/api/open_folder');
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      renderAttachmentsTray();
+      selectPreview(0);
+      refreshStatus();
+      appendLog('[SYSTEM] SolidFlow CAD workbench ready.', 'muted');
+    });
+  </script>
+</body>
+</html>
