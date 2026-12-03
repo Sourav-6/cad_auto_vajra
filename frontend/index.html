@@ -840,14 +840,47 @@
 
     .metrics-strip {
       display: grid;
-      grid-template-columns: repeat(5, 1fr);
+      grid-template-columns: repeat(4, 1fr);
       border-bottom: 1px solid var(--border);
     }
 
-    @media (max-width: 900px) {
+    @media (max-width: 720px) {
       .metrics-strip {
         grid-template-columns: 1fr 1fr;
       }
+    }
+
+    .usage-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px 20px;
+      padding: 10px 18px;
+      background: var(--bg-subtle);
+      border-bottom: 1px solid var(--border);
+      font-size: 11.5px;
+    }
+
+    .usage-item {
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+    }
+
+    .usage-key {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--ink-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .usage-val {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-primary);
     }
 
     .metric-cell {
@@ -1199,7 +1232,7 @@
 
             <div class="pace-group" id="codexModelGroup" style="display: none; flex-wrap: wrap; gap: 8px;">
               <span class="pace-caption">Model</span>
-              <select class="form-control input-mono" id="codexModelSelect" onchange="syncCodexPowersForModel()" style="width: auto; padding: 4px 8px; font-size: 11.5px;">
+              <select class="form-control input-mono" id="codexModelSelect" onchange="onCodexModelChanged()" style="width: auto; padding: 4px 8px; font-size: 11.5px;">
                 <option value="gpt-6.2-astra" selected>6.2 Astra</option>
                 <option value="gpt-6.2-sol">6.2 Sol</option>
                 <option value="gpt-6.1-terra">6.1 Terra</option>
@@ -1279,9 +1312,24 @@
             <div class="metric-label">Operations</div>
             <div class="metric-val" id="metricFeatures">—</div>
           </div>
-          <div class="metric-cell">
-            <div class="metric-label">Model / Tokens</div>
-            <div class="metric-val" id="metricTokens" title="Codex ACP Model & Token Usage">—</div>
+        </div>
+
+        <div class="usage-strip" id="usageStrip">
+          <div class="usage-item">
+            <span class="usage-key">Model</span>
+            <span class="usage-val" id="usageModel">Local Blueprint (0 tokens)</span>
+          </div>
+          <div class="usage-item">
+            <span class="usage-key">Context Window</span>
+            <span class="usage-val" id="usageContext">—</span>
+          </div>
+          <div class="usage-item">
+            <span class="usage-key">Consumed</span>
+            <span class="usage-val" id="usageTotal" style="color: var(--accent);">—</span>
+          </div>
+          <div class="usage-item">
+            <span class="usage-key">Breakdown</span>
+            <span class="usage-val" id="usageBreakdown" style="font-weight: 500; color: var(--ink-secondary);">—</span>
           </div>
         </div>
 
@@ -1387,6 +1435,7 @@
     let buildSpeed = 1.0;
     let buildEngine = 'local';
     let codexCatalog = null;
+    let codexSelectionDirty = false;
     let selectedFileIds = new Set(attachedFiles.length > 0 ? [attachedFiles[0].id] : []);
     let eventSource = null;
 
@@ -1456,6 +1505,16 @@
       appendLog(`[ENGINE] Selected ${buildEngine === 'codex' ? 'Codex ACP (Multimodal CAD Agent)' : 'Local Blueprint Engine'}.`, 'muted');
     }
 
+    function onCodexModelChanged() {
+      codexSelectionDirty = true;
+      syncCodexPowersForModel();
+      const mSel = document.getElementById('codexModelSelect');
+      const pSel = document.getElementById('codexPowerSelect');
+      if (mSel && pSel) {
+        appendLog(`[CODEX] Selected ${mSel.value} (Power: ${pSel.value}).`, 'muted');
+      }
+    }
+
     function syncCodexPowersForModel() {
       const modelSel = document.getElementById('codexModelSelect');
       const powerSel = document.getElementById('codexPowerSelect');
@@ -1511,32 +1570,39 @@
           const modelSel = document.getElementById('codexModelSelect');
           const fastSel = document.getElementById('codexFastSelect');
           const prevModel = modelSel.value || data.default_model || 'gpt-6.2-astra';
+          const prevPower = document.getElementById('codexPowerSelect')?.value || 'high';
 
-          modelSel.innerHTML = '';
-          data.models.forEach(m => {
-            const opt = document.createElement('option');
-            opt.value = m.value;
-            opt.textContent = m.name || m.value;
-            if (m.description) opt.title = m.description;
-            modelSel.appendChild(opt);
-          });
-          modelSel.value = data.models.some(m => m.value === prevModel)
-            ? prevModel
-            : (data.default_model || data.models[0].value);
-
-          if (fastSel && Array.isArray(data.fast_modes) && data.fast_modes.length > 0) {
-            const prevFast = fastSel.value || 'off';
-            fastSel.innerHTML = '';
-            data.fast_modes.forEach(fm => {
+          if (forceRefresh || !codexSelectionDirty) {
+            modelSel.innerHTML = '';
+            data.models.forEach(m => {
               const opt = document.createElement('option');
-              opt.value = fm.value;
-              opt.textContent = fm.name || fm.value;
-              fastSel.appendChild(opt);
+              opt.value = m.value;
+              opt.textContent = m.name || m.value;
+              if (m.description) opt.title = m.description;
+              modelSel.appendChild(opt);
             });
-            fastSel.value = data.fast_modes.some(f => f.value === prevFast) ? prevFast : 'off';
-          }
+            modelSel.value = data.models.some(m => m.value === prevModel)
+              ? prevModel
+              : (data.default_model || data.models[0].value);
 
-          syncCodexPowersForModel();
+            if (fastSel && Array.isArray(data.fast_modes) && data.fast_modes.length > 0) {
+              const prevFast = fastSel.value || 'off';
+              fastSel.innerHTML = '';
+              data.fast_modes.forEach(fm => {
+                const opt = document.createElement('option');
+                opt.value = fm.value;
+                opt.textContent = fm.name || fm.value;
+                fastSel.appendChild(opt);
+              });
+              fastSel.value = data.fast_modes.some(f => f.value === prevFast) ? prevFast : 'off';
+            }
+
+            syncCodexPowersForModel();
+            const powerSel = document.getElementById('codexPowerSelect');
+            if (powerSel && Array.from(powerSel.options).some(o => o.value === prevPower)) {
+              powerSel.value = prevPower;
+            }
+          }
           if (forceRefresh) {
             appendLog(`[CODEX] Synced ${data.models.length} models (${data.source || 'live'}).`, 'success');
           }
@@ -1989,6 +2055,48 @@
       }
     }
 
+    function renderUsagePanel(u) {
+      const mEl = document.getElementById('usageModel');
+      const cEl = document.getElementById('usageContext');
+      const tEl = document.getElementById('usageTotal');
+      const bEl = document.getElementById('usageBreakdown');
+      if (!mEl || !cEl || !tEl || !bEl) return;
+
+      if (u.is_local) {
+        mEl.innerText = 'Local Blueprint Engine';
+        cEl.innerText = 'N/A';
+        tEl.innerText = '0 tokens';
+        bEl.innerText = 'No Codex quota used';
+        return;
+      }
+
+      const powerSuffix = u.reasoning ? ` · ${u.reasoning}` : '';
+      mEl.innerText = (u.model || 'Codex ACP') + powerSuffix;
+
+      const ctxUsed = Number(u.context_used || 0);
+      const ctxSize = Number(u.context_size || 0);
+      cEl.innerText = ctxUsed > 0
+        ? (ctxSize > 0 ? `${ctxUsed.toLocaleString()} / ${ctxSize.toLocaleString()}` : ctxUsed.toLocaleString())
+        : 'Starting...';
+
+      const totalTok = Number(u.total_tokens || 0);
+      if (totalTok > 0) {
+        tEl.innerText = `${totalTok.toLocaleString()} tokens`;
+        const parts = [
+          `in ${Number(u.input_tokens || 0).toLocaleString()}`,
+          `cached ${Number(u.cached_tokens || 0).toLocaleString()}`,
+          `out ${Number(u.output_tokens || 0).toLocaleString()}`,
+        ];
+        if (Number(u.thought_tokens || 0) > 0) {
+          parts.push(`reasoning ${Number(u.thought_tokens).toLocaleString()}`);
+        }
+        bEl.innerText = parts.join(' · ');
+      } else {
+        tEl.innerText = ctxUsed > 0 ? 'Calculating on turn finish...' : 'Pending...';
+        bEl.innerText = ctxUsed > 0 ? 'Live context window active' : '—';
+      }
+    }
+
     function triggerBuild() {
       const btn = document.getElementById('btnBuild');
       btn.disabled = true;
@@ -2003,14 +2111,18 @@
       bar.style.width = '5%';
 
       const metricStatus = document.getElementById('metricStatus');
-      const metricTokens = document.getElementById('metricTokens');
       if (metricStatus) {
         metricStatus.style.color = 'var(--accent)';
         metricStatus.innerText = 'Building';
       }
-      if (metricTokens) {
-        metricTokens.innerText = buildEngine === 'codex' ? `${activeModel} [${activeReasoning}]` : 'Local (0 tok)';
-      }
+      renderUsagePanel({
+        model: buildEngine === 'codex' ? `${activeModel} · ${activeReasoning}` : 'Local Blueprint',
+        context_used: 0,
+        context_size: 0,
+        total_tokens: 0,
+        is_final: buildEngine !== 'codex',
+        is_local: buildEngine !== 'codex',
+      });
 
       const promptInput = document.getElementById('designPrompt');
       let prompt = promptInput ? promptInput.value.trim() : '';
@@ -2044,11 +2156,7 @@
             } else if (data.type === 'feature') {
               bar.style.width = data.pct + '%';
             } else if (data.type === 'usage') {
-              if (metricTokens) {
-                const tok = Number(data.total_tokens || data.context_used || 0);
-                const labelTok = tok > 0 ? `${tok.toLocaleString()} tok` : 'starting';
-                metricTokens.innerText = `${data.model || activeModel} · ${labelTok}`;
-              }
+              renderUsagePanel(data);
             } else if (data.type === 'complete') {
               bar.style.width = '100%';
               restoreBuildButton();
@@ -2071,9 +2179,8 @@
               if (metricPart && data.part_name) metricPart.innerText = data.part_name.split('(')[0].trim();
               if (metricFeatures && data.features) metricFeatures.innerText = `${data.features} ops`;
               if (metricVolume && data.volume_mm3) metricVolume.innerText = `${Number(data.volume_mm3).toLocaleString(undefined, { maximumFractionDigits: 1 })} mm³`;
-              if (metricTokens && data.usage) {
-                const tot = Number(data.usage.total_tokens || data.usage.context_used || 0);
-                metricTokens.innerText = `${data.usage.model || activeModel} · ${tot.toLocaleString()} tok`;
+              if (data.usage) {
+                renderUsagePanel(data.usage);
               }
               if (metricStatus) {
                 metricStatus.style.color = data.closed === false ? 'var(--warn-text)' : 'var(--ok-text)';

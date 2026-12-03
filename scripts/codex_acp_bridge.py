@@ -520,7 +520,18 @@ def build_with_codex_acp(
     text_buffer = []
     tool_calls_count = 0
     final_agent_messages = []
-    usage_stats = {"model": codex_model, "context_used": 0, "context_size": 0, "total_tokens": 0, "input_tokens": 0, "output_tokens": 0, "thought_tokens": 0}
+    usage_stats = {
+        "model": codex_model,
+        "reasoning": reasoning_effort,
+        "context_used": 0,
+        "context_size": 0,
+        "total_tokens": 0,
+        "input_tokens": 0,
+        "cached_tokens": 0,
+        "output_tokens": 0,
+        "thought_tokens": 0,
+        "is_final": False,
+    }
 
     def flush_text_buffer():
         if text_buffer:
@@ -618,9 +629,15 @@ def build_with_codex_acp(
                     usage_stats["context_size"] = size
                     emit("usage", {
                         "model": usage_stats["model"],
+                        "reasoning": usage_stats.get("reasoning", reasoning_effort),
                         "context_used": used,
                         "context_size": size,
-                        "total_tokens": usage_stats["total_tokens"] or used,
+                        "total_tokens": usage_stats["total_tokens"],
+                        "input_tokens": usage_stats["input_tokens"],
+                        "cached_tokens": usage_stats["cached_tokens"],
+                        "output_tokens": usage_stats["output_tokens"],
+                        "thought_tokens": usage_stats["thought_tokens"],
+                        "is_final": False,
                     })
 
                 elif utype == "agent_message_chunk":
@@ -802,18 +819,41 @@ def build_with_codex_acp(
         if usage_obj:
             usage_stats["total_tokens"] = int(usage_obj.get("totalTokens") or 0)
             usage_stats["input_tokens"] = int(usage_obj.get("inputTokens") or 0)
+            usage_stats["cached_tokens"] = int(usage_obj.get("cachedReadTokens") or usage_obj.get("cachedInputTokens") or 0)
             usage_stats["output_tokens"] = int(usage_obj.get("outputTokens") or 0)
             usage_stats["thought_tokens"] = int(usage_obj.get("thoughtTokens") or 0)
         quota_models = (p_result.get("_meta") or {}).get("quota", {}).get("model_usage") or []
         if quota_models:
             usage_stats["model"] = quota_models[0].get("model") or usage_stats["model"]
+            tc0 = quota_models[0].get("token_count") or {}
+            if not usage_stats["total_tokens"] and tc0:
+                usage_stats["total_tokens"] = int(tc0.get("totalTokens") or 0)
+                usage_stats["input_tokens"] = int(tc0.get("inputTokens") or 0)
+                usage_stats["cached_tokens"] = int(tc0.get("cachedInputTokens") or 0)
+                usage_stats["output_tokens"] = int(tc0.get("outputTokens") or 0)
+                usage_stats["thought_tokens"] = int(tc0.get("reasoningOutputTokens") or 0)
+            usage_stats["model_breakdown"] = [
+                {
+                    "model": m.get("model"),
+                    "total_tokens": (m.get("token_count") or {}).get("totalTokens", 0),
+                }
+                for m in quota_models
+            ]
 
+        usage_stats["is_final"] = True
         if usage_stats["total_tokens"]:
+            breakdown_txt = ""
+            if usage_stats.get("model_breakdown"):
+                breakdown_txt = " | By model: " + ", ".join(
+                    f"{b['model']}={b['total_tokens']:,}" for b in usage_stats["model_breakdown"]
+                )
             emit("log", {
                 "text": (
                     f"[CODEX USAGE] Model: {usage_stats['model']} | "
                     f"Total: {usage_stats['total_tokens']:,} tokens "
-                    f"(in: {usage_stats['input_tokens']:,}, out: {usage_stats['output_tokens']:,}, reasoning: {usage_stats['thought_tokens']:,})"
+                    f"(in: {usage_stats['input_tokens']:,}, cached: {usage_stats['cached_tokens']:,}, "
+                    f"out: {usage_stats['output_tokens']:,}, reasoning: {usage_stats['thought_tokens']:,})"
+                    + breakdown_txt
                 ),
                 "level": "cherry",
             })

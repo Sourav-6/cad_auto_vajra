@@ -3,10 +3,11 @@ __pycache__/
 *.py[cod]
 *$py.class
 
-# SolidCraft lock & backup files
+# SolidCraft lock, backup, and generated CAD output files
 .~*.sc.lock
 *.sc.lock
 *.sc.bak
+output/
 
 # Exceeds GitHub 100 MB limit (extracted PDFs are in PracticeSolids/PracticeProblems_ALL/)
 PracticeSolids/PracticeProblems_ALL.zip
