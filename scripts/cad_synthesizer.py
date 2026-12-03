@@ -150,10 +150,10 @@ def reconstruct_2d_drawing_to_cad(file_path, dims=None):
         print(f"[CAD SYNTHESIZER] Reconstruction notice: {e}")
         return None, str(e)
 
-def synthesize_model_for_input(prompt="", drawing_name="", custom_code=None):
+def synthesize_model_for_input(prompt="", drawing_name="", custom_code=None, drawing_names=None):
     """
     Synthesizes a list of (step_title, [commands]) for the specific input.
-    Guarantees that a DIFFERENT input builds a DIFFERENT, valid 3D model!
+    Supports single or multiple drawing sheets for one design.
     """
     # 1. If raw SolidCraft custom code was provided (from ChatGPT Pro or custom input):
     if custom_code and custom_code.strip():
@@ -171,32 +171,40 @@ def synthesize_model_for_input(prompt="", drawing_name="", custom_code=None):
         except Exception:
             pass
 
-    # Extract text from PDF drawing if provided
-    drawing_file_path = None
-    pdf_text = ""
-    if drawing_name:
+    ordered_names = []
+    for n in list(drawing_names or []) + ([drawing_name] if drawing_name else []):
+        if n and n not in ordered_names:
+            ordered_names.append(n)
+
+    def _find_drawing(name_str):
         candidates = [
-            Path(drawing_name),
-            Path.cwd() / drawing_name,
-            Path(__file__).resolve().parent.parent / "frontend" / "uploads" / drawing_name,
-            Path(r"C:\Users\soura\.gemini\antigravity\brain\10359b3c-8e0d-4b52-9d3d-91a997a70c4e\.user_uploaded") / drawing_name
+            Path(name_str),
+            Path.cwd() / name_str,
+            Path(__file__).resolve().parent.parent / "frontend" / "uploads" / name_str,
+            Path(r"C:\Users\soura\.gemini\antigravity\brain\10359b3c-8e0d-4b52-9d3d-91a997a70c4e\.user_uploaded") / name_str
         ]
         for c in candidates:
             if c.exists():
-                drawing_file_path = c
-                if c.suffix.lower() == '.pdf':
-                    pdf_text = extract_text_from_pdf(c)
-                break
-        if not drawing_file_path:
-            # Search workspace recursively for drawing_name
-            for matched in Path.cwd().rglob(drawing_name):
-                if matched.is_file():
-                    drawing_file_path = matched
-                    if matched.suffix.lower() == '.pdf':
-                        pdf_text = extract_text_from_pdf(matched)
-                    break
+                return c
+        for matched in Path.cwd().rglob(name_str):
+            if matched.is_file():
+                return matched
+        return None
 
-    combined_text = f"{prompt} {drawing_name} {pdf_text}".lower()
+    drawing_paths = []
+    pdf_texts = []
+    for nm in ordered_names:
+        found = _find_drawing(nm)
+        if found and found not in drawing_paths:
+            drawing_paths.append(found)
+            if found.suffix.lower() == '.pdf':
+                pdf_texts.append(extract_text_from_pdf(found))
+
+    drawing_file_path = drawing_paths[0] if drawing_paths else None
+    pdf_text = "\n".join(pdf_texts)
+    all_names_str = " ".join(ordered_names)
+
+    combined_text = f"{prompt} {all_names_str} {pdf_text}".lower()
     dims = parse_dimensions_from_text(combined_text)
     words = set(re.findall(r'\b[a-z0-9_-]+\b', combined_text))
 
@@ -213,7 +221,9 @@ def synthesize_model_for_input(prompt="", drawing_name="", custom_code=None):
                 from blueprint_analyzer import analyze_and_synthesize
             steps, title, meta = analyze_and_synthesize(drawing_file_path, prompt=prompt, dims=dims)
             if steps and len(steps) > 0:
-                print(f"[CAD SYNTHESIZER] Pure drawing-driven synthesis generated {len(steps)} features for {drawing_file_path.name}")
+                if len(drawing_paths) > 1 and not meta.get('is_standard') and not meta.get('is_packer'):
+                    title = f"{title} (+{len(drawing_paths) - 1} sheets)"
+                print(f"[CAD SYNTHESIZER] Pure drawing-driven synthesis generated {len(steps)} features for {len(drawing_paths)} file(s)")
                 return steps, title
         except Exception as e:
             print(f"[CAD SYNTHESIZER] Blueprint visual analysis note: {e}")

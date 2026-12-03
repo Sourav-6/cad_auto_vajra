@@ -38,6 +38,66 @@ try:
 except ImportError:
     cad_synthesizer = None
 
+try:
+    import codex_acp_bridge
+except ImportError:
+    codex_acp_bridge = None
+
+
+def _resolve_drawing_path(filename):
+    """Find an uploaded or workspace drawing file by name."""
+    if not filename:
+        return None
+    candidates = [
+        UPLOADS_DIR / filename,
+        WORKSPACE_DIR / filename,
+        Path(filename),
+    ]
+    for cand in candidates:
+        if cand.exists() and cand.is_file():
+            return cand
+    for matched in WORKSPACE_DIR.rglob(os.path.basename(filename)):
+        if matched.is_file():
+            return matched
+    return None
+
+
+def _parse_selected_filenames(single_name="", raw_multi=None):
+    """Normalize single filename and multi-file list/JSON/CSV into ordered unique names."""
+    ordered = []
+    items = []
+    if isinstance(raw_multi, list):
+        items.extend(raw_multi)
+    elif isinstance(raw_multi, str) and raw_multi.strip():
+        raw_s = raw_multi.strip()
+        if raw_s.startswith('['):
+            try:
+                parsed = json.loads(raw_s)
+                if isinstance(parsed, list):
+                    items.extend(parsed)
+            except Exception:
+                items.extend([p.strip() for p in raw_s.split(',') if p.strip()])
+        else:
+            items.extend([p.strip() for p in raw_s.split(',') if p.strip()])
+    if single_name:
+        items.append(single_name)
+    for item in items:
+        s = str(item or '').strip()
+        if s and s not in ordered:
+            ordered.append(s)
+    return ordered
+
+
+def _copy_latest_outputs(sc_path, step_path):
+    """Update latest_model.sc and latest_model.step copies when outputs exist."""
+    try:
+        if sc_path and Path(sc_path).exists():
+            shutil.copyfile(str(sc_path), str(OUTPUT_DIR / 'latest_model.sc'))
+        if step_path and Path(step_path).exists():
+            shutil.copyfile(str(step_path), str(OUTPUT_DIR / 'latest_model.step'))
+    except Exception:
+        pass
+
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
     # Avoid Windows SO_REUSEADDR allowing two servers to bind to port 8080 simultaneously
@@ -101,6 +161,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
 
         if path == '/api/status':
             self.handle_status()
+        elif path == '/api/codex_options':
+            self.handle_codex_options(parsed.query)
         elif path == '/api/conversion':
             job_id = urllib.parse.parse_qs(parsed.query).get('id', [''])[0]
             job = pdf_cad.get_job(job_id) if re.fullmatch(r'[0-9a-f]{32}', job_id) else {}
@@ -217,9 +279,26 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             s.close()
         return connected
 
+    def handle_codex_options(self, query=""):
+        params = urllib.parse.parse_qs(query)
+        force_refresh = params.get('refresh', ['0'])[0] in ('1', 'true', 'yes')
+        if codex_acp_bridge:
+            import importlib
+            importlib.reload(codex_acp_bridge)
+            opts = codex_acp_bridge.list_codex_options(force_refresh=force_refresh)
+            self.send_json({'ok': True, **opts})
+        else:
+            self.send_json({'ok': False, 'error': 'codex_acp_bridge not available'}, 500)
+
     def handle_status(self):
         _, solidcraft_live, _ = get_solidcraft_args()
         opencode_live = self.check_socket('127.0.0.1', 4096)
+        codex_status = {'available': False, 'status': 'UNAVAILABLE'}
+        if codex_acp_bridge:
+            try:
+                codex_status = codex_acp_bridge.get_codex_acp_status()
+            except Exception:
+                pass
 
         data = {
             'pdf_conversion': {
@@ -227,6 +306,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 'model': pdf_cad.MODEL,
                 'solidcraft_cli': shutil.which('solidcraft-cli') or r'C:\Program Files\SolidCraft\solidcraft-cli.exe'
             },
+            'codex_acp': codex_status,
             'solidcraft': {
                 'connected': solidcraft_live,
                 'port': 27878,
@@ -533,20 +613,65 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
 
         prompt = req.get('prompt', '')
         filename = req.get('filename', '')
+        selected_filenames = _parse_selected_filenames(filename, req.get('filenames'))
         custom_code = req.get('custom_code', '')
-        model = req.get('model', 'qwen2.5-coder-32b')
+        model = req.get('model', 'gpt-6.2-astra')
+        reasoning = req.get('reasoning', 'high')
+        fast_mode = req.get('fast_mode', 'off')
+        engine = str(req.get('engine', 'local')).strip().lower()
 
-        if not filename and not prompt:
+        if not selected_filenames and not prompt:
             recent_files = sorted(UPLOADS_DIR.glob('*.*'), key=lambda p: p.stat().st_mtime, reverse=True)
             recent_files = [f for f in recent_files if f.suffix.lower() in ['.pdf', '.png', '.jpg', '.jpeg', '.dxf'] and not f.name.endswith('.pdf.png')]
             if recent_files:
-                filename = recent_files[0].name
-                print(f"[CAD STUDIO] Auto-detected latest uploaded blueprint: {filename}")
+                selected_filenames = [recent_files[0].name]
+                print(f"[CAD STUDIO] Auto-detected latest uploaded blueprint: {selected_filenames[0]}")
 
-        print(f"[CAD STUDIO] Building dynamic model: prompt='{prompt}', filename='{filename}'")
+        primary_filename = selected_filenames[0] if selected_filenames else ''
+        print(f"[CAD STUDIO] Building dynamic model ({engine}): prompt='{prompt}', files={selected_filenames}")
 
         try:
             t0 = time.time()
+            if engine == 'codex' and codex_acp_bridge:
+                import importlib
+                importlib.reload(codex_acp_bridge)
+                drawing_paths = [p for p in (_resolve_drawing_path(fn) for fn in selected_filenames) if p]
+                base_label = Path(primary_filename).stem if primary_filename else (prompt[:40] or 'custom_model')
+                slug_suffix = '_multi' if len(drawing_paths) > 1 else ''
+                slug = 'codex_' + (re.sub(r'[^a-zA-Z0-9_-]', '_', base_label.lower()).strip('_') or 'model') + slug_suffix
+                sc_path = OUTPUT_DIR / f"{slug}.sc"
+                step_path = OUTPUT_DIR / f"{slug}.step"
+                args, is_live, _ = get_solidcraft_args()
+                codex_model = model if model and model.startswith('gpt-') else 'gpt-6.2-astra'
+                res_codex = codex_acp_bridge.build_with_codex_acp(
+                    file_paths=drawing_paths,
+                    prompt=prompt,
+                    sc_path=sc_path,
+                    step_path=step_path,
+                    solidcraft_args=args,
+                    workspace_dir=WORKSPACE_DIR,
+                    codex_model=codex_model,
+                    reasoning_effort=reasoning,
+                    fast_mode=fast_mode,
+                )
+                elapsed = round(time.time() - t0, 2)
+                _copy_latest_outputs(sc_path, step_path)
+                self.send_json({
+                    'ok': True,
+                    'part_name': res_codex.get('part_name', 'Codex ACP Model'),
+                    'message': f"Built {res_codex.get('part_name')} via Codex ACP ({elapsed}s)",
+                    'features': res_codex.get('features', 1),
+                    'live': is_live,
+                    'volume_mm3': res_codex.get('volume_mm3'),
+                    'closed': res_codex.get('closed', True),
+                    'usage': res_codex.get('usage'),
+                    'step_file': f'/output/{slug}.step',
+                    'sc_file': f'/output/{slug}.sc',
+                    'step_url': f'/output/{slug}.step' if step_path.exists() else '',
+                    'sc_url': f'/output/{slug}.sc' if sc_path.exists() else '',
+                    'elapsed_s': elapsed
+                })
+                return
             if cad_synthesizer:
                 import importlib
                 try:
@@ -557,7 +682,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 importlib.reload(cad_synthesizer)
                 steps, part_title = cad_synthesizer.synthesize_model_for_input(
                     prompt=prompt,
-                    drawing_name=filename,
+                    drawing_name=primary_filename,
+                    drawing_names=selected_filenames,
                     custom_code=custom_code
                 )
             else:
@@ -626,17 +752,24 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
     def handle_stream_build(self, query):
         params = urllib.parse.parse_qs(query)
         speed = float(params.get('speed', ['1.0'])[0])
-        model = params.get('model', ['qwen2.5-coder-32b'])[0]
+        model = params.get('model', ['gpt-6.2-astra'])[0]
+        reasoning = params.get('reasoning', ['high'])[0]
+        fast_mode = params.get('fast_mode', ['off'])[0]
         prompt = params.get('prompt', [''])[0]
         filename = params.get('filename', [''])[0]
+        filenames_raw = params.get('filenames', [''])[0]
+        selected_filenames = _parse_selected_filenames(filename, filenames_raw)
         custom_code = params.get('custom_code', [''])[0]
+        engine = params.get('engine', ['local'])[0].strip().lower()
 
-        if not filename and not prompt:
+        if not selected_filenames and not prompt:
             recent_files = sorted(UPLOADS_DIR.glob('*.*'), key=lambda p: p.stat().st_mtime, reverse=True)
             recent_files = [f for f in recent_files if f.suffix.lower() in ['.pdf', '.png', '.jpg', '.jpeg', '.dxf'] and not f.name.endswith('.pdf.png')]
             if recent_files:
-                filename = recent_files[0].name
-                print(f"[CAD STUDIO] Auto-detected latest uploaded blueprint for stream: {filename}")
+                selected_filenames = [recent_files[0].name]
+                print(f"[CAD STUDIO] Auto-detected latest uploaded blueprint for stream: {selected_filenames[0]}")
+
+        primary_filename = selected_filenames[0] if selected_filenames else ''
 
         self.close_connection = True
         self.send_response(200)
@@ -647,12 +780,73 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         self.end_headers()
 
         def emit(event_type, data):
-            payload = json.dumps({'type': event_type, **data})
             try:
-                self.wfile.write(f"data: {payload}\n\n".encode('utf-8'))
+                if event_type == 'heartbeat':
+                    self.wfile.write(b": keepalive\n\n")
+                else:
+                    payload = json.dumps({'type': event_type, **data})
+                    self.wfile.write(f"data: {payload}\n\n".encode('utf-8'))
                 self.wfile.flush()
             except Exception:
                 pass
+
+        if engine == 'codex':
+            if not codex_acp_bridge:
+                emit('log', {'text': 'Codex ACP bridge module is not available.', 'level': 'warning'})
+                emit('complete', {'ok': False, 'error': 'codex_acp_bridge not loaded'})
+                return
+            try:
+                import importlib
+                try:
+                    import blueprint_analyzer
+                    importlib.reload(blueprint_analyzer)
+                except ImportError:
+                    pass
+                importlib.reload(codex_acp_bridge)
+
+                drawing_paths = [p for p in (_resolve_drawing_path(fn) for fn in selected_filenames) if p]
+                base_label = Path(primary_filename).stem if primary_filename else (prompt[:40] or 'custom_model')
+                slug_suffix = '_multi' if len(drawing_paths) > 1 else ''
+                slug = 'codex_' + (re.sub(r'[^a-zA-Z0-9_-]', '_', base_label.lower()).strip('_') or 'model') + slug_suffix
+                sc_path = OUTPUT_DIR / f"{slug}.sc"
+                step_path = OUTPUT_DIR / f"{slug}.step"
+                args, is_live, dest_desc = get_solidcraft_args()
+                emit('log', {'text': f'[CODEX] Target SolidCraft destination: {dest_desc} ({len(drawing_paths)} input file(s))', 'level': 'muted'})
+
+                codex_model = model if model and model.startswith('gpt-') else 'gpt-6.2-astra'
+                res_codex = codex_acp_bridge.build_with_codex_acp(
+                    file_paths=drawing_paths,
+                    prompt=prompt,
+                    sc_path=sc_path,
+                    step_path=step_path,
+                    solidcraft_args=args,
+                    workspace_dir=WORKSPACE_DIR,
+                    on_event=emit,
+                    codex_model=codex_model,
+                    reasoning_effort=reasoning,
+                    fast_mode=fast_mode,
+                )
+                _copy_latest_outputs(sc_path, step_path)
+
+                measured_vol = res_codex.get('volume_mm3')
+                is_closed = res_codex.get('closed', True)
+                vol_label = f"{measured_vol:,.1f} mm³" if measured_vol else "Verified"
+                emit('stage', {'stage': 4, 'status': 'completed', 'label': 'Codex ACP Build Verified'})
+                emit('log', {'text': f'Solid verified: {res_codex.get("part_name")} (Vol: {vol_label})', 'level': 'success'})
+                emit('complete', {
+                    'ok': True,
+                    'part_name': res_codex.get('part_name', 'Codex ACP Model'),
+                    'features': res_codex.get('features', 1),
+                    'volume_mm3': measured_vol,
+                    'closed': is_closed,
+                    'usage': res_codex.get('usage'),
+                    'step_url': f'/output/{slug}.step' if step_path.exists() else '',
+                    'sc_url': f'/output/{slug}.sc' if sc_path.exists() else '',
+                })
+            except Exception as codex_err:
+                emit('log', {'text': f'[CODEX ERROR] {codex_err}', 'level': 'warning'})
+                emit('complete', {'ok': False, 'error': str(codex_err)})
+            return
 
         try:
             if cad_synthesizer:
@@ -665,7 +859,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 importlib.reload(cad_synthesizer)
                 feature_steps, part_title = cad_synthesizer.synthesize_model_for_input(
                     prompt=prompt,
-                    drawing_name=filename,
+                    drawing_name=primary_filename,
+                    drawing_names=selected_filenames,
                     custom_code=custom_code
                 )
             else:
@@ -682,11 +877,11 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         emit('log', {'text': f'Agent initiated: {model}', 'level': 'cherry'})
         time.sleep(0.15)
 
-        target_label = filename or prompt or "2D Blueprint"
+        target_label = ", ".join(selected_filenames) if selected_filenames else (prompt or "2D Blueprint")
         emit('stage', {'stage': 1, 'status': 'in-progress', 'label': f'Analyzing Input: {target_label[:35]}'})
         time.sleep(0.2)
-        if filename:
-            emit('log', {'text': f'Drawing-driven trace active for {filename} - preset lookup disabled', 'level': 'success'})
+        if selected_filenames:
+            emit('log', {'text': f'Drawing-driven trace active for {", ".join(selected_filenames)}', 'level': 'success'})
         emit('log', {'text': f'Synthesizing part geometry: {part_title}', 'level': 'cherry'})
         emit('stage', {'stage': 1, 'status': 'completed', 'label': 'Input Analysis Complete'})
 

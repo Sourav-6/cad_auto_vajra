@@ -383,6 +383,19 @@
       border-color: var(--accent);
     }
 
+    .attachment-card.selected:not(.active) {
+      border-color: var(--accent-border);
+      background: #F8FAFF;
+    }
+
+    .att-check {
+      width: 15px;
+      height: 15px;
+      accent-color: var(--accent);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
     .att-left {
       display: flex;
       align-items: center;
@@ -778,6 +791,7 @@
       align-items: center;
       gap: 12px;
       flex: 1;
+      flex-wrap: wrap;
       min-width: 260px;
     }
 
@@ -826,11 +840,11 @@
 
     .metrics-strip {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
+      grid-template-columns: repeat(5, 1fr);
       border-bottom: 1px solid var(--border);
     }
 
-    @media (max-width: 720px) {
+    @media (max-width: 900px) {
       .metrics-strip {
         grid-template-columns: 1fr 1fr;
       }
@@ -937,6 +951,10 @@
           <span class="conn-dot"></span>
           <span id="solidcraftStatusText">Checking SolidCraft...</span>
         </div>
+        <div class="conn-pill" id="codexStatus" title="OpenAI Codex ACP Adapter">
+          <span class="conn-dot"></span>
+          <span id="codexStatusText">Checking Codex ACP...</span>
+        </div>
         <button class="btn btn-sm" onclick="openOutputDirectory()">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
@@ -982,9 +1000,12 @@
 
           <div class="attachments-tray" id="attachmentsTray"></div>
 
-          <div style="display: flex; justify-content: space-between; align-items: center;" id="trayActions">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;" id="trayActions">
             <button class="btn btn-sm" onclick="document.getElementById('multiFileInput').click()">Add File</button>
-            <button class="btn btn-sm btn-ghost" onclick="clearAllAttachments()">Clear All</button>
+            <div style="display: flex; gap: 4px;">
+              <button class="btn btn-sm btn-ghost" onclick="clearFileSelection()">Clear Sel</button>
+              <button class="btn btn-sm btn-ghost" onclick="clearAllAttachments()">Clear All</button>
+            </div>
           </div>
         </div>
       </section>
@@ -1169,6 +1190,46 @@
             </button>
 
             <div class="pace-group">
+              <span class="pace-caption">Engine</span>
+              <div class="segmented" role="group" aria-label="Build engine">
+                <button type="button" class="segment-btn active" data-engine="local" onclick="setEngine('local', this)">Blueprint</button>
+                <button type="button" class="segment-btn" data-engine="codex" onclick="setEngine('codex', this)">Codex ACP</button>
+              </div>
+            </div>
+
+            <div class="pace-group" id="codexModelGroup" style="display: none; flex-wrap: wrap; gap: 8px;">
+              <span class="pace-caption">Model</span>
+              <select class="form-control input-mono" id="codexModelSelect" onchange="syncCodexPowersForModel()" style="width: auto; padding: 4px 8px; font-size: 11.5px;">
+                <option value="gpt-6.2-astra" selected>6.2 Astra</option>
+                <option value="gpt-6.2-sol">6.2 Sol</option>
+                <option value="gpt-6.1-terra">6.1 Terra</option>
+                <option value="gpt-6.1-sol">6.1 Sol</option>
+                <option value="gpt-6-astra">6 Astra</option>
+                <option value="gpt-6-sol">6 Sol</option>
+                <option value="gpt-6-luna">6 Luna</option>
+                <option value="gpt-5.6-luna">5.6 Luna</option>
+              </select>
+
+              <span class="pace-caption">Power</span>
+              <select class="form-control input-mono" id="codexPowerSelect" style="width: auto; padding: 4px 8px; font-size: 11.5px;">
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high" selected>High</option>
+                <option value="xhigh">Xhigh</option>
+                <option value="max">Max</option>
+                <option value="ultra">Ultra</option>
+              </select>
+
+              <span class="pace-caption">Speed</span>
+              <select class="form-control input-mono" id="codexFastSelect" style="width: auto; padding: 4px 8px; font-size: 11.5px;">
+                <option value="off" selected>Standard</option>
+                <option value="on">Fast (1.5x)</option>
+              </select>
+
+              <button type="button" class="btn btn-sm" id="btnSyncCodexOpts" onclick="loadCodexOptions(true)" title="Sync live models from codex-acp">Sync</button>
+            </div>
+
+            <div class="pace-group">
               <span class="pace-caption">Pace</span>
               <div class="segmented" role="group" aria-label="Build pace">
                 <button type="button" class="segment-btn" data-pace="0.5" onclick="setPace(0.5, this)">0.5x</button>
@@ -1217,6 +1278,10 @@
           <div class="metric-cell">
             <div class="metric-label">Operations</div>
             <div class="metric-val" id="metricFeatures">—</div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-label">Model / Tokens</div>
+            <div class="metric-val" id="metricTokens" title="Codex ACP Model & Token Usage">—</div>
           </div>
         </div>
 
@@ -1320,6 +1385,9 @@
     let currentPreviewIndex = 0;
     let currentScale = 1.0;
     let buildSpeed = 1.0;
+    let buildEngine = 'local';
+    let codexCatalog = null;
+    let selectedFileIds = new Set(attachedFiles.length > 0 ? [attachedFiles[0].id] : []);
     let eventSource = null;
 
     const DEFAULT_BUILD_BTN_HTML = `
@@ -1359,8 +1427,130 @@
 
     function setPace(val, el) {
       buildSpeed = val;
-      document.querySelectorAll('.pace-group .segment-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('[data-pace]').forEach(b => b.classList.remove('active'));
       if (el) el.classList.add('active');
+    }
+
+    function restoreBuildButton() {
+      const btn = document.getElementById('btnBuild');
+      if (!btn) return;
+      btn.disabled = false;
+      btn.innerHTML = buildEngine === 'codex'
+        ? DEFAULT_BUILD_BTN_HTML.replace('Build 3D Model in SolidCraft', 'Build with Codex ACP in SolidCraft')
+        : DEFAULT_BUILD_BTN_HTML;
+    }
+
+    function setEngine(engine, el) {
+      buildEngine = engine;
+      document.querySelectorAll('[data-engine]').forEach(b => b.classList.remove('active'));
+      if (el) el.classList.add('active');
+      const cmGroup = document.getElementById('codexModelGroup');
+      if (cmGroup) cmGroup.style.display = buildEngine === 'codex' ? 'flex' : 'none';
+      if (buildEngine === 'codex' && !codexCatalog) {
+        loadCodexOptions(false);
+      }
+      const btn = document.getElementById('btnBuild');
+      if (btn && !btn.disabled) {
+        restoreBuildButton();
+      }
+      appendLog(`[ENGINE] Selected ${buildEngine === 'codex' ? 'Codex ACP (Multimodal CAD Agent)' : 'Local Blueprint Engine'}.`, 'muted');
+    }
+
+    function syncCodexPowersForModel() {
+      const modelSel = document.getElementById('codexModelSelect');
+      const powerSel = document.getElementById('codexPowerSelect');
+      if (!modelSel || !powerSel) return;
+
+      const selectedModel = modelSel.value;
+      const prevPower = powerSel.value || 'high';
+      const defaultEfforts = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+      let allowedEfforts = defaultEfforts;
+      let effortMeta = {};
+
+      if (codexCatalog && Array.isArray(codexCatalog.models)) {
+        const mInfo = codexCatalog.models.find(m => m.value === selectedModel);
+        if (mInfo && Array.isArray(mInfo.efforts) && mInfo.efforts.length > 0) {
+          allowedEfforts = mInfo.efforts;
+        }
+        (codexCatalog.reasoning_efforts || []).forEach(e => {
+          effortMeta[e.value] = e;
+        });
+      } else if (selectedModel.includes('luna')) {
+        allowedEfforts = ['low', 'medium', 'high', 'xhigh', 'max'];
+      }
+
+      powerSel.innerHTML = '';
+      allowedEfforts.forEach(eff => {
+        const opt = document.createElement('option');
+        opt.value = eff;
+        opt.textContent = (effortMeta[eff] && effortMeta[eff].name) || (eff.charAt(0).toUpperCase() + eff.slice(1));
+        if (effortMeta[eff] && effortMeta[eff].description) opt.title = effortMeta[eff].description;
+        powerSel.appendChild(opt);
+      });
+
+      if (allowedEfforts.includes(prevPower)) {
+        powerSel.value = prevPower;
+      } else if (allowedEfforts.includes('max')) {
+        powerSel.value = 'max';
+      } else if (allowedEfforts.includes('high')) {
+        powerSel.value = 'high';
+      }
+    }
+
+    async function loadCodexOptions(forceRefresh = false) {
+      const syncBtn = document.getElementById('btnSyncCodexOpts');
+      if (syncBtn && forceRefresh) {
+        syncBtn.disabled = true;
+        syncBtn.innerText = 'Syncing...';
+      }
+      try {
+        const res = await fetch(`/api/codex_options${forceRefresh ? '?refresh=1' : ''}`);
+        const data = await res.json();
+        if (data && data.ok && Array.isArray(data.models) && data.models.length > 0) {
+          codexCatalog = data;
+          const modelSel = document.getElementById('codexModelSelect');
+          const fastSel = document.getElementById('codexFastSelect');
+          const prevModel = modelSel.value || data.default_model || 'gpt-6.2-astra';
+
+          modelSel.innerHTML = '';
+          data.models.forEach(m => {
+            const opt = document.createElement('option');
+            opt.value = m.value;
+            opt.textContent = m.name || m.value;
+            if (m.description) opt.title = m.description;
+            modelSel.appendChild(opt);
+          });
+          modelSel.value = data.models.some(m => m.value === prevModel)
+            ? prevModel
+            : (data.default_model || data.models[0].value);
+
+          if (fastSel && Array.isArray(data.fast_modes) && data.fast_modes.length > 0) {
+            const prevFast = fastSel.value || 'off';
+            fastSel.innerHTML = '';
+            data.fast_modes.forEach(fm => {
+              const opt = document.createElement('option');
+              opt.value = fm.value;
+              opt.textContent = fm.name || fm.value;
+              fastSel.appendChild(opt);
+            });
+            fastSel.value = data.fast_modes.some(f => f.value === prevFast) ? prevFast : 'off';
+          }
+
+          syncCodexPowersForModel();
+          if (forceRefresh) {
+            appendLog(`[CODEX] Synced ${data.models.length} models (${data.source || 'live'}).`, 'success');
+          }
+        }
+      } catch (err) {
+        if (forceRefresh) {
+          appendLog(`[CODEX] Failed to sync models: ${err.message}`, 'warning');
+        }
+      } finally {
+        if (syncBtn) {
+          syncBtn.disabled = false;
+          syncBtn.innerText = 'Sync';
+        }
+      }
     }
 
     function handleFilesSelected(e) {
@@ -1369,7 +1559,32 @@
       }
     }
 
+    function getSelectedFiles() {
+      const checked = attachedFiles.filter(f => selectedFileIds.has(f.id));
+      if (checked.length > 0) return checked;
+      if (currentPreviewIndex >= 0 && currentPreviewIndex < attachedFiles.length) {
+        return [attachedFiles[currentPreviewIndex]];
+      }
+      return [];
+    }
+
+    function clearFileSelection() {
+      selectedFileIds.clear();
+      renderAttachmentsTray();
+    }
+
+    function toggleFileSelection(fileId, index, checked) {
+      if (checked) {
+        selectedFileIds.add(fileId);
+        selectPreview(index, true);
+      } else {
+        selectedFileIds.delete(fileId);
+        renderAttachmentsTray();
+      }
+    }
+
     function processFiles(files) {
+      const addedIds = [];
       files.forEach((file) => {
         const fileObj = {
           id: 'att_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
@@ -1380,6 +1595,7 @@
           previewUrl: null,
           detectedTitle: null
         };
+        addedIds.push(fileObj.id);
 
         const reader = new FileReader();
         reader.onload = function(evt) {
@@ -1408,14 +1624,9 @@
 
               appendLog(`[UPLOAD] ${item.name} -> ${item.detected_title || 'Ready'} (${item.feature_count || 0} ops)`, 'success');
 
-              const promptInput = document.getElementById('designPrompt');
-              if (promptInput) {
-                promptInput.value = item.detected_title || `Drawing: ${item.name}`;
-              }
-
               const idx = attachedFiles.indexOf(fileObj);
               if (idx !== -1) {
-                selectPreview(idx);
+                selectPreview(idx, true);
               }
               renderAttachmentsTray();
             } else {
@@ -1429,8 +1640,9 @@
         attachedFiles.unshift(fileObj);
       });
 
+      selectedFileIds = new Set(addedIds);
       appendLog(`[UPLOAD] Processing ${files.length} drawing file(s)...`, 'muted');
-      selectPreview(0);
+      selectPreview(0, true);
       renderAttachmentsTray();
     }
 
@@ -1438,15 +1650,21 @@
       const tray = document.getElementById('attachmentsTray');
       tray.innerHTML = '';
 
-      document.getElementById('attachmentCount').innerText = `${attachedFiles.length} file${attachedFiles.length === 1 ? '' : 's'}`;
+      const selCount = attachedFiles.filter(f => selectedFileIds.has(f.id)).length;
+      document.getElementById('attachmentCount').innerText = selCount > 0
+        ? `${selCount} selected / ${attachedFiles.length}`
+        : `${attachedFiles.length} file${attachedFiles.length === 1 ? '' : 's'}`;
       document.getElementById('trayActions').style.display = attachedFiles.length > 0 ? 'flex' : 'none';
 
       attachedFiles.forEach((file, index) => {
+        const isChecked = selectedFileIds.has(file.id);
         const card = document.createElement('div');
-        card.className = 'attachment-card' + (index === currentPreviewIndex ? ' active' : '');
+        card.className = 'attachment-card'
+          + (index === currentPreviewIndex ? ' active' : '')
+          + (isChecked ? ' selected' : '');
         card.onclick = (e) => {
-          if (!e.target.classList.contains('att-remove')) {
-            selectPreview(index);
+          if (!e.target.classList.contains('att-remove') && !e.target.classList.contains('att-check')) {
+            selectPreview(index, false);
           }
         };
 
@@ -1455,6 +1673,14 @@
 
         const left = document.createElement('div');
         left.className = 'att-left';
+
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.className = 'att-check';
+        checkbox.checked = isChecked;
+        checkbox.title = 'Include this file in build';
+        checkbox.onclick = (e) => e.stopPropagation();
+        checkbox.onchange = (e) => toggleFileSelection(file.id, index, e.target.checked);
 
         const thumb = document.createElement('div');
         thumb.className = 'att-thumb';
@@ -1481,7 +1707,7 @@
         metaEl.textContent = sizeFormatted;
 
         info.append(nameEl, metaEl);
-        left.append(thumb, info);
+        left.append(checkbox, thumb, info);
 
         const removeBtn = document.createElement('button');
         removeBtn.className = 'att-remove';
@@ -1499,10 +1725,13 @@
       updateNavControls();
     }
 
-    function selectPreview(index) {
+    function selectPreview(index, preserveSelection = false) {
       if (index < 0 || index >= attachedFiles.length) return;
       currentPreviewIndex = index;
       const file = attachedFiles[index];
+      if (!preserveSelection && selectedFileIds.size <= 1) {
+        selectedFileIds = new Set([file.id]);
+      }
 
       document.getElementById('previewTitle').innerText = file.name;
       document.getElementById('sheetCounter').innerText = `${index + 1} / ${attachedFiles.length}`;
@@ -1518,11 +1747,6 @@
       } else {
         img.style.display = 'none';
         empty.style.display = 'flex';
-      }
-
-      const promptInput = document.getElementById('designPrompt');
-      if (promptInput) {
-        promptInput.value = file.detectedTitle || `Drawing: ${file.name}`;
       }
 
       fetchBlueprintAnalysis(file.uploadedName || file.name);
@@ -1613,12 +1837,13 @@
     }
 
     function removeAttachment(index) {
-      attachedFiles.splice(index, 1);
+      const removed = attachedFiles.splice(index, 1)[0];
+      if (removed) selectedFileIds.delete(removed.id);
       if (currentPreviewIndex >= attachedFiles.length) {
         currentPreviewIndex = attachedFiles.length - 1;
       }
       if (currentPreviewIndex >= 0) {
-        selectPreview(currentPreviewIndex);
+        selectPreview(currentPreviewIndex, true);
       } else {
         currentPreviewIndex = -1;
         renderAttachmentsTray();
@@ -1627,6 +1852,7 @@
 
     function clearAllAttachments() {
       attachedFiles = [];
+      selectedFileIds.clear();
       currentPreviewIndex = -1;
       const promptInput = document.getElementById('designPrompt');
       if (promptInput && promptInput.value.startsWith('Drawing: ')) {
@@ -1667,6 +1893,8 @@
     async function refreshStatus() {
       const pill = document.getElementById('solidcraftStatus');
       const label = document.getElementById('solidcraftStatusText');
+      const codexPill = document.getElementById('codexStatus');
+      const codexLabel = document.getElementById('codexStatusText');
       try {
         const res = await fetch('/api/status');
         const data = await res.json();
@@ -1678,9 +1906,23 @@
           pill.className = 'conn-pill standby';
           label.innerText = 'SolidCraft Headless';
         }
+        const cx = data.codex_acp || {};
+        if (codexPill && codexLabel) {
+          if (cx.available) {
+            codexPill.className = 'conn-pill online';
+            codexLabel.innerText = 'Codex ACP Ready';
+          } else {
+            codexPill.className = 'conn-pill standby';
+            codexLabel.innerText = 'Codex ACP Missing';
+          }
+        }
       } catch (e) {
         pill.className = 'conn-pill standby';
         label.innerText = 'Server Offline';
+        if (codexPill && codexLabel) {
+          codexPill.className = 'conn-pill standby';
+          codexLabel.innerText = 'Codex ACP Unknown';
+        }
       }
     }
 
@@ -1752,27 +1994,30 @@
       btn.disabled = true;
       btn.innerHTML = `<span style="display:inline-block; animation: spin 1s infinite linear;">↻</span> Building in SolidCraft...`;
 
-      const model = document.getElementById('modelSelect').value;
+      const activeModel = buildEngine === 'codex'
+        ? (document.getElementById('codexModelSelect')?.value || 'gpt-6.2-astra')
+        : document.getElementById('modelSelect').value;
+      const activeReasoning = document.getElementById('codexPowerSelect')?.value || 'high';
+      const activeFast = document.getElementById('codexFastSelect')?.value || 'off';
       const bar = document.getElementById('progressBar');
       bar.style.width = '5%';
 
       const metricStatus = document.getElementById('metricStatus');
+      const metricTokens = document.getElementById('metricTokens');
       if (metricStatus) {
         metricStatus.style.color = 'var(--accent)';
         metricStatus.innerText = 'Building';
+      }
+      if (metricTokens) {
+        metricTokens.innerText = buildEngine === 'codex' ? `${activeModel} [${activeReasoning}]` : 'Local (0 tok)';
       }
 
       const promptInput = document.getElementById('designPrompt');
       let prompt = promptInput ? promptInput.value.trim() : '';
 
-      let filename = '';
-      if (attachedFiles.length > 0 && currentPreviewIndex >= 0 && currentPreviewIndex < attachedFiles.length) {
-        const activeFile = attachedFiles[currentPreviewIndex];
-        filename = activeFile.uploadedName || activeFile.name || '';
-        if (!prompt && filename) {
-          prompt = activeFile.detectedTitle || filename;
-        }
-      }
+      const selectedFiles = getSelectedFiles();
+      const selectedNames = selectedFiles.map(f => f.uploadedName || f.name).filter(Boolean);
+      const filename = selectedNames[0] || '';
 
       let customCode = '';
       const chatgptInput = document.getElementById('chatgptCodeInput');
@@ -1780,10 +2025,12 @@
         customCode = chatgptInput.value.trim();
       }
 
-      const targetDesc = filename || prompt || 'Custom CAD Model';
-      appendLog(`[BUILD] Starting SolidCraft build for "${targetDesc}"`, 'cherry');
+      const targetDesc = selectedNames.length > 1
+        ? `${selectedNames.length} files (${selectedNames.join(', ')})`
+        : (filename || prompt || 'Custom CAD Model');
+      appendLog(`[BUILD] Starting ${buildEngine === 'codex' ? `Codex ACP (${activeModel} · ${activeReasoning}${activeFast === 'on' ? ' · fast' : ''})` : 'Blueprint Engine'} build for ${targetDesc}`, 'cherry');
 
-      const sseUrl = `/api/stream_build?model=${encodeURIComponent(model)}&speed=${encodeURIComponent(buildSpeed)}&prompt=${encodeURIComponent(prompt)}&filename=${encodeURIComponent(filename)}&custom_code=${encodeURIComponent(customCode)}`;
+      const sseUrl = `/api/stream_build?engine=${encodeURIComponent(buildEngine)}&model=${encodeURIComponent(activeModel)}&reasoning=${encodeURIComponent(activeReasoning)}&fast_mode=${encodeURIComponent(activeFast)}&speed=${encodeURIComponent(buildSpeed)}&prompt=${encodeURIComponent(prompt)}&filename=${encodeURIComponent(filename)}&filenames=${encodeURIComponent(JSON.stringify(selectedNames))}&custom_code=${encodeURIComponent(customCode)}`;
 
       try {
         if (eventSource) eventSource.close();
@@ -1796,10 +2043,15 @@
               appendLog(data.text, data.level || 'muted');
             } else if (data.type === 'feature') {
               bar.style.width = data.pct + '%';
+            } else if (data.type === 'usage') {
+              if (metricTokens) {
+                const tok = Number(data.total_tokens || data.context_used || 0);
+                const labelTok = tok > 0 ? `${tok.toLocaleString()} tok` : 'starting';
+                metricTokens.innerText = `${data.model || activeModel} · ${labelTok}`;
+              }
             } else if (data.type === 'complete') {
               bar.style.width = '100%';
-              btn.disabled = false;
-              btn.innerHTML = DEFAULT_BUILD_BTN_HTML;
+              restoreBuildButton();
               if (data.ok === false) {
                 if (metricStatus) {
                   metricStatus.style.color = 'var(--err-text)';
@@ -1819,6 +2071,10 @@
               if (metricPart && data.part_name) metricPart.innerText = data.part_name.split('(')[0].trim();
               if (metricFeatures && data.features) metricFeatures.innerText = `${data.features} ops`;
               if (metricVolume && data.volume_mm3) metricVolume.innerText = `${Number(data.volume_mm3).toLocaleString(undefined, { maximumFractionDigits: 1 })} mm³`;
+              if (metricTokens && data.usage) {
+                const tot = Number(data.usage.total_tokens || data.usage.context_used || 0);
+                metricTokens.innerText = `${data.usage.model || activeModel} · ${tot.toLocaleString()} tok`;
+              }
               if (metricStatus) {
                 metricStatus.style.color = data.closed === false ? 'var(--warn-text)' : 'var(--ok-text)';
                 metricStatus.innerText = data.closed === false ? 'Open Shell' : 'Watertight';
@@ -1837,7 +2093,17 @@
         eventSource.onerror = function() {
           if (eventSource) eventSource.close();
           eventSource = null;
-          fallbackDirectBuild();
+          if (buildEngine === 'codex') {
+            restoreBuildButton();
+            const metricStatus = document.getElementById('metricStatus');
+            if (metricStatus) {
+              metricStatus.style.color = 'var(--err-text)';
+              metricStatus.innerText = 'Interrupted';
+            }
+            appendLog('[ERROR] Codex ACP stream closed before completion.', 'warning');
+          } else {
+            fallbackDirectBuild();
+          }
         };
 
       } catch (err) {
@@ -1853,24 +2119,33 @@
 
       const promptInput = document.getElementById('designPrompt');
       const prompt = promptInput ? promptInput.value.trim() : '';
-      const filename = (attachedFiles.length > 0 && currentPreviewIndex >= 0 && currentPreviewIndex < attachedFiles.length)
-        ? (attachedFiles[currentPreviewIndex].uploadedName || attachedFiles[currentPreviewIndex].name)
-        : '';
+      const selectedFiles = getSelectedFiles();
+      const selectedNames = selectedFiles.map(f => f.uploadedName || f.name).filter(Boolean);
+      const filename = selectedNames[0] || '';
+
+      const activeModel = buildEngine === 'codex'
+        ? (document.getElementById('codexModelSelect')?.value || 'gpt-6.2-astra')
+        : document.getElementById('modelSelect').value;
+      const activeReasoning = document.getElementById('codexPowerSelect')?.value || 'high';
+      const activeFast = document.getElementById('codexFastSelect')?.value || 'off';
 
       try {
         const res = await fetch('/api/build', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            model: document.getElementById('modelSelect').value,
+            engine: buildEngine,
+            model: activeModel,
+            reasoning: activeReasoning,
+            fast_mode: activeFast,
             prompt: prompt,
-            filename: filename
+            filename: filename,
+            filenames: selectedNames
           })
         });
         const data = await res.json();
         bar.style.width = '100%';
-        btn.disabled = false;
-        btn.innerHTML = DEFAULT_BUILD_BTN_HTML;
+        restoreBuildButton();
         appendLog(`[DONE] ${data.message}`, 'success');
 
         setExports(data.step_url, data.sc_url);
@@ -1886,8 +2161,7 @@
           metricStatus.innerText = data.closed === false ? 'Open Shell' : 'Watertight';
         }
       } catch (e) {
-        btn.disabled = false;
-        btn.innerHTML = DEFAULT_BUILD_BTN_HTML;
+        restoreBuildButton();
         if (metricStatus) {
           metricStatus.style.color = 'var(--err-text)';
           metricStatus.innerText = 'Failed';
