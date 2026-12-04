@@ -1415,7 +1415,7 @@
         <button type="button" class="btn btn-sm session-history-btn" id="btnSessionHistory" onclick="toggleSessionHistory()" title="Show every build session on disk">
           History
         </button>
-        <button type="button" class="btn btn-sm session-new" onclick="startNewSession()" title="Start a new build session">
+        <button type="button" class="btn btn-sm session-new" onclick="startNewSession({askName:true})" title="Start a new build session">
           + New
         </button>
       </div>
@@ -1834,6 +1834,7 @@
     let sessionStages = {};
     let sessionDrawingSource = {};
     let sessionRestoreToken = 0;
+    let pendingSessionName = '';
     let stopRequested = false;
     let validationLogged = false;
 
@@ -2223,6 +2224,7 @@
       const session = getSession(id);
       if (!session) return;
       const changed = activeSessionId !== id;
+      pendingSessionName = '';
       activeSessionId = id;
       lastResumableJobId = id;
       writeStoredActiveSession(id);
@@ -2360,15 +2362,34 @@
       renderSessionBar();
     }
 
-    function startNewSession() {
+    function defaultSessionName() {
+      return `Session ${new Date().toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`;
+    }
+
+    function askSessionName(suggested) {
+      const entered = window.prompt('Name this build session:', suggested || defaultSessionName());
+      return entered === null ? null : entered.trim().slice(0, 80);
+    }
+
+    function startNewSession(options = {}) {
+      let name = pendingSessionName;
+      if (options.askName) {
+        name = askSessionName(name);
+        if (name === null) return;
+      }
+      pendingSessionName = name;
       activeSessionId = null;
       lastResumableJobId = null;
       writeStoredActiveSession(null);
       toggleSessionHistory(false);
       renderSessionBar();
-      appendLog('[SESSION] New session ready. Add a drawing or describe the part, then build.', 'muted');
-      const prompt = document.getElementById('designPrompt');
-      if (prompt) prompt.focus();
+      if (pendingSessionName) {
+        appendLog(`[SESSION] New session "${pendingSessionName}" ready. Add a drawing or describe the part, then build.`, 'muted');
+      } else {
+        appendLog('[SESSION] New session ready. Add a drawing or describe the part, then build.', 'muted');
+      }
+      const promptInput = document.getElementById('designPrompt');
+      if (promptInput) promptInput.focus();
     }
 
     async function openActiveSessionFolder() {
@@ -3165,6 +3186,12 @@
     }
 
     function triggerBuild(resumeJobId = null) {
+      if (!resumeJobId && !pendingSessionName) {
+        const entered = askSessionName();
+        if (entered === null) return;
+        pendingSessionName = entered;
+      }
+      const sessionName = resumeJobId ? '' : pendingSessionName;
       const btn = document.getElementById('btnBuild');
       btn.disabled = true;
       btn.innerHTML = `<span style="display:inline-block; animation: spin 1s infinite linear;">↻</span> ${resumeJobId ? 'Resuming in SolidCraft...' : 'Building in SolidCraft...'}`;
@@ -3220,9 +3247,10 @@
       const targetDesc = selectedNames.length > 1
         ? `${selectedNames.length} files (${selectedNames.join(', ')})`
         : (filename || prompt || 'Custom CAD Model');
-      appendLog(`[BUILD] ${resumeJobId ? `Resuming checkpoint ${resumeJobId} with ` : 'Starting '}${buildEngine === 'codex' ? `Codex ACP (${activeModel} · ${activeReasoning}${activeFast === 'on' ? ' · fast' : ''})` : 'Blueprint Engine'} build for ${targetDesc}`, 'cherry');
+      const nameLabel = sessionName ? ` session "${sessionName}"` : '';
+      appendLog(`[BUILD] ${resumeJobId ? `Resuming checkpoint ${resumeJobId} with ` : 'Starting '}${buildEngine === 'codex' ? `Codex ACP (${activeModel} · ${activeReasoning}${activeFast === 'on' ? ' · fast' : ''})` : 'Blueprint Engine'} build${nameLabel} for ${targetDesc}`, 'cherry');
 
-      const sseUrl = `/api/stream_build?build_id=${encodeURIComponent(activeBuildId)}&resume_job=${encodeURIComponent(resumeJobId || '')}&engine=${encodeURIComponent(buildEngine)}&model=${encodeURIComponent(activeModel)}&reasoning=${encodeURIComponent(activeReasoning)}&fast_mode=${encodeURIComponent(activeFast)}&speed=${encodeURIComponent(buildSpeed)}&prompt=${encodeURIComponent(prompt)}&filename=${encodeURIComponent(filename)}&filenames=${encodeURIComponent(JSON.stringify(selectedNames))}&custom_code=${encodeURIComponent(customCode)}`;
+      const sseUrl = `/api/stream_build?build_id=${encodeURIComponent(activeBuildId)}&resume_job=${encodeURIComponent(resumeJobId || '')}&session_name=${encodeURIComponent(sessionName || '')}&engine=${encodeURIComponent(buildEngine)}&model=${encodeURIComponent(activeModel)}&reasoning=${encodeURIComponent(activeReasoning)}&fast_mode=${encodeURIComponent(activeFast)}&speed=${encodeURIComponent(buildSpeed)}&prompt=${encodeURIComponent(prompt)}&filename=${encodeURIComponent(filename)}&filenames=${encodeURIComponent(JSON.stringify(selectedNames))}&custom_code=${encodeURIComponent(customCode)}`;
 
       try {
         if (eventSource) eventSource.close();
@@ -3235,6 +3263,7 @@
               if (data.build_id) activeBuildId = data.build_id;
               if (data.job_id) {
                 lastResumableJobId = data.job_id;
+                if (!data.resumed) pendingSessionName = '';
                 noteLiveSession(data.job_id, data.resumed ? 'resumed' : 'starting');
               }
             } else if (data.type === 'checkpoint') {
@@ -3410,12 +3439,15 @@
             fast_mode: activeFast,
             prompt: prompt,
             filename: filename,
-            filenames: selectedNames
+            filenames: selectedNames,
+            session_name: pendingSessionName || ''
           })
         });
         const data = await res.json();
         bar.style.width = '100%';
         restoreBuildButton();
+        pendingSessionName = '';
+        scheduleSessionRefresh(300);
 
         setExports(data.step_url, data.sc_url);
 

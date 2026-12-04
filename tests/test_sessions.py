@@ -74,6 +74,17 @@ class SessionScanTests(unittest.TestCase):
         self.assertFalse(by_id['legacy_00000003']['has_checkpoint'])
         self.assertEqual(by_id['legacy_00000003']['title'], 'legacy_drawing.PDF')
 
+    def test_explicit_session_name_wins_and_is_not_an_output(self):
+        job_dir = make_job(self.root, 'codex_named_00000007', checkpoint={
+            'status': 'completed',
+            'drawing_paths': [str(self.root / 'ignored.pdf')],
+        })
+        self.assertEqual(server._write_session_name(job_dir, '  Bracket   redesign  '), 'Bracket redesign')
+        session = server._scan_sessions(limit=10, jobs_root=self.root, active_ids=frozenset())[0]
+        self.assertEqual(session['title'], 'Bracket redesign')
+        self.assertEqual(session['name'], 'Bracket redesign')
+        self.assertNotIn('session.json', [o['name'] for o in session['outputs']])
+
     def test_active_build_overrides_checkpoint_status(self):
         make_job(self.root, 'codex_live_00000004', checkpoint={'status': 'stopped'})
         sessions = server._scan_sessions(

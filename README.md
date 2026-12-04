@@ -29,7 +29,7 @@ The older text and image builder remains available through **Watch Agent Build**
 
 ## Build sessions
 
-The session bar above the workbench shows each build run under `output/jobs/<job-id>/` as a tab, newest first, with its status (building, completed, failed, stopped, review required, or archived). Selecting a tab restores that session's drawing preview when it is still in the upload queue or `frontend/uploads/`, otherwise it falls back to the job's overview crop, and it exposes the checkpoint resume action, saved STEP/SC artifacts, **Open folder**, and **Delete**. Tabs and the active session are remembered in browser storage; **+ New** clears the active context without deleting anything, and **History** lists every session on disk. Delete removes only that job folder and is refused while the build is running.
+The session bar above the workbench shows each build run under `output/jobs/<job-id>/` as a tab, newest first, with its status (building, completed, failed, stopped, review required, or archived). Selecting a tab restores that session's drawing preview when it is still in the upload queue or `frontend/uploads/`, otherwise it falls back to the job's overview crop, and it exposes the checkpoint resume action, saved STEP/SC artifacts, **Open folder**, and **Delete**. Tabs and the active session are remembered in browser storage; **+ New** asks for a session name, clears the active context without deleting anything, and **History** lists every session on disk. Starting a build without a pending name asks for one too; the name is stored in the job's `session.json` and used as the tab label. Delete removes only that job folder and is refused while the build is running.
 
 ## Verify
 

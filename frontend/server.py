@@ -234,7 +234,37 @@ def _session_drawings(checkpoint, evidence):
     return names
 
 
-def _session_title(job_dir, checkpoint, evidence):
+def _session_name(job_dir, checkpoint, meta=None):
+    for source in (meta or {}, checkpoint or {}):
+        name = re.sub(r'\s+', ' ', str(source.get('session_name') or source.get('name') or '')).strip()
+        if name:
+            return name[:80]
+    path = Path(job_dir) / 'session.json'
+    data = _read_json_file(path) or {}
+    name = re.sub(r'\s+', ' ', str(data.get('name') or '')).strip()
+    return name[:80]
+
+
+def _write_session_name(job_dir, name):
+    clean = re.sub(r'\s+', ' ', str(name or '')).strip()[:80]
+    if not clean:
+        return None
+    path = Path(job_dir) / 'session.json'
+    payload = {'name': clean, 'created_at': time.strftime('%Y-%m-%dT%H:%M:%S')}
+    try:
+        existing = _read_json_file(path) or {}
+        if existing.get('created_at'):
+            payload['created_at'] = existing['created_at']
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
+    except OSError:
+        return None
+    return clean
+
+
+def _session_title(job_dir, checkpoint, evidence, meta=None):
+    explicit = _session_name(job_dir, checkpoint, meta)
+    if explicit:
+        return explicit
     drawings = _session_drawings(checkpoint, evidence)
     if drawings:
         shown = drawings[:2]
@@ -283,6 +313,8 @@ def _session_outputs(job_dir):
         if not path.is_file():
             continue
         lower = path.name.lower()
+        if lower == 'session.json':
+            continue
         kind = next((ext for ext in SESSION_FILE_EXTS if lower.endswith(ext)), '')
         if not kind:
             continue
@@ -307,6 +339,7 @@ def _session_summary(job_dir, active_ids=frozenset()):
     checkpoint = _read_json_file(job_dir / 'checkpoint.json') or {}
     evidence = _read_json_file(job_dir / 'evidence.json') or {}
     validation = _read_json_file(job_dir / 'validation.json') or {}
+    meta = _read_json_file(job_dir / 'session.json') or {}
     status = _session_status(checkpoint, validation)
     active = job_dir.name in active_ids
     if active:
@@ -341,7 +374,8 @@ def _session_summary(job_dir, active_ids=frozenset()):
 
     return {
         'id': job_dir.name,
-        'title': _session_title(job_dir, checkpoint, evidence),
+        'name': _session_name(job_dir, checkpoint, meta),
+        'title': _session_title(job_dir, checkpoint, evidence, meta),
         'status': status,
         'active': active,
         'engine': 'codex' if job_dir.name.startswith('codex_') else 'blueprint',
@@ -947,6 +981,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         reasoning = req.get('reasoning', 'high')
         fast_mode = req.get('fast_mode', 'off')
         engine = str(req.get('engine', 'local')).strip().lower()
+        session_name = re.sub(r'\s+', ' ', str(req.get('session_name') or '')).strip()[:80]
 
         if not selected_filenames and not prompt:
             recent_files = sorted(UPLOADS_DIR.glob('*.*'), key=lambda p: p.stat().st_mtime, reverse=True)
@@ -970,6 +1005,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 sc_path = OUTPUT_DIR / f"{slug}.sc"
                 step_path = OUTPUT_DIR / f"{slug}.step"
                 job_dir = _new_job_dir(slug)
+                if session_name:
+                    _write_session_name(job_dir, session_name)
                 args, is_live, _ = get_solidcraft_args()
                 codex_model = model if model and model.startswith('gpt-') else 'gpt-6.2-astra'
                 res_codex = codex_acp_bridge.build_with_codex_acp(
@@ -1193,6 +1230,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         custom_code = params.get('custom_code', [''])[0]
         engine = params.get('engine', ['local'])[0].strip().lower()
         resume_job = (params.get('resume_job', [''])[0] or '').strip()
+        session_name = (params.get('session_name', [''])[0] or '').strip()[:80]
         build_id = (params.get('build_id', [''])[0] or '').strip() or str(uuid.uuid4())[:12]
         cancel_event = _register_build(build_id)
 
@@ -1237,6 +1275,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 custom_code=custom_code,
                 engine=engine,
                 resume_job=resume_job,
+                session_name=session_name,
                 build_id=build_id,
                 cancel_event=cancel_event,
                 emit=emit,
@@ -1256,6 +1295,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         custom_code,
         engine,
         resume_job,
+        session_name,
         build_id,
         cancel_event,
         emit,
@@ -1304,6 +1344,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     step_path = OUTPUT_DIR / f"{slug}.step"
                 job_dir = resume_job_dir or _new_job_dir(slug)
                 _set_build_job(build_id, job_dir.name)
+                if session_name and not resume_job_dir:
+                    _write_session_name(job_dir, session_name)
                 emit('started', {'build_id': build_id, 'engine': engine, 'job_id': job_dir.name, 'resumed': bool(resume_job_dir)})
                 args, is_live, dest_desc = get_solidcraft_args()
                 emit('log', {'text': f'[CODEX] Target SolidCraft destination: {dest_desc} ({len(drawing_paths)} input file(s))', 'level': 'muted'})
