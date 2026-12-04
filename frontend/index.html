@@ -229,6 +229,114 @@
       border-color: var(--accent-hover);
     }
 
+    .btn-stop {
+      background: #DC2626;
+      border-color: #DC2626;
+      color: #FFFFFF;
+      font-weight: 600;
+      padding: 10px 16px;
+      box-shadow: 0 1px 2px rgba(220, 38, 38, 0.22);
+    }
+
+    .btn-stop:hover:not(:disabled) {
+      background: #B91C1C;
+      border-color: #B91C1C;
+    }
+
+    .btn-stop:disabled {
+      opacity: 0.65;
+      cursor: not-allowed;
+    }
+
+    .btn-resume {
+      background: #0F766E;
+      border-color: #0F766E;
+      color: #FFFFFF;
+      font-weight: 600;
+      padding: 10px 16px;
+      box-shadow: 0 1px 2px rgba(15, 118, 110, 0.22);
+    }
+
+    .btn-resume:hover:not(:disabled) {
+      background: #115E59;
+      border-color: #115E59;
+    }
+
+    .clarify-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.45);
+      backdrop-filter: blur(2px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 9999;
+      padding: 20px;
+    }
+
+    .clarify-backdrop.open {
+      display: flex;
+    }
+
+    .clarify-dialog {
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      width: 100%;
+      max-width: 560px;
+      box-shadow: 0 20px 50px rgba(15, 23, 42, 0.22);
+      overflow: hidden;
+    }
+
+    .clarify-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      background: #FFFBEB;
+    }
+
+    .clarify-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: #92400E;
+    }
+
+    .clarify-body {
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .clarify-doubt {
+      background: #F8FAFC;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--ink-primary);
+      max-height: 180px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+    }
+
+    .clarify-hint {
+      font-size: 11.5px;
+      color: var(--ink-secondary);
+    }
+
+    .clarify-foot {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      padding: 12px 18px;
+      border-top: 1px solid var(--border);
+      background: #F8FAFC;
+    }
+
     /* Workspace Shell */
     main {
       max-width: 1520px;
@@ -1222,6 +1330,21 @@
               Build 3D Model in SolidCraft
             </button>
 
+            <button type="button" class="btn btn-stop" id="btnStopBuild" onclick="stopBuild()" style="display: none;" title="Stop active build and terminate Codex/SolidCraft processes to save tokens">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <rect x="5" y="5" width="14" height="14" rx="2"/>
+              </svg>
+              Stop Build
+            </button>
+
+            <button type="button" class="btn btn-resume" id="btnResumeBuild" onclick="resumeLastBuild()" style="display: none;" title="Continue from the last saved checkpoint without rebuilding completed parts">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+                <polyline points="23 4 23 10 17 10"/>
+                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+              </svg>
+              Continue Build
+            </button>
+
             <div class="pace-group">
               <span class="pace-caption">Engine</span>
               <div class="segmented" role="group" aria-label="Build engine">
@@ -1345,6 +1468,29 @@
     </div>
   </main>
 
+  <div class="clarify-backdrop" id="clarificationModal" role="dialog" aria-modal="true" aria-labelledby="clarifyModalTitle">
+    <div class="clarify-dialog">
+      <div class="clarify-head">
+        <span class="clarify-title" id="clarifyModalTitle">Clarification Needed to Continue Build</span>
+        <button type="button" class="btn btn-sm" onclick="closeClarificationModal()">Close</button>
+      </div>
+      <div class="clarify-body">
+        <div class="clarify-hint">The CAD agent stopped because it needs your confirmation on the issue below:</div>
+        <div class="clarify-doubt" id="clarifyDoubtText"></div>
+        <div>
+          <label for="clarificationInput" style="display:block; font-size:12px; font-weight:600; margin-bottom:6px; color:var(--ink-primary);">
+            Confirmation (will be added to the Specifications Prompt panel):
+          </label>
+          <textarea id="clarificationInput" class="form-control" rows="3" placeholder="Example: RUBBER R2 is the upper outer rubber corner fillet; FILLET R2 is the lower base corner. Ignore marking spec F059969000."></textarea>
+        </div>
+      </div>
+      <div class="clarify-foot">
+        <button type="button" class="btn btn-sm" onclick="applyClarification(false)">Copy to Specs Panel</button>
+        <button type="button" class="btn btn-primary btn-sm" onclick="applyClarification(true)">Apply &amp; Continue Build</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     let attachedFiles = [
       {
@@ -1438,6 +1584,9 @@
     let codexSelectionDirty = false;
     let selectedFileIds = new Set(attachedFiles.length > 0 ? [attachedFiles[0].id] : []);
     let eventSource = null;
+    let activeBuildId = null;
+    let lastResumableJobId = null;
+    let stopRequested = false;
     let validationLogged = false;
 
     const DEFAULT_BUILD_BTN_HTML = `
@@ -1445,6 +1594,13 @@
         <polygon points="5 3 19 12 5 21 5 3"/>
       </svg>
       Build 3D Model in SolidCraft
+    `;
+
+    const DEFAULT_STOP_BTN_HTML = `
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <rect x="5" y="5" width="14" height="14" rx="2"/>
+      </svg>
+      Stop Build
     `;
 
     const dropzone = document.getElementById('dropzone');
@@ -1483,11 +1639,50 @@
 
     function restoreBuildButton() {
       const btn = document.getElementById('btnBuild');
-      if (!btn) return;
-      btn.disabled = false;
-      btn.innerHTML = buildEngine === 'codex'
-        ? DEFAULT_BUILD_BTN_HTML.replace('Build 3D Model in SolidCraft', 'Build with Codex ACP in SolidCraft')
-        : DEFAULT_BUILD_BTN_HTML;
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = buildEngine === 'codex'
+          ? DEFAULT_BUILD_BTN_HTML.replace('Build 3D Model in SolidCraft', 'Build with Codex ACP in SolidCraft')
+          : DEFAULT_BUILD_BTN_HTML;
+      }
+      const stopBtn = document.getElementById('btnStopBuild');
+      if (stopBtn) {
+        stopBtn.style.display = 'none';
+        stopBtn.disabled = false;
+        stopBtn.innerHTML = DEFAULT_STOP_BTN_HTML;
+      }
+      activeBuildId = null;
+      stopRequested = false;
+    }
+
+    function updateResumeButton(jobId, infoText = '') {
+      lastResumableJobId = jobId || null;
+      const resumeBtn = document.getElementById('btnResumeBuild');
+      if (!resumeBtn) return;
+      if (lastResumableJobId) {
+        resumeBtn.style.display = 'inline-flex';
+        resumeBtn.disabled = false;
+        resumeBtn.title = infoText
+          ? `Continue checkpoint ${lastResumableJobId} (${infoText})`
+          : `Continue checkpoint ${lastResumableJobId} without rebuilding completed parts`;
+      } else {
+        resumeBtn.style.display = 'none';
+      }
+    }
+
+    async function loadResumableJobs() {
+      try {
+        const res = await fetch('/api/resumable_jobs');
+        const data = await res.json();
+        const latest = (data.jobs || [])[0];
+        if (latest && latest.job_id) {
+          const savedCount = (latest.completed_outputs || []).length;
+          const info = savedCount > 0 ? `${savedCount} file(s) saved` : (latest.status || 'checkpoint');
+          updateResumeButton(latest.job_id, info);
+        }
+      } catch (e) {
+        // ignore startup check failures
+      }
     }
 
     function setEngine(engine, el) {
@@ -2127,10 +2322,110 @@
       }
     }
 
-    function triggerBuild() {
+    async function stopBuild() {
+      const stopBtn = document.getElementById('btnStopBuild');
+      const bar = document.getElementById('progressBar');
+      const metricStatus = document.getElementById('metricStatus');
+      const buildIdToStop = activeBuildId;
+      stopRequested = true;
+
+      if (stopBtn) {
+        stopBtn.disabled = true;
+        stopBtn.innerText = 'Stopping...';
+      }
+
+      if (eventSource) {
+        eventSource.close();
+        eventSource = null;
+      }
+
+      try {
+        await fetch('/api/stop_build', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ build_id: buildIdToStop })
+        });
+      } catch (err) {
+        console.warn('Stop build request error:', err);
+      }
+
+      if (bar) bar.style.width = '0%';
+      if (metricStatus) {
+        metricStatus.style.color = 'var(--warn-text)';
+        metricStatus.innerText = 'Stopped';
+      }
+      appendLog('[STOPPED] Build cancelled by user. Active model/SolidCraft process terminated to save tokens.', 'warning');
+      if (lastResumableJobId) {
+        updateResumeButton(lastResumableJobId, 'stopped by user');
+      }
+      restoreBuildButton();
+    }
+
+    function showClarificationModal(doubtText) {
+      const modal = document.getElementById('clarificationModal');
+      const doubtEl = document.getElementById('clarifyDoubtText');
+      const inputEl = document.getElementById('clarificationInput');
+      if (!modal || !doubtEl) return;
+      doubtEl.innerText = (doubtText || 'The model stopped and requires confirmation in the Specifications panel before continuing.').trim();
+      if (inputEl) {
+        inputEl.value = '';
+        setTimeout(() => inputEl.focus(), 50);
+      }
+      modal.classList.add('open');
+    }
+
+    function closeClarificationModal() {
+      const modal = document.getElementById('clarificationModal');
+      if (modal) modal.classList.remove('open');
+    }
+
+    function applyClarification(andContinue) {
+      const inputEl = document.getElementById('clarificationInput');
+      const promptEl = document.getElementById('designPrompt');
+      const answer = inputEl ? inputEl.value.trim() : '';
+      if (answer && promptEl) {
+        const existing = promptEl.value.trim();
+        promptEl.value = existing ? `${existing}\n[Confirmation] ${answer}` : answer;
+      }
+      switchInspectorTab('specs');
+      closeClarificationModal();
+      if (andContinue) {
+        if (lastResumableJobId) {
+          resumeLastBuild();
+        } else {
+          triggerBuild();
+        }
+      }
+    }
+
+    function resumeLastBuild() {
+      if (!lastResumableJobId) return;
+      if (buildEngine !== 'codex') {
+        const codexSeg = document.querySelector('[data-engine="codex"]');
+        setEngine('codex', codexSeg);
+      }
+      triggerBuild(lastResumableJobId);
+    }
+
+    function triggerBuild(resumeJobId = null) {
       const btn = document.getElementById('btnBuild');
       btn.disabled = true;
-      btn.innerHTML = `<span style="display:inline-block; animation: spin 1s infinite linear;">↻</span> Building in SolidCraft...`;
+      btn.innerHTML = `<span style="display:inline-block; animation: spin 1s infinite linear;">↻</span> ${resumeJobId ? 'Resuming in SolidCraft...' : 'Building in SolidCraft...'}`;
+
+      stopRequested = false;
+      activeBuildId = (window.crypto && crypto.randomUUID)
+        ? crypto.randomUUID().slice(0, 12)
+        : ('b_' + Date.now().toString(36));
+
+      const resumeBtn = document.getElementById('btnResumeBuild');
+      if (resumeBtn) resumeBtn.style.display = 'none';
+
+      const stopBtn = document.getElementById('btnStopBuild');
+      if (stopBtn) {
+        stopBtn.style.display = 'inline-flex';
+        stopBtn.disabled = false;
+        stopBtn.innerHTML = DEFAULT_STOP_BTN_HTML;
+      }
 
       const activeModel = buildEngine === 'codex'
         ? (document.getElementById('codexModelSelect')?.value || 'gpt-6.2-astra')
@@ -2171,9 +2466,9 @@
       const targetDesc = selectedNames.length > 1
         ? `${selectedNames.length} files (${selectedNames.join(', ')})`
         : (filename || prompt || 'Custom CAD Model');
-      appendLog(`[BUILD] Starting ${buildEngine === 'codex' ? `Codex ACP (${activeModel} · ${activeReasoning}${activeFast === 'on' ? ' · fast' : ''})` : 'Blueprint Engine'} build for ${targetDesc}`, 'cherry');
+      appendLog(`[BUILD] ${resumeJobId ? `Resuming checkpoint ${resumeJobId} with ` : 'Starting '}${buildEngine === 'codex' ? `Codex ACP (${activeModel} · ${activeReasoning}${activeFast === 'on' ? ' · fast' : ''})` : 'Blueprint Engine'} build for ${targetDesc}`, 'cherry');
 
-      const sseUrl = `/api/stream_build?engine=${encodeURIComponent(buildEngine)}&model=${encodeURIComponent(activeModel)}&reasoning=${encodeURIComponent(activeReasoning)}&fast_mode=${encodeURIComponent(activeFast)}&speed=${encodeURIComponent(buildSpeed)}&prompt=${encodeURIComponent(prompt)}&filename=${encodeURIComponent(filename)}&filenames=${encodeURIComponent(JSON.stringify(selectedNames))}&custom_code=${encodeURIComponent(customCode)}`;
+      const sseUrl = `/api/stream_build?build_id=${encodeURIComponent(activeBuildId)}&resume_job=${encodeURIComponent(resumeJobId || '')}&engine=${encodeURIComponent(buildEngine)}&model=${encodeURIComponent(activeModel)}&reasoning=${encodeURIComponent(activeReasoning)}&fast_mode=${encodeURIComponent(activeFast)}&speed=${encodeURIComponent(buildSpeed)}&prompt=${encodeURIComponent(prompt)}&filename=${encodeURIComponent(filename)}&filenames=${encodeURIComponent(JSON.stringify(selectedNames))}&custom_code=${encodeURIComponent(customCode)}`;
 
       try {
         if (eventSource) eventSource.close();
@@ -2182,7 +2477,16 @@
         eventSource.onmessage = function(event) {
           try {
             const data = JSON.parse(event.data);
-            if (data.type === 'log') {
+            if (data.type === 'started') {
+              if (data.build_id) activeBuildId = data.build_id;
+              if (data.job_id) lastResumableJobId = data.job_id;
+            } else if (data.type === 'checkpoint') {
+              if (data.job_id) lastResumableJobId = data.job_id;
+              const cnt = (data.completed_outputs || []).length;
+              if (cnt > 0) {
+                appendLog(`[CHECKPOINT] Saved ${cnt} artifact(s) to checkpoint.`, 'muted');
+              }
+            } else if (data.type === 'log') {
               appendLog(data.text, data.level || 'muted');
             } else if (data.type === 'feature') {
               bar.style.width = data.pct + '%';
@@ -2191,6 +2495,25 @@
             } else if (data.type === 'validation') {
               logValidation(data);
             } else if (data.type === 'complete') {
+              if (data.cancelled) {
+                bar.style.width = '0%';
+                restoreBuildButton();
+                if (data.usage) {
+                  renderUsagePanel(data.usage);
+                }
+                if (metricStatus) {
+                  metricStatus.style.color = 'var(--warn-text)';
+                  metricStatus.innerText = 'Stopped';
+                }
+                if (data.resumable && (data.job_id || lastResumableJobId)) {
+                  const savedCount = (data.completed_outputs || []).length;
+                  updateResumeButton(data.job_id || lastResumableJobId, savedCount ? `${savedCount} file(s) saved` : 'stopped');
+                }
+                appendLog('[STOPPED] Build cancelled by user.', 'warning');
+                if (eventSource) eventSource.close();
+                eventSource = null;
+                return;
+              }
               bar.style.width = '100%';
               restoreBuildButton();
               if (data.ok === false) {
@@ -2198,12 +2521,19 @@
                   metricStatus.style.color = 'var(--warn-text)';
                   metricStatus.innerText = data.needs_input ? 'Needs Input' : 'Failed';
                 }
+                if (data.resumable && (data.job_id || lastResumableJobId)) {
+                  const savedCount = (data.completed_outputs || []).length;
+                  updateResumeButton(data.job_id || lastResumableJobId, savedCount ? `${savedCount} file(s) saved` : 'failed');
+                }
                 logValidation(data.validation);
                 setExports(data.step_url, data.sc_url);
                 appendLogLink('[EVIDENCE]', data.evidence_url);
                 appendLogLink('[VALIDATION]', data.validation_url);
                 const findings = (data.validation && data.validation.findings) || [];
                 appendLog(`[ERROR] ${data.error || findings[0] || 'Build failed validation'}`, 'warning');
+                if (data.needs_input || data.summary) {
+                  showClarificationModal(data.summary || findings.join('\n') || data.error || '');
+                }
                 eventSource.close();
                 eventSource = null;
                 return;
@@ -2237,6 +2567,11 @@
               appendLog(`[DONE] ${data.part_name} exported (.sc / .step).`, 'success');
               appendLogLink('[EVIDENCE]', data.evidence_url);
               appendLogLink('[VALIDATION]', data.validation_url);
+              if (data.resumable && (data.job_id || lastResumableJobId)) {
+                updateResumeButton(data.job_id || lastResumableJobId, 'review required');
+              } else if (data.ok) {
+                updateResumeButton(null);
+              }
 
               eventSource.close();
               eventSource = null;
@@ -2249,6 +2584,10 @@
         eventSource.onerror = function() {
           if (eventSource) eventSource.close();
           eventSource = null;
+          if (stopRequested) {
+            restoreBuildButton();
+            return;
+          }
           if (buildEngine === 'codex') {
             restoreBuildButton();
             const metricStatus = document.getElementById('metricStatus');
@@ -2452,6 +2791,7 @@ Output only the JSON command array [ ... ].`;
       renderAttachmentsTray();
       selectPreview(0);
       refreshStatus();
+      loadResumableJobs();
       appendLog('[SYSTEM] SolidFlow CAD workbench ready.', 'muted');
     });
   </script>

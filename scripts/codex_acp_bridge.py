@@ -410,7 +410,7 @@ def _measure_solidcraft_result(solidcraft_args, sc_path):
                     body_count = len(bodies)
                     if bodies:
                         is_closed = all(b.get("closed", True) for b in bodies)
-        elif sc_path and Path(sc_path).exists():
+        if (body_count == 0 or not measure_data) and sc_path and Path(sc_path).exists():
             res = subprocess.run(
                 [cli_exe, "eval", str(sc_path)],
                 capture_output=True,
@@ -430,6 +430,103 @@ def _measure_solidcraft_result(solidcraft_args, sc_path):
         pass
 
     return measured_vol, is_closed, body_count, measure_data
+
+
+def _scan_saved_artifacts(output_dir, since_epoch, seed_paths=None):
+    """Find .sc/.step artifacts created or updated during a build."""
+    out = {}
+    for p_str in seed_paths or []:
+        p = Path(p_str)
+        if p.exists() and p.stat().st_size > 0:
+            out[str(p.resolve())] = {
+                "name": p.name,
+                "path": str(p.resolve()),
+                "size_bytes": p.stat().st_size,
+            }
+    out_dir = Path(output_dir)
+    if out_dir.exists():
+        for ext in ("*.sc", "*.step"):
+            for p in out_dir.glob(ext):
+                if p.name.startswith("latest_model."):
+                    continue
+                try:
+                    st = p.stat()
+                    if st.st_size > 0 and st.st_mtime >= (since_epoch - 2.0):
+                        out[str(p.resolve())] = {
+                            "name": p.name,
+                            "path": str(p.resolve()),
+                            "size_bytes": st.st_size,
+                        }
+                except OSError:
+                    continue
+    return sorted(out.values(), key=lambda x: x["name"])
+
+
+def _write_checkpoint(job_dir, state):
+    """Persist resumable job state to job_dir/checkpoint.json."""
+    try:
+        cp_path = Path(job_dir) / "checkpoint.json"
+        cp_path.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def load_checkpoint(job_dir):
+    """Load checkpoint.json from a job directory if it exists."""
+    cp_path = Path(job_dir) / "checkpoint.json"
+    if not cp_path.is_file():
+        return None
+    try:
+        return json.loads(cp_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def _snapshot_live_solidcraft(solidcraft_args, partial_sc_path):
+    """Best-effort save of live SolidCraft Desktop canvas before aborting."""
+    if not solidcraft_args or "--connect" not in solidcraft_args:
+        return False
+    try:
+        proc = subprocess.Popen(
+            solidcraft_args,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+        payload = (
+            json.dumps({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "solidflow-checkpoint", "version": "1.0"},
+                },
+            }) + "\n"
+            + json.dumps({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "save", "arguments": {"path": str(partial_sc_path)}},
+            }) + "\n"
+        )
+        proc.communicate(input=payload, timeout=6)
+        return Path(partial_sc_path).exists() and Path(partial_sc_path).stat().st_size > 0
+    except Exception:
+        return False
+
+
+def _merge_usage_totals(prev_usage, curr_usage):
+    """Accumulate token usage across initial + resumed build attempts."""
+    prev = prev_usage or {}
+    curr = curr_usage or {}
+    merged = dict(curr)
+    for key in ("total_tokens", "input_tokens", "cached_tokens", "output_tokens", "thought_tokens"):
+        merged[key] = int(prev.get(key) or 0) + int(curr.get(key) or 0)
+    return merged
 
 
 def _choose_permission_option(options):
@@ -456,8 +553,11 @@ def build_with_codex_acp(
     codex_model="gpt-6.2-astra",
     reasoning_effort="high",
     fast_mode="off",
-    timeout_s=900,
+    timeout_s=2400,
     idle_timeout_s=240,
+    cancel_event=None,
+    on_process=None,
+    resume_job_dir=None,
 ):
     """
     Run Codex ACP with `solidflow_cad` SolidCraft MCP attached to analyze a 2D
@@ -482,18 +582,31 @@ def build_with_codex_acp(
             if p.exists() and p not in resolved_paths:
                 resolved_paths.append(p)
 
-    if job_dir is None:
+    prev_checkpoint = None
+    if resume_job_dir:
+        resume_dir = Path(resume_job_dir).resolve()
+        prev_checkpoint = load_checkpoint(resume_dir)
+        if not resolved_paths and prev_checkpoint:
+            for cand in prev_checkpoint.get("drawing_paths") or []:
+                p = Path(cand)
+                if p.exists() and p not in resolved_paths:
+                    resolved_paths.append(p)
+        job_dir = resume_dir
+    elif job_dir is None:
         job_dir = workspace_dir / "output" / "jobs" / uuid.uuid4().hex
     job_dir = Path(job_dir).resolve()
     job_dir.mkdir(parents=True, exist_ok=True)
-    evidence = drawing_evidence.write_evidence_manifest(
-        resolved_paths,
-        job_dir,
-        dpi=240,
-        render_crops=True,
-        search_dirs=[workspace_dir, workspace_dir / "frontend" / "uploads"],
-    )
     evidence_path = job_dir / "evidence.json"
+    if resume_job_dir and evidence_path.is_file():
+        evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+    else:
+        evidence = drawing_evidence.write_evidence_manifest(
+            resolved_paths,
+            job_dir,
+            dpi=240,
+            render_crops=True,
+            search_dirs=[workspace_dir, workspace_dir / "frontend" / "uploads"],
+        )
 
     ctx = _prepare_multi_drawing_context(resolved_paths)
 
@@ -565,6 +678,45 @@ def build_with_codex_acp(
     env["INITIAL_AGENT_MODE"] = "agent-full-access"
     env.setdefault("NO_BROWSER", "1")
 
+    run_start_epoch = time.time()
+    output_dir = Path(sc_path).parent if sc_path else (workspace_dir / "output")
+    prev_completed = list((prev_checkpoint or {}).get("completed_outputs") or [])
+    prev_usage = (prev_checkpoint or {}).get("cumulative_usage") or {}
+    partial_sc_path = job_dir / "partial.sc"
+    checkpoint_state = {
+        "job_id": job_dir.name,
+        "job_dir": str(job_dir),
+        "drawing_paths": [str(p) for p in resolved_paths],
+        "prompt": prompt,
+        "model": codex_model,
+        "reasoning": reasoning_effort,
+        "fast_mode": fast_mode,
+        "sc_path": str(sc_path) if sc_path else "",
+        "step_path": str(step_path) if step_path else "",
+        "acp_session_id": (prev_checkpoint or {}).get("acp_session_id"),
+        "completed_outputs": prev_completed,
+        "partial_sc_path": str(partial_sc_path) if partial_sc_path.exists() else "",
+        "status": "running",
+        "failure_reason": "",
+        "cumulative_usage": prev_usage,
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    }
+    _write_checkpoint(job_dir, checkpoint_state)
+
+    if cancel_event and cancel_event.is_set():
+        return {
+            "ok": False,
+            "cancelled": True,
+            "part_name": "Build Cancelled",
+            "features": 0,
+            "volume_mm3": None,
+            "closed": False,
+            "body_count": 0,
+            "stop_reason": "cancelled",
+            "summary": "Build stopped before Codex ACP started.",
+            "usage": {"model": codex_model, "reasoning": reasoning_effort, "total_tokens": 0},
+        }
+
     proc = subprocess.Popen(
         [codex_cmd],
         stdin=subprocess.PIPE,
@@ -576,6 +728,16 @@ def build_with_codex_acp(
         encoding="utf-8",
         bufsize=1,
     )
+    if on_process:
+        try:
+            on_process(proc)
+        except Exception:
+            pass
+
+    session_id = None
+
+    class _BuildCancelled(Exception):
+        pass
 
     msg_queue = queue.Queue()
     stderr_lines = []
@@ -637,6 +799,17 @@ def build_with_codex_acp(
         last_activity = time.time()
         last_heartbeat = time.time()
         while True:
+            if cancel_event and cancel_event.is_set():
+                if session_id:
+                    try:
+                        send_json({
+                            "jsonrpc": "2.0",
+                            "method": "session/cancel",
+                            "params": {"sessionId": session_id},
+                        })
+                    except Exception:
+                        pass
+                raise _BuildCancelled()
             now = time.time()
             rem_total = max_deadline - now
             rem_idle = idle_timeout_s - (now - last_activity)
@@ -645,9 +818,11 @@ def build_with_codex_acp(
             if rem_idle <= 0:
                 raise TimeoutError(f"Codex ACP produced no output for {idle_timeout_s}s.")
             try:
-                raw = msg_queue.get(timeout=min(1.0, rem_total, rem_idle))
+                raw = msg_queue.get(timeout=min(0.4, rem_total, rem_idle))
                 last_activity = time.time()
             except queue.Empty:
+                if cancel_event and cancel_event.is_set():
+                    raise _BuildCancelled()
                 if proc.poll() is not None:
                     err_tail = " | ".join(stderr_lines[-3:])
                     raise RuntimeError(f"codex-acp exited unexpectedly ({proc.returncode}): {err_tail}")
@@ -657,6 +832,8 @@ def build_with_codex_acp(
                 continue
 
             if raw is None:
+                if cancel_event and cancel_event.is_set():
+                    raise _BuildCancelled()
                 err_tail = " | ".join(stderr_lines[-3:])
                 raise RuntimeError(f"codex-acp closed stdout unexpectedly: {err_tail}")
 
@@ -756,6 +933,17 @@ def build_with_codex_acp(
                         title = upd.get("title", upd.get("toolCallId", "tool"))
                         lvl = "success" if status == "completed" else "warning"
                         emit("log", {"text": f"  -> {title}: {status}", "level": lvl})
+                        if status == "completed" and any(k in title.lower() for k in ("save", "export")):
+                            seed = [c["path"] for c in prev_completed if c.get("path")]
+                            checkpoint_state["completed_outputs"] = _scan_saved_artifacts(
+                                output_dir, run_start_epoch, seed_paths=seed
+                            )
+                            checkpoint_state["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+                            _write_checkpoint(job_dir, checkpoint_state)
+                            emit("checkpoint", {
+                                "job_id": job_dir.name,
+                                "completed_outputs": checkpoint_state["completed_outputs"],
+                            })
 
     try:
         emit("stage", {"stage": 1, "status": "in-progress", "label": "Starting Codex ACP + SolidCraft MCP"})
@@ -773,26 +961,60 @@ def build_with_codex_acp(
                 "clientInfo": {"name": "solidflow-studio", "version": "2.0"},
             },
         })
-        wait_for_id(1, deadline)
+        init_res = wait_for_id(1, deadline)
+        agent_caps = (init_res.get("result") or {}).get("agentCapabilities") or {}
+        supports_load = bool(agent_caps.get("loadSession"))
+        resumed_via_acp = False
+        prev_acp_session = (prev_checkpoint or {}).get("acp_session_id")
 
-        send_json({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "session/new",
-            "params": {
-                "cwd": str(workspace_dir),
-                "mcpServers": [
-                    {
-                        "name": server_name,
-                        "command": mcp_command,
-                        "args": mcp_args,
-                        "env": [],
-                    }
-                ],
-            },
-        })
-        sess_res = wait_for_id(2, deadline)
-        session_id = sess_res["result"]["sessionId"]
+        if prev_checkpoint and prev_acp_session and supports_load:
+            try:
+                emit("log", {"text": f"[CODEX] Resuming ACP session {prev_acp_session[:12]}...", "level": "cherry"})
+                send_json({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "session/load",
+                    "params": {
+                        "sessionId": prev_acp_session,
+                        "cwd": str(workspace_dir),
+                        "mcpServers": [
+                            {
+                                "name": server_name,
+                                "command": mcp_command,
+                                "args": mcp_args,
+                                "env": [],
+                            }
+                        ],
+                    },
+                })
+                wait_for_id(2, deadline)
+                session_id = prev_acp_session
+                resumed_via_acp = True
+            except Exception as load_err:
+                emit("log", {"text": f"[CODEX] ACP session/load unavailable ({load_err}); resuming from checkpoint.", "level": "muted"})
+
+        if not resumed_via_acp:
+            send_json({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/new",
+                "params": {
+                    "cwd": str(workspace_dir),
+                    "mcpServers": [
+                        {
+                            "name": server_name,
+                            "command": mcp_command,
+                            "args": mcp_args,
+                            "env": [],
+                        }
+                    ],
+                },
+            })
+            sess_res = wait_for_id(2, deadline)
+            session_id = sess_res["result"]["sessionId"]
+
+        checkpoint_state["acp_session_id"] = session_id
+        _write_checkpoint(job_dir, checkpoint_state)
         next_rpc_id = 3
         active_reasoning = reasoning_effort or "high"
         active_fast = fast_mode if fast_mode in ("off", "on") else "off"
@@ -895,9 +1117,43 @@ def build_with_codex_acp(
             f"- Assembly constraints:\n{constraint_lines}"
         )
 
-        instructions = (
-            f"You are an expert CAD engineer modeling a precise 3D mechanical part in SolidCraft using the `{server_name}` MCP tools.\n\n"
-            f"Input Drawings ({len(ctx['names'])} file(s)): {file_label}\n"
+        resume_block = ""
+        if prev_checkpoint:
+            prev_files = [
+                f"- {c['name']} ({c['path']})"
+                for c in (prev_checkpoint.get("completed_outputs") or [])
+                if c.get("path") and Path(c["path"]).exists()
+            ]
+            partial_line = (
+                f"- Partial canvas snapshot: {prev_checkpoint['partial_sc_path']} "
+                f"(call `{server_name}` `open` on this path, then `inspect_design` & `measure {{}}` before continuing)\n"
+                if prev_checkpoint.get("partial_sc_path") and Path(prev_checkpoint["partial_sc_path"]).exists()
+                else ""
+            )
+            resume_block = (
+                "\n=== RESUME FROM PREVIOUS CHECKPOINT ===\n"
+                f"Previous run status: {prev_checkpoint.get('status')} ({prev_checkpoint.get('failure_reason') or 'stopped'})\n"
+                f"Already saved & verified artifacts (DO NOT rebuild these):\n"
+                + ("\n".join(prev_files) if prev_files else "- (None saved yet)")
+                + "\n"
+                + partial_line
+                + f"New/updated user instruction: {prompt or '(Continue remaining work and save/export primary paths)'}\n"
+                "Continue ONLY the remaining parts/features and finish by saving/exporting to the primary Save Paths.\n"
+                "=== END RESUME CONTEXT ===\n\n"
+            )
+
+        if resumed_via_acp:
+            instructions = (
+                f"{resume_block}"
+                f"Primary Save Paths: Native SolidCraft (.sc): {sc_path} | AP242 STEP (.step): {step_path}\n"
+                "Continue modeling from the current state, verify with `measure {}`, save & export, and summarize."
+            )
+            prompt_blocks = [{"type": "text", "text": instructions}]
+        else:
+            instructions = (
+                f"You are an expert CAD engineer modeling a precise 3D mechanical part in SolidCraft using the `{server_name}` MCP tools.\n\n"
+                f"{resume_block}"
+                f"Input Drawings ({len(ctx['names'])} file(s)): {file_label}\n"
             f"Local Drawing File Paths (you may crop zoomed detail/section views with PyMuPDF `fitz` at 400 DPI if any callouts are small):\n{disk_paths_lines}\n"
             f"Evidence manifest (read this first): {evidence_path}\n"
             f"Job directory (contains evidence.json, evidence.md, and high-resolution crops): {job_dir}\n"
@@ -914,7 +1170,8 @@ def build_with_codex_acp(
             f"1. Read `{evidence_path}` before modeling. Do not infer the part identity from a filename. Use the dimension tokens, resolved references, notes, and crops in that manifest.\n"
             f"2. Read `scripts/modeling_SKILL.md` and `scripts/modeling_reference.md` (or call `{server_name}` `skill_reference`) so every SolidCraft command, plane, axis, and coordinate convention is exact.\n"
             f"3. Call `{server_name}` `new_design` with {{}} to clear the canvas.\n"
-            "4. Carefully read EVERY view (top, front, side, sections A-A/B-B, detail views, notes, units) across ALL attached files. Use the high-resolution crops for any small or ambiguous callout. If a referenced drawing is missing, stop and report review_required instead of guessing.\n"
+            "4. Carefully read EVERY view (top, front, side, sections A-A/B-B, detail views, notes, units) across ALL attached files. Use the high-resolution crops for any small or ambiguous callout. If a referenced external drawing is missing, stop and report review_required instead of guessing.\n"
+            "4b. Tabulated drawings: if the drawing contains a dimension/configuration table with multiple part numbers (e.g. P/N rows) and the user prompt does NOT restrict to one specific part number, do NOT stop to ask for part-number selection. Build each distinct dimensional configuration one by one (reuse the parameterized design via `set_param` when topology is shared, or `new_design` if topology changes; if two P/N rows have identical dimensions and differ only in material/compound/marking, do not rebuild from scratch), verify with `measure {}`, and save/export each unique geometry as `output/<PART_NUMBER>.sc` and `output/<PART_NUMBER>.step`. Finish by leaving the first/base part number saved/exported to the primary paths below so the studio export buttons and validation inspect it.\n"
             "5. If the evidence says the drawing is an assembly, create one closed body per component and keep the components separate. Do not merge a bonded component into its parent body. Preserve assembly notes such as bond-only-on-flat-surface constraints in the report.\n"
             "6. Work out all dimensions in mm (1 in = 25.4 mm), choose an origin-centered coordinate frame, and build cleanly in `batch` calls (`verbose: false`, named parameters and features). Verify each major stage with `measure {}`.\n"
             f"7. After all features (fillets, chamfers, grooves, notches, countersinks, pockets, bores) are built, call `{server_name}` `measure` (`closed: true`, bbox, volume) AND `{server_name}` `screenshot` (`{{\"source\": \"model\", \"view\": \"iso\", \"width\": 640, \"height\": 420}}`, plus `top` if interior features exist) to visually confirm the 3D geometry matches the drawing. Fix any discrepancies.\n"
@@ -922,9 +1179,10 @@ def build_with_codex_acp(
             "9. Reply concisely with the final part title, detected assembly components, key dimensions verified, unresolved dimensions, and measured volume."
         )
 
-        prompt_blocks = [{"type": "text", "text": instructions}]
-        for _, b64_img in ctx["images"]:
-            prompt_blocks.append({"type": "image", "data": b64_img, "mimeType": "image/png"})
+        prompt_blocks = [{"type": "text", "text": instructions}] if not resumed_via_acp else prompt_blocks
+        if not resumed_via_acp:
+            for _, b64_img in ctx["images"]:
+                prompt_blocks.append({"type": "image", "data": b64_img, "mimeType": "image/png"})
 
         prompt_rpc_id = next_rpc_id
         send_json({
@@ -1022,8 +1280,35 @@ def build_with_codex_acp(
             else f"Codex ACP: {prompt[:40] or 'Custom Model'}"
         )
 
+        seed_paths = [c["path"] for c in prev_completed if c.get("path")]
+        checkpoint_state["completed_outputs"] = _scan_saved_artifacts(
+            output_dir, run_start_epoch, seed_paths=seed_paths
+        )
+        checkpoint_state["cumulative_usage"] = _merge_usage_totals(prev_usage, usage_stats)
+        checkpoint_state["status"] = "completed" if validation.get("ok") else "failed"
+        checkpoint_state["failure_reason"] = (
+            "" if validation.get("ok") else "; ".join((validation.get("findings") or [])[:3])
+        )
+        checkpoint_state["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        _write_checkpoint(job_dir, checkpoint_state)
+
+        needs_clarification = bool(validation.get("needs_input")) or (
+            not validation.get("ok")
+            and bool(summary_text.strip())
+            and (
+                body_count == 0
+                or any(
+                    kw in summary_text.lower()
+                    for kw in ("confirm", "clarify", "please ", "which ", "review_required", "?")
+                )
+            )
+        )
+        if needs_clarification:
+            validation["needs_input"] = True
+
         return {
             "ok": bool(validation.get("ok")),
+            "job_id": job_dir.name,
             "part_name": part_title,
             "features": max(1, tool_calls_count),
             "volume_mm3": measured_vol,
@@ -1031,7 +1316,9 @@ def build_with_codex_acp(
             "body_count": body_count,
             "validation": validation,
             "review_required": bool(validation.get("review_required")),
-            "needs_input": bool(validation.get("needs_input")),
+            "needs_input": needs_clarification,
+            "resumable": not bool(validation.get("ok")),
+            "completed_outputs": checkpoint_state["completed_outputs"],
             "evidence": evidence,
             "evidence_path": str(evidence_path),
             "validation_path": str(validation_json),
@@ -1040,5 +1327,57 @@ def build_with_codex_acp(
             "summary": summary_text,
             "usage": usage_stats,
         }
+    except _BuildCancelled:
+        flush_text_buffer()
+        emit("log", {"text": "[CODEX] Build stopped by user. Saving checkpoint...", "level": "warning"})
+        if _snapshot_live_solidcraft(solidcraft_args, partial_sc_path):
+            checkpoint_state["partial_sc_path"] = str(partial_sc_path)
+        seed_paths = [c["path"] for c in prev_completed if c.get("path")]
+        checkpoint_state["completed_outputs"] = _scan_saved_artifacts(
+            output_dir, run_start_epoch, seed_paths=seed_paths
+        )
+        checkpoint_state["cumulative_usage"] = _merge_usage_totals(prev_usage, usage_stats)
+        checkpoint_state["status"] = "stopped"
+        checkpoint_state["failure_reason"] = "Stopped by user"
+        checkpoint_state["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        _write_checkpoint(job_dir, checkpoint_state)
+        if usage_stats.get("total_tokens"):
+            emit("usage", usage_stats)
+        part_title = (
+            f"Codex ACP: {ctx['names'][0]}"
+            + (f" (+{len(ctx['names']) - 1} files)" if len(ctx["names"]) > 1 else "")
+            if ctx["names"]
+            else f"Codex ACP: {prompt[:40] or 'Custom Model'}"
+        )
+        return {
+            "ok": False,
+            "cancelled": True,
+            "resumable": True,
+            "job_id": job_dir.name,
+            "job_dir": str(job_dir),
+            "completed_outputs": checkpoint_state["completed_outputs"],
+            "part_name": part_title,
+            "features": tool_calls_count,
+            "volume_mm3": None,
+            "closed": False,
+            "body_count": 0,
+            "stop_reason": "cancelled",
+            "summary": "Build stopped by user.",
+            "usage": usage_stats,
+        }
+    except Exception as exc:
+        flush_text_buffer()
+        if _snapshot_live_solidcraft(solidcraft_args, partial_sc_path):
+            checkpoint_state["partial_sc_path"] = str(partial_sc_path)
+        seed_paths = [c["path"] for c in prev_completed if c.get("path")]
+        checkpoint_state["completed_outputs"] = _scan_saved_artifacts(
+            output_dir, run_start_epoch, seed_paths=seed_paths
+        )
+        checkpoint_state["cumulative_usage"] = _merge_usage_totals(prev_usage, usage_stats)
+        checkpoint_state["status"] = "timed_out" if isinstance(exc, TimeoutError) else "failed"
+        checkpoint_state["failure_reason"] = str(exc)[:300]
+        checkpoint_state["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        _write_checkpoint(job_dir, checkpoint_state)
+        raise
     finally:
         _kill_process_tree(proc)

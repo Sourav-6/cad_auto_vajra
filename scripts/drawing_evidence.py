@@ -261,15 +261,28 @@ def parse_dimensions(
     return results
 
 
-def extract_references(text: str) -> list[str]:
+def extract_references(text: str, self_stem: str | None = None) -> list[str]:
     """Find drawing numbers referenced by the text, excluding the drawing itself."""
     refs: list[str] = []
+    explicit_refs: set[str] = set()
     for match in REFERENCE_RE.finditer(text or ""):
         value = match.group(1).upper()
+        explicit_refs.add(value)
         if value not in refs:
             refs.append(value)
+
+    self_upper = (self_stem or "").upper()
+    stem_clean = re.sub(r"_[0-9A-F]{6,12}$", "", self_upper)
+    base_family = re.sub(r"[-_]?TAB$", "", stem_clean) if stem_clean else ""
+    tab_families = {base_family} if len(base_family) >= 6 else set()
+    for tab_match in re.finditer(r"\b(A\d{6,})TAB\b", text or "", re.IGNORECASE):
+        tab_families.add(tab_match.group(1).upper())
     for match in DRAWING_NUMBER_RE.finditer(text or ""):
         value = match.group(1).upper()
+        if value not in explicit_refs and any(
+            value.startswith(fam) for fam in tab_families
+        ):
+            continue
         if value not in refs:
             refs.append(value)
     return refs
@@ -608,7 +621,7 @@ def _extract_pdf(path: Path, output_dir: Path | None, dpi: int, render_crops: bo
         "notes": _classify_notes(all_lines),
         "assembly_constraints": _assembly_constraints(all_lines),
         "references": [
-            ref for ref in extract_references(text)
+            ref for ref in extract_references(text, self_stem=path.stem)
             if ref.lower() != path.stem.lower()
         ],
         "assembly_items": extract_assembly_items(all_lines),

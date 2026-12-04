@@ -13,6 +13,7 @@ from pathlib import Path
 import urllib.parse
 import urllib.request
 import uuid
+import threading
 import pdf_cad
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -23,6 +24,77 @@ UPLOADS_DIR = ROOT_DIR / 'uploads'
 
 OUTPUT_DIR.mkdir(exist_ok=True)
 UPLOADS_DIR.mkdir(exist_ok=True)
+
+ACTIVE_BUILDS_LOCK = threading.Lock()
+ACTIVE_BUILDS = {}
+
+
+def _kill_proc_tree(proc):
+    if proc is None:
+        return
+    try:
+        if proc.poll() is not None:
+            return
+    except Exception:
+        return
+    try:
+        if os.name == 'nt':
+            subprocess.run(
+                ['taskkill', '/F', '/T', '/PID', str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=8,
+            )
+        else:
+            proc.terminate()
+            proc.wait(timeout=3)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def _register_build(build_id):
+    cancel_event = threading.Event()
+    with ACTIVE_BUILDS_LOCK:
+        ACTIVE_BUILDS[build_id] = {'cancel_event': cancel_event, 'proc': None}
+    return cancel_event
+
+
+def _set_build_proc(build_id, proc):
+    should_kill = False
+    with ACTIVE_BUILDS_LOCK:
+        entry = ACTIVE_BUILDS.get(build_id)
+        if entry is not None:
+            entry['proc'] = proc
+            should_kill = entry['cancel_event'].is_set()
+    if should_kill:
+        _kill_proc_tree(proc)
+
+
+def _stop_active_build(build_id=None):
+    procs_to_kill = []
+    stopped = 0
+    with ACTIVE_BUILDS_LOCK:
+        targets = (
+            [(build_id, ACTIVE_BUILDS[build_id])]
+            if build_id and build_id in ACTIVE_BUILDS
+            else list(ACTIVE_BUILDS.items())
+        )
+        for _, entry in targets:
+            entry['cancel_event'].set()
+            stopped += 1
+            if entry.get('proc') is not None:
+                procs_to_kill.append(entry['proc'])
+    for proc in procs_to_kill:
+        _kill_proc_tree(proc)
+    return stopped
+
+
+def _unregister_build(build_id):
+    with ACTIVE_BUILDS_LOCK:
+        ACTIVE_BUILDS.pop(build_id, None)
 
 # Add scripts directory to sys.path so we can import build_full_model and cad_synthesizer
 if str(SCRIPTS_DIR) not in sys.path:
@@ -188,6 +260,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             self.handle_analyze(parsed.query)
         elif path == '/api/open_folder':
             self.handle_open_folder()
+        elif path == '/api/resumable_jobs':
+            self.handle_resumable_jobs()
         elif path == '/api/stream_build':
             self.handle_stream_build(parsed.query)
         elif path.startswith('/output/'):
@@ -269,6 +343,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             self.handle_test_opencode()
         elif path == '/api/upload':
             self.handle_upload()
+        elif path == '/api/stop_build':
+            self.handle_stop_build()
         else:
             self.send_error(404, 'API endpoint not found')
 
@@ -709,6 +785,11 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             if cad_synthesizer:
                 import importlib
                 try:
+                    import drawing_evidence
+                    importlib.reload(drawing_evidence)
+                except ImportError:
+                    pass
+                try:
                     import blueprint_analyzer
                     importlib.reload(blueprint_analyzer)
                 except ImportError:
@@ -783,6 +864,38 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         except Exception as e:
             self.send_json({'ok': False, 'error': str(e)})
 
+    def handle_resumable_jobs(self):
+        jobs_root = OUTPUT_DIR / 'jobs'
+        items = []
+        if jobs_root.exists():
+            for cp_path in sorted(jobs_root.glob('*/checkpoint.json'), key=lambda p: p.stat().st_mtime, reverse=True)[:20]:
+                try:
+                    cp = json.loads(cp_path.read_text(encoding='utf-8'))
+                except Exception:
+                    continue
+                if cp.get('status') in ('stopped', 'failed', 'timed_out'):
+                    items.append({
+                        'job_id': cp.get('job_id') or cp_path.parent.name,
+                        'status': cp.get('status'),
+                        'failure_reason': cp.get('failure_reason', ''),
+                        'model': cp.get('model', ''),
+                        'completed_outputs': cp.get('completed_outputs') or [],
+                        'has_partial': bool(cp.get('partial_sc_path') and Path(cp['partial_sc_path']).exists()),
+                        'updated_at': cp.get('updated_at', ''),
+                    })
+        self.send_json({'ok': True, 'jobs': items[:8]})
+
+    def handle_stop_build(self):
+        try:
+            content_length = int(self.headers.get('Content-Length', 0))
+            body = self.rfile.read(content_length) if content_length > 0 else b'{}'
+            data = json.loads(body.decode('utf-8')) if body else {}
+            build_id = (data.get('build_id') or '').strip() or None
+            stopped = _stop_active_build(build_id)
+            self.send_json({'ok': True, 'stopped': stopped, 'build_id': build_id})
+        except Exception as e:
+            self.send_json({'ok': False, 'error': str(e)}, status=500)
+
     def handle_stream_build(self, query):
         params = urllib.parse.parse_qs(query)
         speed = float(params.get('speed', ['1.0'])[0])
@@ -795,6 +908,9 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         selected_filenames = _parse_selected_filenames(filename, filenames_raw)
         custom_code = params.get('custom_code', [''])[0]
         engine = params.get('engine', ['local'])[0].strip().lower()
+        resume_job = (params.get('resume_job', [''])[0] or '').strip()
+        build_id = (params.get('build_id', [''])[0] or '').strip() or str(uuid.uuid4())[:12]
+        cancel_event = _register_build(build_id)
 
         if not selected_filenames and not prompt:
             recent_files = sorted(UPLOADS_DIR.glob('*.*'), key=lambda p: p.stat().st_mtime, reverse=True)
@@ -824,6 +940,43 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             except Exception:
                 pass
 
+        try:
+            emit('started', {'build_id': build_id, 'engine': engine})
+            self._run_stream_build(
+                speed=speed,
+                model=model,
+                reasoning=reasoning,
+                fast_mode=fast_mode,
+                prompt=prompt,
+                primary_filename=primary_filename,
+                selected_filenames=selected_filenames,
+                custom_code=custom_code,
+                engine=engine,
+                resume_job=resume_job,
+                build_id=build_id,
+                cancel_event=cancel_event,
+                emit=emit,
+            )
+        finally:
+            _unregister_build(build_id)
+
+    def _run_stream_build(
+        self,
+        speed,
+        model,
+        reasoning,
+        fast_mode,
+        prompt,
+        primary_filename,
+        selected_filenames,
+        custom_code,
+        engine,
+        resume_job,
+        build_id,
+        cancel_event,
+        emit,
+    ):
+
         if engine == 'codex':
             if not codex_acp_bridge:
                 emit('log', {'text': 'Codex ACP bridge module is not available.', 'level': 'warning'})
@@ -832,19 +985,41 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             try:
                 import importlib
                 try:
+                    import drawing_evidence
+                    importlib.reload(drawing_evidence)
+                except ImportError:
+                    pass
+                try:
                     import blueprint_analyzer
                     importlib.reload(blueprint_analyzer)
                 except ImportError:
                     pass
                 importlib.reload(codex_acp_bridge)
 
+                resume_job_dir = None
+                prev_cp = None
+                if resume_job:
+                    jobs_root = (OUTPUT_DIR / 'jobs').resolve()
+                    cand_dir = (jobs_root / resume_job).resolve()
+                    if cand_dir.is_relative_to(jobs_root) and (cand_dir / 'checkpoint.json').is_file():
+                        resume_job_dir = cand_dir
+                        prev_cp = codex_acp_bridge.load_checkpoint(cand_dir)
+
                 drawing_paths = [p for p in (_resolve_drawing_path(fn) for fn in selected_filenames) if p]
+                if not drawing_paths and prev_cp:
+                    drawing_paths = [Path(p) for p in (prev_cp.get('drawing_paths') or []) if Path(p).exists()]
                 base_label = Path(primary_filename).stem if primary_filename else (prompt[:40] or 'custom_model')
                 slug_suffix = '_multi' if len(drawing_paths) > 1 else ''
                 slug = 'codex_' + (re.sub(r'[^a-zA-Z0-9_-]', '_', base_label.lower()).strip('_') or 'model') + slug_suffix
-                sc_path = OUTPUT_DIR / f"{slug}.sc"
-                step_path = OUTPUT_DIR / f"{slug}.step"
-                job_dir = _new_job_dir(slug)
+                if prev_cp and prev_cp.get('sc_path'):
+                    sc_path = Path(prev_cp['sc_path'])
+                    step_path = Path(prev_cp.get('step_path') or sc_path.with_suffix('.step'))
+                    slug = sc_path.stem
+                else:
+                    sc_path = OUTPUT_DIR / f"{slug}.sc"
+                    step_path = OUTPUT_DIR / f"{slug}.step"
+                job_dir = resume_job_dir or _new_job_dir(slug)
+                emit('started', {'build_id': build_id, 'engine': engine, 'job_id': job_dir.name, 'resumed': bool(resume_job_dir)})
                 args, is_live, dest_desc = get_solidcraft_args()
                 emit('log', {'text': f'[CODEX] Target SolidCraft destination: {dest_desc} ({len(drawing_paths)} input file(s))', 'level': 'muted'})
 
@@ -861,18 +1036,40 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     codex_model=codex_model,
                     reasoning_effort=reasoning,
                     fast_mode=fast_mode,
+                    cancel_event=cancel_event,
+                    on_process=lambda p: _set_build_proc(build_id, p),
+                    resume_job_dir=resume_job_dir,
                 )
+                if res_codex.get('cancelled'):
+                    emit('complete', {
+                        'ok': False,
+                        'cancelled': True,
+                        'resumable': True,
+                        'job_id': res_codex.get('job_id') or job_dir.name,
+                        'completed_outputs': res_codex.get('completed_outputs') or [],
+                        'part_name': res_codex.get('part_name', 'Codex ACP Model'),
+                        'features': res_codex.get('features', 0),
+                        'usage': res_codex.get('usage'),
+                    })
+                    return
                 _copy_latest_outputs(sc_path, step_path)
 
                 measured_vol = res_codex.get('volume_mm3')
                 is_closed = res_codex.get('closed', True)
                 vol_label = f"{measured_vol:,.1f} mm³" if measured_vol else "Verified"
-                emit('stage', {'stage': 4, 'status': 'completed', 'label': 'Codex ACP Build Verified'})
-                emit('log', {'text': f'Solid verified: {res_codex.get("part_name")} (Vol: {vol_label})', 'level': 'success'})
+                if res_codex.get('ok'):
+                    emit('stage', {'stage': 4, 'status': 'completed', 'label': 'Codex ACP Build Verified'})
+                    emit('log', {'text': f'Solid verified: {res_codex.get("part_name")} (Vol: {vol_label})', 'level': 'success'})
+                else:
+                    emit('stage', {'stage': 4, 'status': 'warning', 'label': 'Codex ACP Review Required'})
                 emit('complete', {
                     'ok': bool(res_codex.get('ok')),
+                    'resumable': bool(res_codex.get('resumable')),
+                    'job_id': res_codex.get('job_id') or job_dir.name,
+                    'completed_outputs': res_codex.get('completed_outputs') or [],
                     'review_required': bool(res_codex.get('review_required')),
                     'needs_input': bool(res_codex.get('needs_input')),
+                    'summary': res_codex.get('summary') or '',
                     'part_name': res_codex.get('part_name', 'Codex ACP Model'),
                     'features': res_codex.get('features', 1),
                     'volume_mm3': measured_vol,
@@ -886,13 +1083,22 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     'validation_url': _output_url(res_codex.get('validation_path')),
                 })
             except Exception as codex_err:
-                emit('log', {'text': f'[CODEX ERROR] {codex_err}', 'level': 'warning'})
-                emit('complete', {'ok': False, 'error': str(codex_err)})
+                if cancel_event.is_set():
+                    emit('log', {'text': '[CODEX] Build stopped by user.', 'level': 'warning'})
+                    emit('complete', {'ok': False, 'cancelled': True, 'resumable': True, 'job_id': job_dir.name if 'job_dir' in locals() else None})
+                else:
+                    emit('log', {'text': f'[CODEX ERROR] {codex_err}', 'level': 'warning'})
+                    emit('complete', {'ok': False, 'error': str(codex_err), 'resumable': True, 'job_id': job_dir.name if 'job_dir' in locals() else None})
             return
 
         try:
             if cad_synthesizer:
                 import importlib
+                try:
+                    import drawing_evidence
+                    importlib.reload(drawing_evidence)
+                except ImportError:
+                    pass
                 try:
                     import blueprint_analyzer
                     importlib.reload(blueprint_analyzer)
@@ -947,6 +1153,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 encoding='utf-8',
                 bufsize=1
             )
+            _set_build_proc(build_id, proc)
 
             msg_id = 1
             def rpc(method, rpc_params=None):
@@ -969,6 +1176,16 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
 
             total_steps = len(feature_steps)
             for i, (desc, cmds) in enumerate(feature_steps, start=1):
+                if cancel_event.is_set():
+                    emit('log', {'text': '[BUILD] Stopped by user.', 'level': 'warning'})
+                    _kill_proc_tree(proc)
+                    emit('complete', {
+                        'ok': False,
+                        'cancelled': True,
+                        'part_name': part_title,
+                        'features': i - 1,
+                    })
+                    return
                 pct = int((i / (total_steps + 1)) * 100)
                 emit('feature', {'index': i, 'total': total_steps + 1, 'desc': desc, 'pct': pct})
                 emit('log', {'text': f'[{i:02d}/{total_steps}] {desc}', 'level': 'muted'})
