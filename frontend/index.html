@@ -1492,91 +1492,9 @@
   </div>
 
   <script>
-    let attachedFiles = [
-      {
-        id: 'att_cswa_8_13',
-        name: 'PracticeProblems_8_13_ENG.pdf',
-        size: 722130,
-        type: 'application/pdf',
-        previewUrl: '/uploads/PracticeProblems_8_13_ENG.pdf.png',
-        dataUrl: '/uploads/PracticeProblems_8_13_ENG.pdf.png',
-        detectedTitle: 'SolidWorks CSWA 8.13 Revolved Mug (Vol: 142,312 mm³)'
-      },
-      {
-        id: 'att_cswa_8_9',
-        name: 'PracticeProblems_8_9_ENG.pdf',
-        size: 637165,
-        type: 'application/pdf',
-        previewUrl: '/uploads/drawing_8_9.png',
-        dataUrl: '/uploads/drawing_8_9.png',
-        detectedTitle: 'SolidWorks CSWA 8.9 Lofted Cap (Vol: 3,476 mm³)'
-      },
-      {
-        id: 'att_cswa_10_10c',
-        name: 'PracticeProblems_10_10C_ENG.pdf',
-        size: 160402,
-        type: 'application/pdf',
-        previewUrl: '/uploads/drawing_10_10c.png',
-        dataUrl: '/uploads/drawing_10_10c.png',
-        detectedTitle: 'SolidWorks CSWA 10.10C Electronics Cover Plate (Vol: 103,051 mm³)'
-      },
-      {
-        id: 'att_cswa_8_8',
-        name: 'PracticeProblems_8_8_ENG.pdf',
-        size: 630008,
-        type: 'application/pdf',
-        previewUrl: '/uploads/drawing_8_8.png',
-        dataUrl: '/uploads/drawing_8_8.png',
-        detectedTitle: 'SolidWorks CSWA 8.8 Lofted Clevis Yoke (Vol: 88,897 mm³)'
-      },
-      {
-        id: 'att_cswa_10_9b',
-        name: 'PracticeProblems_10_9B_ENG.pdf',
-        size: 661797,
-        type: 'application/pdf',
-        previewUrl: '/uploads/PracticeProblems_10_9B_ENG.pdf.png',
-        dataUrl: '/uploads/PracticeProblems_10_9B_ENG.pdf.png',
-        detectedTitle: 'SolidWorks CSWA 10.9B Bicycle Pedal (Vol: 42,139 mm³)'
-      },
-      {
-        id: 'att_cswa_1_1',
-        name: 'PracticeProblems_1_1_ENG.pdf',
-        size: 631405,
-        type: 'application/pdf',
-        previewUrl: '/uploads/PracticeProblems_1_1_ENG.pdf.png',
-        dataUrl: '/uploads/PracticeProblems_1_1_ENG.pdf.png',
-        detectedTitle: 'SolidWorks CSWA 1.1 Stepped Block (Vol: 72,593 mm³)'
-      },
-      {
-        id: 'att_cswa_1_3',
-        name: 'PracticeProblems_1_3_ENG.pdf',
-        size: 637937,
-        type: 'application/pdf',
-        previewUrl: '/uploads/PracticeProblems_1_3_ENG.pdf.png',
-        dataUrl: '/uploads/PracticeProblems_1_3_ENG.pdf.png',
-        detectedTitle: 'SolidWorks CSWA 1.3 Pivot Arm (Vol: 16,268 mm³)'
-      },
-      {
-        id: 'att_a1012117000',
-        name: 'A1012117000.pdf',
-        size: 3300384,
-        type: 'application/pdf',
-        previewUrl: '/uploads/A1012117000.pdf.png',
-        dataUrl: '/uploads/A1012117000.pdf.png',
-        detectedTitle: 'Baker Hughes A1012117000 RCX Base Plate (11.00x5.00x0.91 in)'
-      },
-      {
-        id: 'att_a1012118000',
-        name: 'A1012118000.pdf',
-        size: 101343,
-        type: 'application/pdf',
-        previewUrl: '/uploads/A1012118000.pdf.png',
-        dataUrl: '/uploads/A1012118000.pdf.png',
-        detectedTitle: 'Packer Assembly A1012118000 (11.00x5.00 in)'
-      }
-    ];
+    let attachedFiles = [];
 
-    let currentPreviewIndex = 0;
+    let currentPreviewIndex = -1;
     let currentScale = 1.0;
     let buildSpeed = 1.0;
     let buildEngine = 'local';

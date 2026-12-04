@@ -8,6 +8,7 @@ __pycache__/
 *.sc.lock
 *.sc.bak
 output/
+frontend/uploads/*
 
 # Exceeds GitHub 100 MB limit (extracted PDFs are in PracticeSolids/PracticeProblems_ALL/)
 PracticeSolids/PracticeProblems_ALL.zip
