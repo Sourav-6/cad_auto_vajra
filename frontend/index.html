@@ -1020,6 +1020,307 @@
       text-overflow: ellipsis;
     }
 
+    /* Build Session Bar */
+    .session-bar {
+      position: sticky;
+      top: 56px;
+      z-index: 35;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .session-inner {
+      position: relative;
+      max-width: 1520px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 0 28px;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .session-head {
+      display: flex;
+      align-items: stretch;
+      gap: 10px;
+      height: 40px;
+      min-width: 0;
+    }
+
+    .session-caption {
+      align-self: center;
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--ink-faint);
+      white-space: nowrap;
+    }
+
+    .session-tabs {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: stretch;
+      gap: 4px;
+      overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: thin;
+      scrollbar-color: var(--border-strong) transparent;
+    }
+
+    .session-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 100%;
+      max-width: 260px;
+      padding: 0 10px;
+      border: 1px solid transparent;
+      border-bottom: none;
+      border-radius: var(--radius-md) var(--radius-md) 0 0;
+      background: transparent;
+      color: var(--ink-muted);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+
+    .session-tab:hover {
+      background: var(--bg-subtle);
+      color: var(--ink-primary);
+    }
+
+    .session-tab.active {
+      background: var(--bg-canvas);
+      border-color: var(--border);
+      color: var(--ink-primary);
+      font-weight: 600;
+      box-shadow: inset 0 2px 0 var(--accent);
+    }
+
+    .session-tab .session-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 180px;
+    }
+
+    .session-tab .session-close {
+      border: none;
+      background: transparent;
+      color: var(--ink-faint);
+      font-size: 14px;
+      line-height: 1;
+      padding: 2px 3px;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+
+    .session-tab .session-close:hover {
+      background: var(--bg-muted);
+      color: var(--err-text);
+    }
+
+    .session-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--ink-faint);
+      flex: 0 0 auto;
+    }
+
+    .session-dot.running { background: var(--accent); animation: session-pulse 1.4s ease-in-out infinite; }
+    .session-dot.completed { background: var(--ok-text); }
+    .session-dot.failed, .session-dot.timed_out { background: var(--err-text); }
+    .session-dot.stopped, .session-dot.review_required { background: #D97706; }
+    .session-dot.archived { background: var(--border-strong); }
+
+    @keyframes session-pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.25; }
+    }
+
+    .session-new,
+    .session-history-btn {
+      align-self: center;
+      flex: 0 0 auto;
+    }
+
+    .session-detail {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 8px 0 10px;
+      border-top: 1px dashed var(--border);
+    }
+
+    .session-detail[hidden] { display: none; }
+
+    .session-detail-info {
+      flex: 1;
+      min-width: 220px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .session-detail-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .session-detail-meta {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      color: var(--ink-muted);
+    }
+
+    .session-drawings {
+      display: flex;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    .session-drawing {
+      font-size: 10.5px;
+      color: var(--ink-secondary);
+      background: var(--bg-muted);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 1px 8px;
+      max-width: 220px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .session-drawing.queued {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent-hover);
+    }
+
+    .session-drawing.fallback {
+      background: var(--warn-bg);
+      border-color: var(--warn-border);
+      color: var(--warn-text);
+    }
+
+    .session-detail-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    .session-output {
+      display: inline-flex;
+      align-items: center;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: var(--ink-secondary);
+      text-decoration: none;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 3px 7px;
+    }
+
+    .session-output:hover {
+      border-color: var(--border-strong);
+      color: var(--ink-primary);
+      background: var(--bg-muted);
+    }
+
+    .session-history {
+      position: absolute;
+      top: 46px;
+      right: 28px;
+      width: min(420px, calc(100vw - 56px));
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: 0 18px 40px -18px rgba(15, 23, 42, 0.35);
+      z-index: 60;
+      overflow: hidden;
+    }
+
+    .session-history[hidden] { display: none; }
+
+    .session-history-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--border);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--ink-secondary);
+    }
+
+    .session-history-list {
+      max-height: 320px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .session-history-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      border: none;
+      border-bottom: 1px solid var(--border);
+      background: transparent;
+      font-family: inherit;
+      font-size: 11.5px;
+      color: var(--ink-secondary);
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .session-history-item:last-child { border-bottom: none; }
+    .session-history-item:hover { background: var(--bg-subtle); }
+
+    .session-history-item .session-history-name {
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .session-history-item .session-history-meta {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10px;
+      color: var(--ink-faint);
+      flex: 0 0 auto;
+    }
+
+    .session-history-empty {
+      padding: 12px;
+      font-size: 11.5px;
+      color: var(--ink-faint);
+    }
+
+    @media (max-width: 1060px) {
+      .session-inner { padding: 0 18px; }
+      .session-history { right: 18px; }
+      .session-caption { display: none; }
+    }
+
     /* Console Section */
     .console-wrap {
       background: #0F172A;
@@ -1105,6 +1406,36 @@
       </div>
     </div>
   </header>
+
+  <section class="session-bar" id="sessionBar" aria-label="Build sessions">
+    <div class="session-inner">
+      <div class="session-head">
+        <span class="session-caption" id="sessionCount">Sessions</span>
+        <div class="session-tabs" id="sessionTabs" role="tablist"></div>
+        <button type="button" class="btn btn-sm session-history-btn" id="btnSessionHistory" onclick="toggleSessionHistory()" title="Show every build session on disk">
+          History
+        </button>
+        <button type="button" class="btn btn-sm session-new" onclick="startNewSession()" title="Start a new build session">
+          + New
+        </button>
+      </div>
+      <div class="session-detail" id="sessionDetail" hidden>
+        <div class="session-detail-info">
+          <div class="session-detail-title" id="sessionDetailTitle"></div>
+          <div class="session-detail-meta" id="sessionDetailMeta"></div>
+          <div class="session-drawings" id="sessionDetailDrawings"></div>
+        </div>
+        <div class="session-detail-actions" id="sessionDetailActions"></div>
+      </div>
+      <div class="session-history" id="sessionHistory" hidden>
+        <div class="session-history-head">
+          <span>All build sessions</span>
+          <button type="button" class="console-clear" onclick="toggleSessionHistory(false)">Close</button>
+        </div>
+        <div class="session-history-list" id="sessionHistoryList"></div>
+      </div>
+    </div>
+  </section>
 
   <main>
     <!-- LEFT RAIL: Drawings + Tabbed Inspector -->
@@ -1337,14 +1668,6 @@
               Stop Build
             </button>
 
-            <button type="button" class="btn btn-resume" id="btnResumeBuild" onclick="resumeLastBuild()" style="display: none;" title="Continue from the last saved checkpoint without rebuilding completed parts">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
-                <polyline points="23 4 23 10 17 10"/>
-                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
-              </svg>
-              Continue Build
-            </button>
-
             <div class="pace-group">
               <span class="pace-caption">Engine</span>
               <div class="segmented" role="group" aria-label="Build engine">
@@ -1503,9 +1826,28 @@
     let selectedFileIds = new Set(attachedFiles.length > 0 ? [attachedFiles[0].id] : []);
     let eventSource = null;
     let activeBuildId = null;
+    let sessions = [];
+    let activeSessionId = null;
+    let openSessionIds = [];
     let lastResumableJobId = null;
+    let sessionRefreshTimer = null;
+    let sessionStages = {};
+    let sessionDrawingSource = {};
+    let sessionRestoreToken = 0;
     let stopRequested = false;
     let validationLogged = false;
+
+    const SESSION_OPEN_KEY = 'solidflow.sessions.open';
+    const SESSION_ACTIVE_KEY = 'solidflow.sessions.active';
+    const SESSION_STATUS_LABELS = {
+      running: 'Building',
+      completed: 'Completed',
+      failed: 'Failed',
+      stopped: 'Stopped',
+      timed_out: 'Timed out',
+      review_required: 'Review required',
+      archived: 'Archived'
+    };
 
     const DEFAULT_BUILD_BTN_HTML = `
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
@@ -1573,33 +1915,507 @@
       stopRequested = false;
     }
 
-    function updateResumeButton(jobId, infoText = '') {
-      lastResumableJobId = jobId || null;
-      const resumeBtn = document.getElementById('btnResumeBuild');
-      if (!resumeBtn) return;
-      if (lastResumableJobId) {
-        resumeBtn.style.display = 'inline-flex';
-        resumeBtn.disabled = false;
-        resumeBtn.title = infoText
-          ? `Continue checkpoint ${lastResumableJobId} (${infoText})`
-          : `Continue checkpoint ${lastResumableJobId} without rebuilding completed parts`;
-      } else {
-        resumeBtn.style.display = 'none';
+    function readStoredSessionIds() {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(SESSION_OPEN_KEY) || '[]');
+        return Array.isArray(parsed) ? parsed.filter(id => typeof id === 'string') : [];
+      } catch (e) {
+        return [];
       }
     }
 
-    async function loadResumableJobs() {
+    function writeStoredSessionIds(ids) {
+      try { localStorage.setItem(SESSION_OPEN_KEY, JSON.stringify(ids)); } catch (e) { /* storage disabled */ }
+    }
+
+    function readStoredActiveSession() {
+      try { return localStorage.getItem(SESSION_ACTIVE_KEY) || null; } catch (e) { return null; }
+    }
+
+    function writeStoredActiveSession(id) {
       try {
-        const res = await fetch('/api/resumable_jobs');
-        const data = await res.json();
-        const latest = (data.jobs || [])[0];
-        if (latest && latest.job_id) {
-          const savedCount = (latest.completed_outputs || []).length;
-          const info = savedCount > 0 ? `${savedCount} file(s) saved` : (latest.status || 'checkpoint');
-          updateResumeButton(latest.job_id, info);
+        if (id) localStorage.setItem(SESSION_ACTIVE_KEY, id);
+        else localStorage.removeItem(SESSION_ACTIVE_KEY);
+      } catch (e) { /* storage disabled */ }
+    }
+
+    function sessionStatusLabel(status) {
+      return SESSION_STATUS_LABELS[status] || (status ? String(status).replace(/_/g, ' ') : 'Session');
+    }
+
+    function getSession(id) {
+      return sessions.find(s => s.id === id) || null;
+    }
+
+    function formatSessionTime(raw) {
+      if (!raw) return '';
+      const date = new Date(raw);
+      if (Number.isNaN(date.getTime())) return '';
+      return date.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    }
+
+    function formatBytes(bytes) {
+      const value = Number(bytes) || 0;
+      if (value >= 1048576) return `${(value / 1048576).toFixed(1)} MB`;
+      if (value >= 1024) return `${(value / 1024).toFixed(1)} KB`;
+      return `${value} B`;
+    }
+
+    function sessionMetaLine(session) {
+      const bits = [sessionStatusLabel(session.status)];
+      bits.push(session.engine === 'codex' ? (session.model || 'Codex ACP') : 'Blueprint engine');
+      const when = formatSessionTime(session.updated_at);
+      if (when) bits.push(when);
+      return bits.join(' · ');
+    }
+
+    function renderSessionBar() {
+      const tabs = document.getElementById('sessionTabs');
+      const countEl = document.getElementById('sessionCount');
+      if (!tabs) return;
+
+      const openSessions = sessions.filter(s => openSessionIds.includes(s.id));
+      tabs.innerHTML = '';
+      if (countEl) countEl.innerText = `Sessions (${openSessions.length}/${sessions.length})`;
+
+      openSessions.forEach(session => {
+        const tab = document.createElement('button');
+        tab.type = 'button';
+        tab.className = 'session-tab' + (session.id === activeSessionId ? ' active' : '');
+        tab.setAttribute('role', 'tab');
+        tab.setAttribute('aria-selected', session.id === activeSessionId ? 'true' : 'false');
+        tab.dataset.sessionId = session.id;
+        tab.title = `${session.title}\n${sessionMetaLine(session)}${session.failure_reason ? '\n' + session.failure_reason : ''}`;
+        tab.onclick = () => activateSession(session.id);
+
+        const dot = document.createElement('span');
+        dot.className = `session-dot ${session.status}`;
+
+        const name = document.createElement('span');
+        name.className = 'session-name';
+        name.innerText = session.title || session.id;
+
+        tab.append(dot, name);
+
+        if (sessionStages[session.id]) {
+          const stage = document.createElement('span');
+          stage.className = 'session-stage';
+          stage.style.cssText = 'font-family:JetBrains Mono,monospace;font-size:9.5px;color:var(--ink-faint);';
+          stage.innerText = sessionStages[session.id];
+          tab.appendChild(stage);
         }
+
+        if (session.id === activeSessionId ? openSessions.length > 1 : true) {
+          const close = document.createElement('span');
+          close.className = 'session-close';
+          close.setAttribute('role', 'button');
+          close.setAttribute('aria-label', `Close ${session.title}`);
+          close.title = 'Close tab';
+          close.innerText = '×';
+          close.onclick = (event) => {
+            event.stopPropagation();
+            closeSessionTab(session.id);
+          };
+          tab.appendChild(close);
+        }
+
+        tabs.appendChild(tab);
+      });
+
+      const activeTab = tabs.querySelector('.session-tab.active');
+      if (activeTab && activeTab.scrollIntoView) {
+        activeTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+
+      renderSessionDetail();
+    }
+
+    function renderSessionDetail() {
+      const detail = document.getElementById('sessionDetail');
+      if (!detail) return;
+      const session = getSession(activeSessionId);
+      if (!session) {
+        detail.hidden = true;
+        return;
+      }
+      detail.hidden = false;
+
+      document.getElementById('sessionDetailTitle').innerText = session.title || session.id;
+      const meta = sessionMetaLine(session) + (session.failure_reason ? ` · ${session.failure_reason}` : '');
+      document.getElementById('sessionDetailMeta').innerText = meta;
+
+      const drawings = document.getElementById('sessionDetailDrawings');
+      drawings.innerHTML = '';
+      const source = sessionDrawingSource[session.id];
+      (session.drawings || []).forEach(name => {
+        const chip = document.createElement('span');
+        chip.className = 'session-drawing'
+          + (source === 'queued' ? ' queued' : '')
+          + (source === 'fallback' ? ' fallback' : '');
+        chip.title = source === 'queued' ? `${name} (restored from drawing queue)`
+          : source === 'uploaded' ? `${name} (available in uploads; not in queue)`
+          : name;
+        chip.innerText = name;
+        drawings.appendChild(chip);
+      });
+      if (source === 'fallback') {
+        const chip = document.createElement('span');
+        chip.className = 'session-drawing fallback';
+        chip.innerText = 'overview crop · drawing not in queue';
+        drawings.appendChild(chip);
+      } else if (!session.drawings || session.drawings.length === 0) {
+        const chip = document.createElement('span');
+        chip.className = 'session-drawing';
+        chip.innerText = session.prompt ? session.prompt.slice(0, 60) : 'No drawing';
+        drawings.appendChild(chip);
+      }
+
+      const actions = document.getElementById('sessionDetailActions');
+      actions.innerHTML = '';
+
+      if (session.resumable) {
+        const resume = document.createElement('button');
+        resume.type = 'button';
+        resume.className = 'btn btn-sm btn-primary';
+        resume.innerText = 'Continue build';
+        resume.disabled = Boolean(activeBuildId);
+        resume.title = session.status === 'review_required'
+          ? 'Continue the checkpoint after reviewing the specifications'
+          : 'Continue this checkpoint without rebuilding completed parts';
+        resume.onclick = resumeActiveSession;
+        actions.appendChild(resume);
+      }
+
+      const folder = document.createElement('button');
+      folder.type = 'button';
+      folder.className = 'btn btn-sm';
+      folder.innerText = 'Open folder';
+      folder.onclick = openActiveSessionFolder;
+      actions.appendChild(folder);
+
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'btn btn-sm';
+      remove.innerText = 'Delete';
+      remove.disabled = Boolean(session.active);
+      remove.title = session.active ? 'Stop the running build before deleting this session' : 'Delete this session and its artifacts';
+      remove.onclick = deleteActiveSession;
+      actions.appendChild(remove);
+
+      const outputs = session.outputs || [];
+      const picked = [];
+      ['sc', 'step', 'stp', 'json', 'png'].forEach(kind => {
+        const match = outputs.find(o => o.kind === kind && !picked.includes(o));
+        if (match) picked.push(match);
+      });
+      picked.slice(0, 4).forEach(output => {
+        const link = document.createElement('a');
+        link.className = 'session-output';
+        link.href = output.url;
+        link.download = output.name;
+        link.title = `${output.name} (${formatBytes(output.size_bytes)})`;
+        link.innerText = output.kind.toUpperCase();
+        actions.appendChild(link);
+      });
+    }
+
+    function renderSessionHistory() {
+      const list = document.getElementById('sessionHistoryList');
+      if (!list) return;
+      list.innerHTML = '';
+      if (!sessions.length) {
+        const empty = document.createElement('div');
+        empty.className = 'session-history-empty';
+        empty.innerText = 'No build sessions on disk yet.';
+        list.appendChild(empty);
+        return;
+      }
+      sessions.forEach(session => {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'session-history-item';
+        item.onclick = () => activateSession(session.id);
+
+        const dot = document.createElement('span');
+        dot.className = `session-dot ${session.status}`;
+
+        const name = document.createElement('span');
+        name.className = 'session-history-name';
+        name.innerText = session.title || session.id;
+
+        const meta = document.createElement('span');
+        meta.className = 'session-history-meta';
+        meta.innerText = sessionStatusLabel(session.status);
+
+        item.append(dot, name, meta);
+        list.appendChild(item);
+      });
+    }
+
+    function toggleSessionHistory(force) {
+      const popover = document.getElementById('sessionHistory');
+      if (!popover) return;
+      const show = typeof force === 'boolean' ? force : popover.hidden;
+      popover.hidden = !show;
+      if (show) renderSessionHistory();
+    }
+
+    function persistOpenSessions() {
+      writeStoredSessionIds(openSessionIds);
+    }
+
+    function scheduleSessionRefresh(delay = 400) {
+      if (sessionRefreshTimer) clearTimeout(sessionRefreshTimer);
+      sessionRefreshTimer = setTimeout(() => {
+        sessionRefreshTimer = null;
+        loadSessions();
+      }, delay);
+    }
+
+    async function loadSessions() {
+      try {
+        const res = await fetch('/api/sessions?limit=200');
+        const data = await res.json();
+        if (!data.ok) throw new Error(data.error || 'Session scan failed');
+        sessions = Array.isArray(data.sessions) ? data.sessions : [];
+
+        const valid = new Set(sessions.map(s => s.id));
+        const stored = readStoredSessionIds().filter(id => valid.has(id));
+        if (stored.length) {
+          openSessionIds = stored;
+        } else {
+          const defaults = sessions
+            .filter(s => s.status === 'running' || s.resumable)
+            .map(s => s.id);
+          sessions.slice(0, 6).forEach(s => {
+            if (!defaults.includes(s.id)) defaults.push(s.id);
+          });
+          openSessionIds = defaults;
+        }
+        sessions.forEach(s => {
+          if (s.active && !openSessionIds.includes(s.id)) openSessionIds.unshift(s.id);
+        });
+        Object.keys(sessionDrawingSource).forEach(id => {
+          if (!valid.has(id)) delete sessionDrawingSource[id];
+        });
+        persistOpenSessions();
+
+        let nextActive = activeSessionId || readStoredActiveSession();
+        if (nextActive && !valid.has(nextActive)) nextActive = null;
+        if (!nextActive && openSessionIds.length) nextActive = openSessionIds[0];
+
+        if (nextActive) {
+          await activateSession(nextActive, { log: false, restore: nextActive !== activeSessionId });
+        } else {
+          activeSessionId = null;
+          lastResumableJobId = null;
+          writeStoredActiveSession(null);
+          renderSessionBar();
+        }
+        renderSessionHistory();
+      } catch (err) {
+        console.warn('Session scan failed:', err);
+        renderSessionBar();
+      }
+    }
+
+    async function activateSession(id, options = {}) {
+      const session = getSession(id);
+      if (!session) return;
+      const changed = activeSessionId !== id;
+      activeSessionId = id;
+      lastResumableJobId = id;
+      writeStoredActiveSession(id);
+      if (!openSessionIds.includes(id)) {
+        openSessionIds.unshift(id);
+        persistOpenSessions();
+      }
+      toggleSessionHistory(false);
+      renderSessionBar();
+
+      if (options.restore !== false && changed) {
+        await restoreSessionContext(session);
+      }
+      if (options.log !== false) {
+        const engineLabel = session.engine === 'codex' ? (session.model || 'Codex ACP') : 'Blueprint engine';
+        appendLog(`[SESSION] Restored ${session.title} (${sessionStatusLabel(session.status).toLowerCase()}, ${engineLabel})`, 'cherry');
+      }
+    }
+
+    function showSessionPreview(url, label) {
+      const img = document.getElementById('previewImg');
+      const empty = document.getElementById('emptyPreview');
+      if (!img || !empty) return;
+      if (!url) {
+        img.style.display = 'none';
+        empty.style.display = 'flex';
+        return;
+      }
+      img.src = url;
+      img.style.display = 'block';
+      empty.style.display = 'none';
+      const title = document.getElementById('previewTitle');
+      if (title) title.innerText = label || 'Session drawing';
+      resetZoom();
+    }
+
+    async function headUpload(name) {
+      try {
+        const res = await fetch('/uploads/' + encodeURIComponent(name), { method: 'HEAD' });
+        return res.ok;
       } catch (e) {
-        // ignore startup check failures
+        return false;
+      }
+    }
+
+    async function restoreSessionContext(session) {
+      const token = ++sessionRestoreToken;
+      const outputs = session.outputs || [];
+      if (!activeBuildId) {
+        const step = outputs.find(o => o.kind === 'step' || o.kind === 'stp');
+        const sc = outputs.find(o => o.kind === 'sc');
+        if (step || sc) setExports(step ? step.url : '', sc ? sc.url : '');
+        else clearExports();
+      }
+
+      const names = session.drawings || [];
+      for (const name of names) {
+        const index = attachedFiles.findIndex(f => (f.uploadedName || f.name) === name);
+        if (index !== -1) {
+          sessionDrawingSource[session.id] = 'queued';
+          selectPreview(index, true);
+          renderSessionDetail();
+          return;
+        }
+      }
+
+      for (const name of names) {
+        const available = await headUpload(name);
+        if (token !== sessionRestoreToken) return;
+        if (available) {
+          sessionDrawingSource[session.id] = 'uploaded';
+          showSessionPreview('/uploads/' + encodeURIComponent(name), name);
+          renderSessionDetail();
+          return;
+        }
+      }
+
+      if (session.preview_url) {
+        sessionDrawingSource[session.id] = 'fallback';
+        showSessionPreview(session.preview_url, session.title);
+        renderSessionDetail();
+      }
+    }
+
+    function setSessionStage(jobId, label) {
+      if (!jobId) return;
+      if (label) sessionStages[jobId] = label;
+      else delete sessionStages[jobId];
+      const tab = document.querySelector(`.session-tab[data-session-id="${jobId}"]`);
+      if (tab) tab.title = `${getSession(jobId)?.title || jobId}\n${label || ''}`.trim();
+      renderSessionBar();
+    }
+
+    function noteLiveSession(jobId, stageLabel = '') {
+      if (!jobId) return;
+      if (stageLabel) sessionStages[jobId] = stageLabel;
+      activeSessionId = jobId;
+      lastResumableJobId = jobId;
+      writeStoredActiveSession(jobId);
+      if (!openSessionIds.includes(jobId)) {
+        openSessionIds.unshift(jobId);
+        persistOpenSessions();
+      }
+      renderSessionBar();
+      scheduleSessionRefresh(120);
+    }
+
+    function finishLiveSession(jobId) {
+      if (jobId) delete sessionStages[jobId];
+      const session = getSession(jobId || activeSessionId);
+      if (session) session.active = false;
+      renderSessionBar();
+      scheduleSessionRefresh(700);
+    }
+
+    function markLiveSession(jobId, status, resumable) {
+      if (jobId) delete sessionStages[jobId];
+      const session = getSession(jobId || activeSessionId);
+      if (!session) return;
+      session.status = status;
+      session.resumable = Boolean(resumable);
+      session.active = false;
+      renderSessionBar();
+    }
+
+    function closeSessionTab(jobId) {
+      openSessionIds = openSessionIds.filter(id => id !== jobId);
+      persistOpenSessions();
+      if (activeSessionId === jobId) {
+        const next = openSessionIds[0] || null;
+        if (next) activateSession(next, { log: false, restore: true });
+        else startNewSession();
+        return;
+      }
+      renderSessionBar();
+    }
+
+    function startNewSession() {
+      activeSessionId = null;
+      lastResumableJobId = null;
+      writeStoredActiveSession(null);
+      toggleSessionHistory(false);
+      renderSessionBar();
+      appendLog('[SESSION] New session ready. Add a drawing or describe the part, then build.', 'muted');
+      const prompt = document.getElementById('designPrompt');
+      if (prompt) prompt.focus();
+    }
+
+    async function openActiveSessionFolder() {
+      if (!activeSessionId) return;
+      try {
+        const res = await fetch('/api/sessions/open_folder', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ job_id: activeSessionId })
+        });
+        const data = await res.json();
+        if (!data.ok) appendLog(`[SESSION] ${data.error || 'Could not open the session folder'}`, 'warning');
+      } catch (err) {
+        appendLog(`[SESSION] Open folder failed: ${err.message}`, 'warning');
+      }
+    }
+
+    async function deleteActiveSession() {
+      const session = getSession(activeSessionId);
+      if (!session) return;
+      if (session.active) {
+        appendLog('[SESSION] Running sessions cannot be deleted. Stop the build first.', 'warning');
+        return;
+      }
+      if (!confirm(`Delete session "${session.title}"?\n\nThis removes ${session.id} and its artifacts from output/jobs.`)) return;
+      try {
+        const res = await fetch('/api/sessions/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ job_id: session.id })
+        });
+        const data = await res.json();
+        if (!data.ok) {
+          appendLog(`[SESSION] ${data.error || 'Delete refused'}`, 'warning');
+          return;
+        }
+        appendLog(`[SESSION] Deleted ${session.title} (${data.removed_files || 0} file(s)).`, 'warning');
+        openSessionIds = openSessionIds.filter(id => id !== session.id);
+        persistOpenSessions();
+        delete sessionDrawingSource[session.id];
+        activeSessionId = null;
+        lastResumableJobId = null;
+        writeStoredActiveSession(null);
+        await loadSessions();
+        if (!activeSessionId) startNewSession();
+      } catch (err) {
+        appendLog(`[SESSION] Delete failed: ${err.message}`, 'warning');
       }
     }
 
@@ -2198,6 +3014,15 @@
       }
     }
 
+    function clearExports() {
+      ['btnDownloadStep', 'btnDownloadSc'].forEach(id => {
+        const btn = document.getElementById(id);
+        if (!btn) return;
+        btn.removeAttribute('href');
+        btn.classList.add('is-disabled');
+      });
+    }
+
     function renderUsagePanel(u) {
       const mEl = document.getElementById('usageModel');
       const cEl = document.getElementById('usageContext');
@@ -2274,7 +3099,7 @@
       }
       appendLog('[STOPPED] Build cancelled by user. Active model/SolidCraft process terminated to save tokens.', 'warning');
       if (lastResumableJobId) {
-        updateResumeButton(lastResumableJobId, 'stopped by user');
+        finishLiveSession(lastResumableJobId);
       }
       restoreBuildButton();
     }
@@ -2308,8 +3133,9 @@
       switchInspectorTab('specs');
       closeClarificationModal();
       if (andContinue) {
-        if (lastResumableJobId) {
-          resumeLastBuild();
+        const session = getSession(activeSessionId);
+        if (session && session.resumable) {
+          resumeActiveSession();
         } else {
           triggerBuild();
         }
@@ -2317,12 +3143,25 @@
     }
 
     function resumeLastBuild() {
-      if (!lastResumableJobId) return;
+      resumeActiveSession();
+    }
+
+    function resumeActiveSession() {
+      const session = getSession(activeSessionId);
+      if (!session || !session.resumable) {
+        appendLog('[SESSION] Select a stopped, failed, or review-required session with a checkpoint to continue.', 'warning');
+        return;
+      }
+      if (activeBuildId) {
+        appendLog('[SESSION] Stop the running build before resuming another checkpoint.', 'warning');
+        return;
+      }
+      lastResumableJobId = session.id;
       if (buildEngine !== 'codex') {
         const codexSeg = document.querySelector('[data-engine="codex"]');
-        setEngine('codex', codexSeg);
+        if (codexSeg) setEngine('codex', codexSeg);
       }
-      triggerBuild(lastResumableJobId);
+      triggerBuild(session.id);
     }
 
     function triggerBuild(resumeJobId = null) {
@@ -2334,9 +3173,6 @@
       activeBuildId = (window.crypto && crypto.randomUUID)
         ? crypto.randomUUID().slice(0, 12)
         : ('b_' + Date.now().toString(36));
-
-      const resumeBtn = document.getElementById('btnResumeBuild');
-      if (resumeBtn) resumeBtn.style.display = 'none';
 
       const stopBtn = document.getElementById('btnStopBuild');
       if (stopBtn) {
@@ -2397,15 +3233,21 @@
             const data = JSON.parse(event.data);
             if (data.type === 'started') {
               if (data.build_id) activeBuildId = data.build_id;
-              if (data.job_id) lastResumableJobId = data.job_id;
+              if (data.job_id) {
+                lastResumableJobId = data.job_id;
+                noteLiveSession(data.job_id, data.resumed ? 'resumed' : 'starting');
+              }
             } else if (data.type === 'checkpoint') {
               if (data.job_id) lastResumableJobId = data.job_id;
+              noteLiveSession(data.job_id || lastResumableJobId, 'checkpoint saved');
               const cnt = (data.completed_outputs || []).length;
               if (cnt > 0) {
                 appendLog(`[CHECKPOINT] Saved ${cnt} artifact(s) to checkpoint.`, 'muted');
               }
             } else if (data.type === 'log') {
               appendLog(data.text, data.level || 'muted');
+            } else if (data.type === 'stage') {
+              setSessionStage(lastResumableJobId, data.label || '');
             } else if (data.type === 'feature') {
               bar.style.width = data.pct + '%';
             } else if (data.type === 'usage') {
@@ -2425,8 +3267,13 @@
                 }
                 if (data.resumable && (data.job_id || lastResumableJobId)) {
                   const savedCount = (data.completed_outputs || []).length;
-                  updateResumeButton(data.job_id || lastResumableJobId, savedCount ? `${savedCount} file(s) saved` : 'stopped');
+                  lastResumableJobId = data.job_id || lastResumableJobId;
+                  if (savedCount > 0) {
+                    appendLog(`[CHECKPOINT] ${savedCount} file(s) saved.`, 'muted');
+                  }
                 }
+                markLiveSession(data.job_id || lastResumableJobId, 'stopped', true);
+                finishLiveSession(data.job_id || lastResumableJobId);
                 appendLog('[STOPPED] Build cancelled by user.', 'warning');
                 if (eventSource) eventSource.close();
                 eventSource = null;
@@ -2441,8 +3288,17 @@
                 }
                 if (data.resumable && (data.job_id || lastResumableJobId)) {
                   const savedCount = (data.completed_outputs || []).length;
-                  updateResumeButton(data.job_id || lastResumableJobId, savedCount ? `${savedCount} file(s) saved` : 'failed');
+                  lastResumableJobId = data.job_id || lastResumableJobId;
+                  if (savedCount > 0) {
+                    appendLog(`[CHECKPOINT] ${savedCount} file(s) saved.`, 'muted');
+                  }
                 }
+                markLiveSession(
+                  data.job_id || lastResumableJobId,
+                  data.needs_input ? 'review_required' : 'failed',
+                  Boolean(data.resumable)
+                );
+                finishLiveSession(data.job_id || lastResumableJobId);
                 logValidation(data.validation);
                 setExports(data.step_url, data.sc_url);
                 appendLogLink('[EVIDENCE]', data.evidence_url);
@@ -2486,10 +3342,10 @@
               appendLogLink('[EVIDENCE]', data.evidence_url);
               appendLogLink('[VALIDATION]', data.validation_url);
               if (data.resumable && (data.job_id || lastResumableJobId)) {
-                updateResumeButton(data.job_id || lastResumableJobId, 'review required');
-              } else if (data.ok) {
-                updateResumeButton(null);
+                lastResumableJobId = data.job_id || lastResumableJobId;
               }
+              markLiveSession(data.job_id || lastResumableJobId, 'completed', false);
+              finishLiveSession(data.job_id || lastResumableJobId);
 
               eventSource.close();
               eventSource = null;
@@ -2508,6 +3364,7 @@
           }
           if (buildEngine === 'codex') {
             restoreBuildButton();
+            finishLiveSession(lastResumableJobId);
             const metricStatus = document.getElementById('metricStatus');
             if (metricStatus) {
               metricStatus.style.color = 'var(--err-text)';
@@ -2709,7 +3566,14 @@ Output only the JSON command array [ ... ].`;
       renderAttachmentsTray();
       selectPreview(0);
       refreshStatus();
-      loadResumableJobs();
+      loadSessions();
+      document.addEventListener('click', (event) => {
+        const popover = document.getElementById('sessionHistory');
+        if (!popover || popover.hidden) return;
+        if (!popover.contains(event.target) && !event.target.closest('#btnSessionHistory')) {
+          popover.hidden = true;
+        }
+      });
       appendLog('[SYSTEM] SolidFlow CAD workbench ready.', 'muted');
     });
   </script>

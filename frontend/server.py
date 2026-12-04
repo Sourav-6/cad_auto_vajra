@@ -19,8 +19,11 @@ import pdf_cad
 ROOT_DIR = Path(__file__).resolve().parent
 WORKSPACE_DIR = ROOT_DIR.parent
 OUTPUT_DIR = WORKSPACE_DIR / 'output'
+JOBS_DIR = OUTPUT_DIR / 'jobs'
 SCRIPTS_DIR = WORKSPACE_DIR / 'scripts'
 UPLOADS_DIR = ROOT_DIR / 'uploads'
+SESSION_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
+SESSION_FILE_EXTS = ('.sc', '.step', '.stp', '.json', '.png', '.stl', '.3mf', '.obj')
 
 OUTPUT_DIR.mkdir(exist_ok=True)
 UPLOADS_DIR.mkdir(exist_ok=True)
@@ -58,8 +61,27 @@ def _kill_proc_tree(proc):
 def _register_build(build_id):
     cancel_event = threading.Event()
     with ACTIVE_BUILDS_LOCK:
-        ACTIVE_BUILDS[build_id] = {'cancel_event': cancel_event, 'proc': None}
+        ACTIVE_BUILDS[build_id] = {'cancel_event': cancel_event, 'proc': None, 'job_id': None}
     return cancel_event
+
+
+def _set_build_job(build_id, job_id):
+    """Record which build session a running build belongs to."""
+    if not build_id or not job_id:
+        return
+    with ACTIVE_BUILDS_LOCK:
+        entry = ACTIVE_BUILDS.get(build_id)
+        if entry is not None:
+            entry['job_id'] = job_id
+
+
+def _active_job_ids():
+    with ACTIVE_BUILDS_LOCK:
+        return frozenset(
+            entry.get('job_id')
+            for entry in ACTIVE_BUILDS.values()
+            if entry.get('job_id')
+        )
 
 
 def _set_build_proc(build_id, proc):
@@ -187,6 +209,213 @@ def _new_job_dir(slug):
     job_dir.mkdir(parents=True, exist_ok=True)
     return job_dir
 
+
+def _read_json_file(path):
+    try:
+        return json.loads(Path(path).read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError):
+        return None
+
+
+def _session_drawings(checkpoint, evidence):
+    names = []
+    for raw in checkpoint.get('drawing_paths') or []:
+        name = Path(str(raw)).name
+        if name and name not in names:
+            names.append(name)
+    if not names and evidence:
+        root = Path(str(evidence.get('root_document') or '')).name
+        if root:
+            names.append(root)
+        for doc in evidence.get('documents') or []:
+            name = Path(str(doc.get('name') or '')).name
+            if name and name not in names:
+                names.append(name)
+    return names
+
+
+def _session_title(job_dir, checkpoint, evidence):
+    drawings = _session_drawings(checkpoint, evidence)
+    if drawings:
+        shown = drawings[:2]
+        extra = len(drawings) - len(shown)
+        return ' + '.join(shown) + (f' (+{extra})' if extra > 0 else '')
+    prompt = re.sub(r'\s+', ' ', str(checkpoint.get('prompt') or '')).strip()
+    if prompt:
+        return prompt[:60]
+    return re.sub(r'_[0-9a-f]{8}$', '', job_dir.name) or job_dir.name
+
+
+def _session_status(checkpoint, validation):
+    raw = str(checkpoint.get('status') or '').strip().lower()
+    if raw in ('running', 'completed', 'failed', 'stopped', 'timed_out'):
+        return raw
+    if validation:
+        if validation.get('needs_input'):
+            return 'review_required'
+        if validation.get('ok'):
+            return 'completed'
+        return 'failed'
+    return 'archived'
+
+
+def _session_outputs(job_dir):
+    """List the browser-downloadable artifacts a build session keeps on disk."""
+    ranks = {
+        '.sc': 0,
+        '.step': 1,
+        '.stp': 1,
+        '.stl': 2,
+        '.3mf': 2,
+        '.obj': 2,
+        'validation.json': 3,
+        'measurement.json': 4,
+        'evidence.json': 5,
+        '.json': 6,
+        '.png': 7,
+    }
+    outputs = []
+    try:
+        entries = list(job_dir.iterdir())
+    except OSError:
+        return outputs
+    for path in entries:
+        if not path.is_file():
+            continue
+        lower = path.name.lower()
+        kind = next((ext for ext in SESSION_FILE_EXTS if lower.endswith(ext)), '')
+        if not kind:
+            continue
+        try:
+            size = path.stat().st_size
+        except OSError:
+            continue
+        outputs.append({
+            'name': path.name,
+            'kind': kind.lstrip('.'),
+            'url': '/output/jobs/' + urllib.parse.quote(job_dir.name) + '/' + urllib.parse.quote(path.name),
+            'size_bytes': size,
+            '_rank': ranks.get(lower, ranks.get(kind, 9)),
+        })
+    outputs.sort(key=lambda item: (item['_rank'], item['name'].lower()))
+    for item in outputs:
+        item.pop('_rank', None)
+    return outputs
+
+
+def _session_summary(job_dir, active_ids=frozenset()):
+    checkpoint = _read_json_file(job_dir / 'checkpoint.json') or {}
+    evidence = _read_json_file(job_dir / 'evidence.json') or {}
+    validation = _read_json_file(job_dir / 'validation.json') or {}
+    status = _session_status(checkpoint, validation)
+    active = job_dir.name in active_ids
+    if active:
+        status = 'running'
+    elif status == 'running':
+        # A checkpoint still marked running with no live build in this server was interrupted.
+        try:
+            checkpoint_age = time.time() - (job_dir / 'checkpoint.json').stat().st_mtime
+        except OSError:
+            checkpoint_age = 900
+        if checkpoint_age >= 900:
+            status = 'stopped'
+
+    updated_at = str(checkpoint.get('updated_at') or '').strip()
+    if not updated_at:
+        newest = 0.0
+        for path in [job_dir, *job_dir.glob('*')]:
+            try:
+                newest = max(newest, path.stat().st_mtime)
+            except OSError:
+                pass
+        if newest:
+            updated_at = time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(newest))
+
+    outputs = _session_outputs(job_dir)
+    preview_url = next(
+        (o['url'] for o in outputs if o['name'].lower().endswith('.png') and 'overview' in o['name'].lower()),
+        '',
+    )
+    if not preview_url:
+        preview_url = next((o['url'] for o in outputs if o['name'].lower().endswith('.png')), '')
+
+    return {
+        'id': job_dir.name,
+        'title': _session_title(job_dir, checkpoint, evidence),
+        'status': status,
+        'active': active,
+        'engine': 'codex' if job_dir.name.startswith('codex_') else 'blueprint',
+        'model': str(checkpoint.get('model') or ''),
+        'reasoning': str(checkpoint.get('reasoning') or ''),
+        'resumable': bool(checkpoint) and status in ('stopped', 'failed', 'timed_out', 'review_required'),
+        'partial': bool(checkpoint.get('partial_sc_path') and Path(checkpoint['partial_sc_path']).is_file()),
+        'failure_reason': str(checkpoint.get('failure_reason') or ''),
+        'updated_at': updated_at,
+        'drawings': _session_drawings(checkpoint, evidence)[:12],
+        'outputs': outputs,
+        'completed_outputs': checkpoint.get('completed_outputs') or [],
+        'preview_url': preview_url,
+        'has_checkpoint': bool(checkpoint),
+    }
+
+
+def _scan_sessions(limit=50, jobs_root=None, active_ids=None):
+    """Return build sessions newest first, one per output/jobs/<job_id> folder."""
+    root = Path(jobs_root) if jobs_root is not None else JOBS_DIR
+    if active_ids is None:
+        active_ids = _active_job_ids()
+    sessions = []
+    if not root.is_dir():
+        return sessions
+
+    def _mtime(path):
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    job_dirs = [d for d in root.iterdir() if d.is_dir() and not d.is_symlink()]
+    job_dirs.sort(key=_mtime, reverse=True)
+    for job_dir in job_dirs[:max(0, int(limit))]:
+        try:
+            sessions.append(_session_summary(job_dir, active_ids))
+        except OSError:
+            continue
+    return sessions
+
+
+def _resolve_session_dir(job_id, jobs_root=None):
+    """Resolve a session id to its job folder, refusing traversal and symlinks."""
+    job_id = str(job_id or '').strip()
+    if not SESSION_ID_RE.fullmatch(job_id):
+        return None
+    root = (Path(jobs_root) if jobs_root is not None else JOBS_DIR).resolve()
+    candidate = root / job_id
+    if candidate.is_symlink():
+        return None
+    try:
+        resolved = candidate.resolve()
+    except OSError:
+        return None
+    if not resolved.is_relative_to(root) or resolved.parent != root or not resolved.is_dir():
+        return None
+    return resolved
+
+
+def _delete_session(job_id, jobs_root=None):
+    target = _resolve_session_dir(job_id, jobs_root)
+    if target is None:
+        return {'ok': False, 'error': 'Unknown session'}
+    if job_id in _active_job_ids():
+        return {'ok': False, 'error': 'Session is running; stop the build first'}
+    try:
+        removed_files = sum(1 for path in target.rglob('*') if path.is_file())
+        shutil.rmtree(target)
+    except OSError as exc:
+        return {'ok': False, 'error': str(exc)}
+    return {'ok': True, 'job_id': job_id, 'removed_files': removed_files}
+
+
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
     # Avoid Windows SO_REUSEADDR allowing two servers to bind to port 8080 simultaneously
@@ -262,6 +491,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             self.handle_open_folder()
         elif path == '/api/resumable_jobs':
             self.handle_resumable_jobs()
+        elif path == '/api/sessions':
+            self.handle_sessions(parsed.query)
         elif path == '/api/stream_build':
             self.handle_stream_build(parsed.query)
         elif path.startswith('/output/'):
@@ -345,6 +576,10 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             self.handle_upload()
         elif path == '/api/stop_build':
             self.handle_stop_build()
+        elif path == '/api/sessions/delete':
+            self.handle_delete_session()
+        elif path == '/api/sessions/open_folder':
+            self.handle_open_session_folder()
         else:
             self.send_error(404, 'API endpoint not found')
 
@@ -864,25 +1099,74 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         except Exception as e:
             self.send_json({'ok': False, 'error': str(e)})
 
+    def _read_json_body(self):
+        try:
+            content_length = int(self.headers.get('Content-Length', 0))
+        except (TypeError, ValueError):
+            content_length = 0
+        body = self.rfile.read(content_length) if content_length > 0 else b'{}'
+        if not body:
+            return {}
+        data = json.loads(body.decode('utf-8'))
+        return data if isinstance(data, dict) else {}
+
+    def handle_sessions(self, query=""):
+        try:
+            limit = int(urllib.parse.parse_qs(query).get('limit', ['50'])[0])
+        except (TypeError, ValueError):
+            limit = 50
+        limit = max(1, min(limit, 500))
+        try:
+            sessions = _scan_sessions(limit=limit)
+            self.send_json({'ok': True, 'sessions': sessions, 'active_builds': len(_active_job_ids())})
+        except Exception as exc:
+            self.send_json({'ok': False, 'error': str(exc)}, status=500)
+
+    def handle_delete_session(self):
+        try:
+            data = self._read_json_body()
+            job_id = str(data.get('job_id') or '').strip()
+            if not job_id:
+                self.send_json({'ok': False, 'error': 'job_id is required'}, status=400)
+                return
+            result = _delete_session(job_id)
+            self.send_json(result, status=200 if result.get('ok') else 400)
+        except Exception as exc:
+            self.send_json({'ok': False, 'error': str(exc)}, status=500)
+
+    def handle_open_session_folder(self):
+        try:
+            data = self._read_json_body()
+            target = _resolve_session_dir(str(data.get('job_id') or '').strip())
+            if target is None:
+                self.send_json({'ok': False, 'error': 'Unknown session'}, status=404)
+                return
+            if sys.platform == 'win32':
+                os.startfile(str(target))
+            elif sys.platform == 'darwin':
+                subprocess.Popen(['open', str(target)])
+            else:
+                subprocess.Popen(['xdg-open', str(target)])
+            self.send_json({'ok': True, 'path': str(target)})
+        except Exception as exc:
+            self.send_json({'ok': False, 'error': str(exc)}, status=500)
+
     def handle_resumable_jobs(self):
-        jobs_root = OUTPUT_DIR / 'jobs'
+        """Backwards-compatible view of resumable build sessions."""
         items = []
-        if jobs_root.exists():
-            for cp_path in sorted(jobs_root.glob('*/checkpoint.json'), key=lambda p: p.stat().st_mtime, reverse=True)[:20]:
-                try:
-                    cp = json.loads(cp_path.read_text(encoding='utf-8'))
-                except Exception:
-                    continue
-                if cp.get('status') in ('stopped', 'failed', 'timed_out'):
-                    items.append({
-                        'job_id': cp.get('job_id') or cp_path.parent.name,
-                        'status': cp.get('status'),
-                        'failure_reason': cp.get('failure_reason', ''),
-                        'model': cp.get('model', ''),
-                        'completed_outputs': cp.get('completed_outputs') or [],
-                        'has_partial': bool(cp.get('partial_sc_path') and Path(cp['partial_sc_path']).exists()),
-                        'updated_at': cp.get('updated_at', ''),
-                    })
+        for session in _scan_sessions(limit=200):
+            if not session.get('resumable'):
+                continue
+            items.append({
+                'job_id': session['id'],
+                'status': session['status'],
+                'failure_reason': session.get('failure_reason', ''),
+                'model': session.get('model', ''),
+                'completed_outputs': session.get('completed_outputs') or [],
+                'has_partial': bool(session.get('partial')),
+                'updated_at': session.get('updated_at', ''),
+                'title': session.get('title', ''),
+            })
         self.send_json({'ok': True, 'jobs': items[:8]})
 
     def handle_stop_build(self):
@@ -1019,6 +1303,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     sc_path = OUTPUT_DIR / f"{slug}.sc"
                     step_path = OUTPUT_DIR / f"{slug}.step"
                 job_dir = resume_job_dir or _new_job_dir(slug)
+                _set_build_job(build_id, job_dir.name)
                 emit('started', {'build_id': build_id, 'engine': engine, 'job_id': job_dir.name, 'resumed': bool(resume_job_dir)})
                 args, is_live, dest_desc = get_solidcraft_args()
                 emit('log', {'text': f'[CODEX] Target SolidCraft destination: {dest_desc} ({len(drawing_paths)} input file(s))', 'level': 'muted'})
