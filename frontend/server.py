@@ -98,6 +98,23 @@ def _copy_latest_outputs(sc_path, step_path):
     except Exception:
         pass
 
+
+def _output_url(path):
+    """Return a browser URL for a file under output/, or an empty string."""
+    if not path:
+        return ''
+    try:
+        rel = Path(path).resolve().relative_to(OUTPUT_DIR.resolve())
+    except (OSError, ValueError):
+        return ''
+    return '/output/' + rel.as_posix()
+
+
+def _new_job_dir(slug):
+    job_dir = OUTPUT_DIR / 'jobs' / f"{slug}_{uuid.uuid4().hex[:8]}"
+    job_dir.mkdir(parents=True, exist_ok=True)
+    return job_dir
+
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
     # Avoid Windows SO_REUSEADDR allowing two servers to bind to port 8080 simultaneously
@@ -600,8 +617,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     'stdout': res.stdout,
                     'stderr': res.stderr,
                     'message': 'ChatGPT script finished execution' if res.returncode == 0 else 'Execution returned errors',
-                    'step_url': '/output/packer_base_plate.step',
-                    'sc_url': '/output/packer_base_plate.sc'
+                    'step_url': '',
+                    'sc_url': ''
                 })
             except Exception as e:
                 self.send_json({'ok': False, 'error': str(e)})
@@ -641,6 +658,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 slug = 'codex_' + (re.sub(r'[^a-zA-Z0-9_-]', '_', base_label.lower()).strip('_') or 'model') + slug_suffix
                 sc_path = OUTPUT_DIR / f"{slug}.sc"
                 step_path = OUTPUT_DIR / f"{slug}.step"
+                job_dir = _new_job_dir(slug)
                 args, is_live, _ = get_solidcraft_args()
                 codex_model = model if model and model.startswith('gpt-') else 'gpt-6.2-astra'
                 res_codex = codex_acp_bridge.build_with_codex_acp(
@@ -650,25 +668,41 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     step_path=step_path,
                     solidcraft_args=args,
                     workspace_dir=WORKSPACE_DIR,
+                    job_dir=job_dir,
                     codex_model=codex_model,
                     reasoning_effort=reasoning,
                     fast_mode=fast_mode,
                 )
                 elapsed = round(time.time() - t0, 2)
                 _copy_latest_outputs(sc_path, step_path)
+                validation = res_codex.get('validation') or {}
+                needs_input = bool(res_codex.get('needs_input'))
+                review_required = bool(res_codex.get('review_required'))
+                if needs_input:
+                    message = f"Input required for {res_codex.get('part_name')} ({elapsed}s)"
+                elif res_codex.get('ok'):
+                    message = f"Built {res_codex.get('part_name')} via Codex ACP ({elapsed}s)"
+                else:
+                    message = f"Build requires review: {res_codex.get('part_name')} ({elapsed}s)"
                 self.send_json({
-                    'ok': True,
+                    'ok': bool(res_codex.get('ok')),
+                    'review_required': review_required,
+                    'needs_input': needs_input,
                     'part_name': res_codex.get('part_name', 'Codex ACP Model'),
-                    'message': f"Built {res_codex.get('part_name')} via Codex ACP ({elapsed}s)",
+                    'message': message,
                     'features': res_codex.get('features', 1),
                     'live': is_live,
                     'volume_mm3': res_codex.get('volume_mm3'),
                     'closed': res_codex.get('closed', True),
+                    'body_count': res_codex.get('body_count'),
+                    'validation': validation,
                     'usage': res_codex.get('usage'),
                     'step_file': f'/output/{slug}.step',
                     'sc_file': f'/output/{slug}.sc',
                     'step_url': f'/output/{slug}.step' if step_path.exists() else '',
                     'sc_url': f'/output/{slug}.sc' if sc_path.exists() else '',
+                    'evidence_url': _output_url(res_codex.get('evidence_path')),
+                    'validation_url': _output_url(res_codex.get('validation_path')),
                     'elapsed_s': elapsed
                 })
                 return
@@ -810,6 +844,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 slug = 'codex_' + (re.sub(r'[^a-zA-Z0-9_-]', '_', base_label.lower()).strip('_') or 'model') + slug_suffix
                 sc_path = OUTPUT_DIR / f"{slug}.sc"
                 step_path = OUTPUT_DIR / f"{slug}.step"
+                job_dir = _new_job_dir(slug)
                 args, is_live, dest_desc = get_solidcraft_args()
                 emit('log', {'text': f'[CODEX] Target SolidCraft destination: {dest_desc} ({len(drawing_paths)} input file(s))', 'level': 'muted'})
 
@@ -821,6 +856,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     step_path=step_path,
                     solidcraft_args=args,
                     workspace_dir=WORKSPACE_DIR,
+                    job_dir=job_dir,
                     on_event=emit,
                     codex_model=codex_model,
                     reasoning_effort=reasoning,
@@ -834,14 +870,20 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 emit('stage', {'stage': 4, 'status': 'completed', 'label': 'Codex ACP Build Verified'})
                 emit('log', {'text': f'Solid verified: {res_codex.get("part_name")} (Vol: {vol_label})', 'level': 'success'})
                 emit('complete', {
-                    'ok': True,
+                    'ok': bool(res_codex.get('ok')),
+                    'review_required': bool(res_codex.get('review_required')),
+                    'needs_input': bool(res_codex.get('needs_input')),
                     'part_name': res_codex.get('part_name', 'Codex ACP Model'),
                     'features': res_codex.get('features', 1),
                     'volume_mm3': measured_vol,
                     'closed': is_closed,
+                    'body_count': res_codex.get('body_count'),
+                    'validation': res_codex.get('validation') or {},
                     'usage': res_codex.get('usage'),
                     'step_url': f'/output/{slug}.step' if step_path.exists() else '',
                     'sc_url': f'/output/{slug}.sc' if sc_path.exists() else '',
+                    'evidence_url': _output_url(res_codex.get('evidence_path')),
+                    'validation_url': _output_url(res_codex.get('validation_path')),
                 })
             except Exception as codex_err:
                 emit('log', {'text': f'[CODEX ERROR] {codex_err}', 'level': 'warning'})

@@ -16,7 +16,14 @@ import shutil
 import subprocess
 import threading
 import time
+import uuid
 from pathlib import Path
+
+try:
+    import drawing_evidence
+    import model_validation
+except ImportError:  # pragma: no cover - supports importing as scripts.*
+    from scripts import drawing_evidence, model_validation
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
@@ -73,6 +80,16 @@ def _kill_process_tree(proc):
     except Exception:
         try:
             proc.kill()
+        except Exception:
+            pass
+    try:
+        proc.wait(timeout=5)
+    except Exception:
+        pass
+    for stream in (proc.stdout, proc.stderr):
+        try:
+            if stream:
+                stream.close()
         except Exception:
             pass
 
@@ -342,12 +359,13 @@ def _prepare_multi_drawing_context(file_paths, max_total_images=6):
 
 
 def _measure_solidcraft_result(solidcraft_args, sc_path):
-    """Query SolidCraft for authoritative volume and closed-solid verification."""
+    """Query SolidCraft for authoritative volume, bodies, and closed-solid verification."""
     cli_exe = solidcraft_args[0]
     is_live = "--connect" in solidcraft_args
     measured_vol = None
     is_closed = True
     body_count = 0
+    measure_data = {}
 
     try:
         if is_live:
@@ -386,6 +404,7 @@ def _measure_solidcraft_result(solidcraft_args, sc_path):
                 if msg.get("id") == 2 and "result" in msg:
                     txt = msg["result"].get("content", [{}])[0].get("text", "")
                     m_data = json.loads(txt) if txt else {}
+                    measure_data = m_data
                     measured_vol = m_data.get("total", {}).get("volume_mm3")
                     bodies = m_data.get("bodies", [])
                     body_count = len(bodies)
@@ -401,6 +420,7 @@ def _measure_solidcraft_result(solidcraft_args, sc_path):
             )
             if res.returncode == 0 and res.stdout.strip():
                 m_data = json.loads(res.stdout)
+                measure_data = m_data
                 measured_vol = m_data.get("total", {}).get("volume_mm3")
                 bodies = m_data.get("bodies", [])
                 body_count = len(bodies)
@@ -409,7 +429,7 @@ def _measure_solidcraft_result(solidcraft_args, sc_path):
     except Exception:
         pass
 
-    return measured_vol, is_closed, body_count
+    return measured_vol, is_closed, body_count, measure_data
 
 
 def _choose_permission_option(options):
@@ -431,6 +451,7 @@ def build_with_codex_acp(
     step_path=None,
     solidcraft_args=None,
     workspace_dir=None,
+    job_dir=None,
     on_event=None,
     codex_model="gpt-6.2-astra",
     reasoning_effort="high",
@@ -447,12 +468,6 @@ def build_with_codex_acp(
         if on_event:
             on_event(event_type, data)
 
-    codex_cmd = find_codex_acp_cmd()
-    if not codex_cmd:
-        raise RuntimeError(
-            "codex-acp is not installed. Run: npm install -g @agentclientprotocol/codex-acp"
-        )
-
     workspace_dir = Path(workspace_dir or ROOT_DIR).resolve()
     if not solidcraft_args:
         cli_path = r"C:\Program Files\SolidCraft\solidcraft-cli.exe"
@@ -467,7 +482,80 @@ def build_with_codex_acp(
             if p.exists() and p not in resolved_paths:
                 resolved_paths.append(p)
 
+    if job_dir is None:
+        job_dir = workspace_dir / "output" / "jobs" / uuid.uuid4().hex
+    job_dir = Path(job_dir).resolve()
+    job_dir.mkdir(parents=True, exist_ok=True)
+    evidence = drawing_evidence.write_evidence_manifest(
+        resolved_paths,
+        job_dir,
+        dpi=240,
+        render_crops=True,
+        search_dirs=[workspace_dir, workspace_dir / "frontend" / "uploads"],
+    )
+    evidence_path = job_dir / "evidence.json"
+
     ctx = _prepare_multi_drawing_context(resolved_paths)
+
+    missing_references = list(evidence.get("missing_references") or [])
+    if missing_references:
+        validation = {
+            "ok": False,
+            "review_required": True,
+            "needs_input": True,
+            "missing_references": missing_references,
+            "artifacts": {"ok": False, "checks": [], "findings": []},
+            "checks": [],
+            "requirements": {
+                "total": 0,
+                "passed": 0,
+                "failed": 0,
+                "unchecked": 0,
+                "items": [],
+            },
+            "findings": [
+                "Missing referenced drawing(s): " + ", ".join(missing_references)
+            ],
+            "evidence_path": str(evidence_path),
+            "job_dir": str(job_dir),
+        }
+        validation_json = job_dir / "validation.json"
+        validation["validation_path"] = str(validation_json)
+        validation_json.write_text(
+            json.dumps(validation, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        emit("validation", validation)
+        emit("log", {
+            "text": "[CODEX] Stopped before modeling: missing referenced drawing(s): "
+                    + ", ".join(missing_references),
+            "level": "warning",
+        })
+        return {
+            "ok": False,
+            "part_name": f"Codex ACP: {evidence.get('root_document') or 'Drawing set'}",
+            "features": 0,
+            "volume_mm3": None,
+            "closed": False,
+            "body_count": 0,
+            "validation": validation,
+            "review_required": True,
+            "needs_input": True,
+            "evidence": evidence,
+            "evidence_path": str(evidence_path),
+            "validation_path": str(validation_json),
+            "job_dir": str(job_dir),
+            "stop_reason": "input_required",
+            "summary": "Missing referenced drawing(s): " + ", ".join(missing_references),
+            "usage": {},
+        }
+
+    # Evidence and the missing-reference preflight are deterministic and must run
+    # even when Codex ACP is not installed, so check for the agent afterwards.
+    codex_cmd = find_codex_acp_cmd()
+    if not codex_cmd:
+        raise RuntimeError(
+            "codex-acp is not installed. Run: npm install -g @agentclientprotocol/codex-acp"
+        )
 
     mcp_command = solidcraft_args[0]
     mcp_args = list(solidcraft_args[1:])
@@ -767,7 +855,7 @@ def build_with_codex_acp(
         emit("stage", {"stage": 2, "status": "in-progress", "label": "Codex ACP Analyzing & Modeling"})
         emit("log", {"text": "[CODEX] Sending high-DPI blueprint images & modeling instructions...", "level": "muted"})
 
-        extracted_excerpt = ctx["text"][:6500] if ctx["text"] else "(No embedded PDF text extracted)"
+        extracted_excerpt = ctx["text"][:4000] if ctx["text"] else "(No embedded PDF text extracted)"
         target_vol_line = (
             ", ".join(f"{v} mm^3" for v in ctx["target_vols"])
             if ctx["target_vols"]
@@ -779,25 +867,59 @@ def build_with_codex_acp(
             f"- Image {idx + 1}: {label}" for idx, (label, _) in enumerate(ctx["images"])
         ) or "- (No image attachments)"
 
+        components = evidence.get("components") or []
+        component_lines = "\n".join(
+            f"- Item {item.get('item')}: {item.get('name')} -> "
+            f"{item.get('resolved_document') or item.get('drawing') or 'no referenced drawing'}"
+            for item in components
+        ) or "- (No assembly items detected)"
+        crop_paths = [
+            crop.get("path")
+            for document in evidence.get("documents", [])
+            for crop in document.get("crops", [])
+            if crop.get("path")
+        ]
+        crop_lines = "\n".join(
+            f"- {job_dir / path}" for path in crop_paths[:18]
+        ) or "- (No crops generated)"
+        constraint_lines = "\n".join(
+            f"- {constraint.get('kind')}: {constraint.get('text')}"
+            for constraint in evidence.get("assembly_constraints", [])
+        ) or "- (No assembly constraints detected)"
+        evidence_summary = (
+            f"- Detected document type: {evidence.get('document_type')}\n"
+            f"- Detected units: {evidence.get('units') or 'unknown'}\n"
+            f"- Needs OCR/visual dimension reading: {bool(evidence.get('needs_ocr'))}\n"
+            f"- Missing references: {', '.join(evidence.get('missing_references') or []) or 'none'}\n"
+            f"- Components:\n{component_lines}\n"
+            f"- Assembly constraints:\n{constraint_lines}"
+        )
+
         instructions = (
             f"You are an expert CAD engineer modeling a precise 3D mechanical part in SolidCraft using the `{server_name}` MCP tools.\n\n"
             f"Input Drawings ({len(ctx['names'])} file(s)): {file_label}\n"
             f"Local Drawing File Paths (you may crop zoomed detail/section views with PyMuPDF `fitz` at 400 DPI if any callouts are small):\n{disk_paths_lines}\n"
+            f"Evidence manifest (read this first): {evidence_path}\n"
+            f"Job directory (contains evidence.json, evidence.md, and high-resolution crops): {job_dir}\n"
             f"User Notes: {prompt or '(None provided)'}\n"
             f"Target Volume (from drawings if present): {target_vol_line}\n"
-            f"Attached Drawing Images (in order):\n{image_index_lines}\n"
+            f"Detected drawing facts:\n{evidence_summary}\n"
+            f"High-resolution crops (use these for small dimensions and section/detail views):\n{crop_lines}\n"
+            f"Attached Drawing Images (overview only; prefer crops for small callouts):\n{image_index_lines}\n"
             f"Save Paths (MUST save & export before finishing):\n"
             f"- Native SolidCraft (.sc): {sc_path}\n"
             f"- AP242 STEP (.step): {step_path}\n\n"
-            f"Extracted Drawing Text & Callouts:\n{extracted_excerpt}\n\n"
+            f"Extracted Drawing Text & Callouts (full copy is in evidence.json):\n{extracted_excerpt}\n\n"
             "Required Workflow:\n"
-            f"1. Read `scripts/modeling_SKILL.md` and `scripts/modeling_reference.md` (or call `{server_name}` `skill_reference`) so every SolidCraft command, plane, axis, and coordinate convention is exact.\n"
-            f"2. Call `{server_name}` `new_design` with {{}} to clear the canvas.\n"
-            "3. Carefully read EVERY view (top, front, side, sections A-A/B-B, detail views, notes, units) across ALL attached files. If any section/detail dimension is hard to read in the full-page image, crop and inspect a high-DPI zoom image of that region before modeling.\n"
-            "4. Work out all dimensions in mm (1 in = 25.4 mm), choose an origin-centered coordinate frame, and build cleanly in `batch` calls (`verbose: false`, named parameters and features). Verify each major stage with `measure {}`.\n"
-            f"5. After all features (fillets, chamfers, grooves, notches, countersinks, pockets, bores) are built, call `{server_name}` `measure` (`closed: true`, bbox, volume) AND `{server_name}` `screenshot` (`{{\"source\": \"model\", \"view\": \"iso\", \"width\": 640, \"height\": 420}}`, plus `top` if interior features exist) to visually confirm the 3D geometry matches the drawing. Fix any discrepancies.\n"
-            f"6. Call `{server_name}` `save` with {{\"path\": {json.dumps(str(sc_path))}}} and `export` with {{\"path\": {json.dumps(str(step_path))}}}.\n"
-            "7. Reply concisely with the final part title, key dimensions verified, and measured volume."
+            f"1. Read `{evidence_path}` before modeling. Do not infer the part identity from a filename. Use the dimension tokens, resolved references, notes, and crops in that manifest.\n"
+            f"2. Read `scripts/modeling_SKILL.md` and `scripts/modeling_reference.md` (or call `{server_name}` `skill_reference`) so every SolidCraft command, plane, axis, and coordinate convention is exact.\n"
+            f"3. Call `{server_name}` `new_design` with {{}} to clear the canvas.\n"
+            "4. Carefully read EVERY view (top, front, side, sections A-A/B-B, detail views, notes, units) across ALL attached files. Use the high-resolution crops for any small or ambiguous callout. If a referenced drawing is missing, stop and report review_required instead of guessing.\n"
+            "5. If the evidence says the drawing is an assembly, create one closed body per component and keep the components separate. Do not merge a bonded component into its parent body. Preserve assembly notes such as bond-only-on-flat-surface constraints in the report.\n"
+            "6. Work out all dimensions in mm (1 in = 25.4 mm), choose an origin-centered coordinate frame, and build cleanly in `batch` calls (`verbose: false`, named parameters and features). Verify each major stage with `measure {}`.\n"
+            f"7. After all features (fillets, chamfers, grooves, notches, countersinks, pockets, bores) are built, call `{server_name}` `measure` (`closed: true`, bbox, volume) AND `{server_name}` `screenshot` (`{{\"source\": \"model\", \"view\": \"iso\", \"width\": 640, \"height\": 420}}`, plus `top` if interior features exist) to visually confirm the 3D geometry matches the drawing. Fix any discrepancies.\n"
+            f"8. Call `{server_name}` `save` with {{\"path\": {json.dumps(str(sc_path))}}} and `export` with {{\"path\": {json.dumps(str(step_path))}}}.\n"
+            "9. Reply concisely with the final part title, detected assembly components, key dimensions verified, unresolved dimensions, and measured volume."
         )
 
         prompt_blocks = [{"type": "text", "text": instructions}]
@@ -861,7 +983,34 @@ def build_with_codex_acp(
         emit("stage", {"stage": 2, "status": "completed", "label": "Codex Modeling Complete"})
 
         emit("stage", {"stage": 3, "status": "in-progress", "label": "Verifying SolidCraft Output"})
-        measured_vol, is_closed, body_count = _measure_solidcraft_result(solidcraft_args, sc_path)
+        measured_vol, is_closed, body_count, measure_data = _measure_solidcraft_result(
+            solidcraft_args, sc_path
+        )
+        measurement_json = job_dir / "measurement.json"
+        measurement_json.write_text(
+            json.dumps(measure_data, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        validation = model_validation.validate_model(
+            evidence,
+            measure_data,
+            sc_path=sc_path,
+            step_path=step_path,
+        )
+        validation["evidence_path"] = str(evidence_path)
+        validation["measurement_path"] = str(measurement_json)
+        validation["job_dir"] = str(job_dir)
+        validation_json = job_dir / "validation.json"
+        validation["validation_path"] = str(validation_json)
+        validation_json.write_text(
+            json.dumps(validation, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        emit("validation", validation)
+        if not validation.get("ok") or validation.get("review_required"):
+            emit("log", {
+                "text": "[VALIDATION] Model requires review: "
+                        + "; ".join(validation.get("findings", [])[:4]),
+                "level": "warning",
+            })
         emit("stage", {"stage": 3, "status": "completed", "label": "Output Verified"})
 
         stop_reason = prompt_res.get("result", {}).get("stopReason", "end_turn")
@@ -874,11 +1023,19 @@ def build_with_codex_acp(
         )
 
         return {
-            "ok": True,
+            "ok": bool(validation.get("ok")),
             "part_name": part_title,
             "features": max(1, tool_calls_count),
             "volume_mm3": measured_vol,
             "closed": is_closed if body_count > 0 else True,
+            "body_count": body_count,
+            "validation": validation,
+            "review_required": bool(validation.get("review_required")),
+            "needs_input": bool(validation.get("needs_input")),
+            "evidence": evidence,
+            "evidence_path": str(evidence_path),
+            "validation_path": str(validation_json),
+            "job_dir": str(job_dir),
             "stop_reason": stop_reason,
             "summary": summary_text,
             "usage": usage_stats,

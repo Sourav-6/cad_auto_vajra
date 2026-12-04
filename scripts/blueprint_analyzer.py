@@ -961,24 +961,9 @@ def analyze_and_synthesize(file_path, prompt="", dims=None):
         }
         return std_steps, std_title, meta
 
-    # 2. Check for Baker Hughes Packer parts (A1012117000, A1012118000)
-    stem_lower = path.stem.lower()
-    if 'a1012117000' in stem_lower or 'a1012118000' in stem_lower or 'packer' in stem_lower:
-        try:
-            import build_full_model
-            cmds = build_full_model.get_full_model_commands()
-            steps = [
-                ("Base Plate Perimeter (10.94 x 4.94 x 0.60 in, R1.90/R1.14 Corners)", cmds[0:2]),
-                ("Primary Bore (6.13 in) & Seal Pocket Recess", cmds[2:6]),
-                ("Precision Retaining Notches & Floor Steps", cmds[6:10]),
-                ("Crown Contours & Section Bevel Chamfers", cmds[10:14]),
-                ("Bolt Pattern Holes & Boundary Seal Grooves", cmds[14:])
-            ]
-            title = "Baker Hughes 12.25 RCX Excel Packer Base Plate"
-            meta = {'is_packer': True, 'target_vol': 25.4**3 * 12.5}
-            return steps, title, meta
-        except Exception as pe:
-            print(f"[BLUEPRINT ANALYZER] Packer builder notice: {pe}")
+    # 2. No filename-based geometry presets.  A drawing number alone is not
+    # evidence of a part identity, and returning a canned model for it hides
+    # missing dimensions, references, and assembly structure.
 
     # ==============================================================================
     # DYNAMIC GEOMETRY EXTRACTION FOR NOVEL / UNSEEN BLUEPRINTS

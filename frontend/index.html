@@ -1438,6 +1438,7 @@
     let codexSelectionDirty = false;
     let selectedFileIds = new Set(attachedFiles.length > 0 ? [attachedFiles[0].id] : []);
     let eventSource = null;
+    let validationLogged = false;
 
     const DEFAULT_BUILD_BTN_HTML = `
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
@@ -2040,6 +2041,35 @@
       document.querySelectorAll('.chip-btn').forEach(btn => btn.classList.remove('active'));
     }
 
+    function appendLogLink(msg, url, type = 'muted') {
+      if (!url) return;
+      const log = document.getElementById('terminalLog');
+      const div = document.createElement('div');
+      div.className = 'log-' + type;
+      div.innerText = msg + ' ';
+      const link = document.createElement('a');
+      link.href = url;
+      link.target = '_blank';
+      link.rel = 'noopener';
+      link.innerText = url;
+      link.style.color = 'inherit';
+      link.style.textDecoration = 'underline';
+      div.appendChild(link);
+      log.appendChild(div);
+      log.scrollTop = log.scrollHeight;
+    }
+
+    function logValidation(data) {
+      if (!data || validationLogged) return;
+      validationLogged = true;
+      const req = data.requirements || {};
+      const summary = `${req.passed || 0} passed, ${req.failed || 0} failed, ${req.unchecked || 0} unchecked`;
+      const label = data.needs_input ? 'Input required' : (data.ok ? 'Model built' : 'Build incomplete');
+      appendLog(`[VALIDATION] ${label} · ${summary}`, data.ok ? 'success' : 'warning');
+      (data.findings || []).slice(0, 6).forEach(item => appendLog(`[VALIDATION] ${item}`, 'warning'));
+      if (data.validation_path) appendLog(`[VALIDATION REPORT] ${data.validation_path}`, 'muted');
+    }
+
     function setExports(stepUrl, scUrl) {
       const stepBtn = document.getElementById('btnDownloadStep');
       const scBtn = document.getElementById('btnDownloadSc');
@@ -2111,6 +2141,7 @@
       bar.style.width = '5%';
 
       const metricStatus = document.getElementById('metricStatus');
+      validationLogged = false;
       if (metricStatus) {
         metricStatus.style.color = 'var(--accent)';
         metricStatus.innerText = 'Building';
@@ -2157,15 +2188,22 @@
               bar.style.width = data.pct + '%';
             } else if (data.type === 'usage') {
               renderUsagePanel(data);
+            } else if (data.type === 'validation') {
+              logValidation(data);
             } else if (data.type === 'complete') {
               bar.style.width = '100%';
               restoreBuildButton();
               if (data.ok === false) {
                 if (metricStatus) {
-                  metricStatus.style.color = 'var(--err-text)';
-                  metricStatus.innerText = 'Failed';
+                  metricStatus.style.color = 'var(--warn-text)';
+                  metricStatus.innerText = data.needs_input ? 'Needs Input' : 'Failed';
                 }
-                appendLog(`[ERROR] ${data.error || 'Build failed'}`, 'warning');
+                logValidation(data.validation);
+                setExports(data.step_url, data.sc_url);
+                appendLogLink('[EVIDENCE]', data.evidence_url);
+                appendLogLink('[VALIDATION]', data.validation_url);
+                const findings = (data.validation && data.validation.findings) || [];
+                appendLog(`[ERROR] ${data.error || findings[0] || 'Build failed validation'}`, 'warning');
                 eventSource.close();
                 eventSource = null;
                 return;
@@ -2183,11 +2221,22 @@
                 renderUsagePanel(data.usage);
               }
               if (metricStatus) {
-                metricStatus.style.color = data.closed === false ? 'var(--warn-text)' : 'var(--ok-text)';
-                metricStatus.innerText = data.closed === false ? 'Open Shell' : 'Watertight';
+                if (data.needs_input) {
+                  metricStatus.style.color = 'var(--warn-text)';
+                  metricStatus.innerText = 'Needs Input';
+                } else if (data.review_required) {
+                  metricStatus.style.color = 'var(--warn-text)';
+                  metricStatus.innerText = 'Review Required';
+                } else {
+                  metricStatus.style.color = data.closed === false ? 'var(--warn-text)' : 'var(--ok-text)';
+                  metricStatus.innerText = data.closed === false ? 'Open Shell' : 'Watertight';
+                }
               }
 
+              logValidation(data.validation);
               appendLog(`[DONE] ${data.part_name} exported (.sc / .step).`, 'success');
+              appendLogLink('[EVIDENCE]', data.evidence_url);
+              appendLogLink('[VALIDATION]', data.validation_url);
 
               eventSource.close();
               eventSource = null;
@@ -2253,7 +2302,6 @@
         const data = await res.json();
         bar.style.width = '100%';
         restoreBuildButton();
-        appendLog(`[DONE] ${data.message}`, 'success');
 
         setExports(data.step_url, data.sc_url);
 
@@ -2264,8 +2312,28 @@
         if (metricFeatures && data.features) metricFeatures.innerText = `${data.features} ops`;
         if (metricVolume && data.volume_mm3) metricVolume.innerText = `${Number(data.volume_mm3).toLocaleString(undefined, { maximumFractionDigits: 1 })} mm³`;
         if (metricStatus) {
-          metricStatus.style.color = data.closed === false ? 'var(--warn-text)' : 'var(--ok-text)';
-          metricStatus.innerText = data.closed === false ? 'Open Shell' : 'Watertight';
+          if (data.ok === false) {
+            metricStatus.style.color = 'var(--err-text)';
+            metricStatus.innerText = 'Failed';
+          } else if (data.needs_input) {
+            metricStatus.style.color = 'var(--warn-text)';
+            metricStatus.innerText = 'Needs Input';
+          } else if (data.review_required) {
+            metricStatus.style.color = 'var(--warn-text)';
+            metricStatus.innerText = 'Review Required';
+          } else {
+            metricStatus.style.color = data.closed === false ? 'var(--warn-text)' : 'var(--ok-text)';
+            metricStatus.innerText = data.closed === false ? 'Open Shell' : 'Watertight';
+          }
+        }
+        logValidation(data.validation);
+        appendLogLink('[EVIDENCE]', data.evidence_url);
+        appendLogLink('[VALIDATION]', data.validation_url);
+        if (data.ok === false) {
+          const findings = (data.validation && data.validation.findings) || [];
+          appendLog(`[ERROR] ${data.error || findings[0] || 'Build failed validation'}`, 'warning');
+        } else {
+          appendLog(`[DONE] ${data.message}`, 'success');
         }
       } catch (e) {
         restoreBuildButton();

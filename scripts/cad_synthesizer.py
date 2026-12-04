@@ -221,7 +221,7 @@ def synthesize_model_for_input(prompt="", drawing_name="", custom_code=None, dra
                 from blueprint_analyzer import analyze_and_synthesize
             steps, title, meta = analyze_and_synthesize(drawing_file_path, prompt=prompt, dims=dims)
             if steps and len(steps) > 0:
-                if len(drawing_paths) > 1 and not meta.get('is_standard') and not meta.get('is_packer'):
+                if len(drawing_paths) > 1 and not meta.get('is_standard'):
                     title = f"{title} (+{len(drawing_paths) - 1} sheets)"
                 print(f"[CAD SYNTHESIZER] Pure drawing-driven synthesis generated {len(steps)} features for {len(drawing_paths)} file(s)")
                 return steps, title
@@ -747,91 +747,8 @@ def synthesize_model_for_input(prompt="", drawing_name="", custom_code=None, dra
         ]
         return steps, f"Parametric Circular Flange (OD={od_val}mm, ID={id_val}mm, {hole_count} holes)"
 
-    # 6. Check for Baker Hughes A1012117000 / A1012118000 / RCX Excel / Packer Plate
-    packer_indicators = [
-        'a1012117', 'a1012118', '1012117', '1012118', 'rcx', 'packer',
-        'f059969200', '8039k', 'fast cdi', 'baker hughes', 'perimeter',
-        'media_1795432675396', 'media_1795432674713'
-    ]
-    if (words & {'a1012117', 'a1012118', '1012117', '1012118', 'a1012117000', 'a1012118000', 'packer', 'rcx'}) or any(k in combined_text for k in packer_indicators):
-        packer_steps = [
-            ("BaseFlange (11.00 x 5.00 x 0.47 in, R1.90 corners)", [
-                {"command": "parameters.add", "params": {"name": "L_base", "expression": "11 in"}},
-                {"command": "parameters.add", "params": {"name": "W_base", "expression": "5 in"}},
-                {"command": "parameters.add", "params": {"name": "H_flange", "expression": "0.47 in"}},
-                {"command": "parameters.add", "params": {"name": "H_total", "expression": "0.91 in"}},
-                {"command": "parameters.add", "params": {"name": "H_floor", "expression": "0.33 in"}},
-                {"command": "parameters.add", "params": {"name": "R_base", "expression": "1.9 in"}},
-                {"command": "parameters.add", "params": {"name": "L_pocket", "expression": "9.48 in"}},
-                {"command": "parameters.add", "params": {"name": "W_pocket", "expression": "3.48 in"}},
-                {"command": "parameters.add", "params": {"name": "R_pocket", "expression": "1.14 in"}},
-                {"command": "parameters.add", "params": {"name": "D_bore", "expression": "2.74 in"}},
-                {"command": "parameters.add", "params": {"name": "D_cbore", "expression": "2.84 in"}},
-                {"command": "sketch.create", "params": {"plane": "XY", "name": "BaseSketch"}},
-                {"command": "sketch.rectangle.rounded", "params": {"p0": [-139.7, -63.5], "p1": [139.7, 63.5], "radius": "R_base"}},
-                {"command": "sketch.finish", "params": {}},
-                {"command": "solid.extrude", "params": {"distance": "H_flange", "name": "BaseFlange"}}
-            ]),
-            ("RaisedCollar (Z: 0.47 -> 0.91 in, outer ledge preserved)", [
-                {"command": "sketch.create", "params": {"plane": "XY", "name": "CollarSketch", "offset": "H_flange"}},
-                {"command": "sketch.rectangle.rounded", "params": {"p0": [-130.175, -53.975], "p1": [130.175, 53.975], "radius": 9.652}},
-                {"command": "sketch.rectangle.rounded", "params": {"p0": [-120.396, -44.196], "p1": [120.396, 44.196], "radius": "R_pocket"}},
-                {"command": "sketch.finish", "params": {}},
-                {"command": "solid.extrude", "params": {"distance": "H_total - H_flange", "name": "RaisedCollar"}}
-            ]),
-            ("RecessedPocketFloor (Z = 0.330 in floor depth)", [
-                {"command": "sketch.create", "params": {"plane": "XY", "name": "FloorRecessSketch", "offset": "H_flange"}},
-                {"command": "sketch.rectangle.rounded", "params": {"p0": [-120.396, -44.196], "p1": [120.396, 44.196], "radius": "R_pocket"}},
-                {"command": "sketch.circle.center", "params": {"center": [0, 0], "radius": 46.99}},
-                {"command": "sketch.finish", "params": {}},
-                {"command": "solid.extrude", "params": {"distance": -3.556, "operation": "cut", "name": "FloorRecess"}}
-            ]),
-            ("CenterThroughBore & Counterbore (dia 2.74 & 2.84 in)", [
-                {"command": "solid.cylinder", "params": {"base": [0, 0, -1.0], "diameter": "D_bore", "height": "H_total + 2.0 mm", "operation": "cut", "name": "CenterBore"}},
-                {"command": "solid.cylinder", "params": {"base": [0, 0, "H_flange - 0.06 in"], "diameter": "D_cbore", "height": "0.06 in + 1.0 mm", "operation": "cut", "name": "CenterCounterbore"}}
-            ]),
-            ("4X Side Collar Full-R Notches (0.88 x 0.35 in)", [
-                {"command": "solid.box", "params": {"center": [54.61, 48.641, 17.526], "length": "0.88 in", "width": "0.35 in", "height": 12.0, "operation": "cut", "name": "SideNotch_TR"}},
-                {"command": "solid.box", "params": {"center": [-54.61, 48.641, 17.526], "length": "0.88 in", "width": "0.35 in", "height": 12.0, "operation": "cut", "name": "SideNotch_TL"}},
-                {"command": "solid.box", "params": {"center": [54.61, -48.641, 17.526], "length": "0.88 in", "width": "0.35 in", "height": 12.0, "operation": "cut", "name": "SideNotch_BR"}},
-                {"command": "solid.box", "params": {"center": [-54.61, -48.641, 17.526], "length": "0.88 in", "width": "0.35 in", "height": 12.0, "operation": "cut", "name": "SideNotch_BL"}}
-            ]),
-            ("4X Pocket Floor Relief Spotfaces (dia 0.75 in)", [
-                {"command": "solid.cylinder", "params": {"base": [54.61, 34.0, 6.858], "diameter": "0.75 in", "height": "0.06 in + 0.1 mm", "operation": "cut", "name": "FloorRelief_TR"}},
-                {"command": "solid.cylinder", "params": {"base": [-54.61, 34.0, 6.858], "diameter": "0.75 in", "height": "0.06 in + 0.1 mm", "operation": "cut", "name": "FloorRelief_TL"}},
-                {"command": "solid.cylinder", "params": {"base": [54.61, -34.0, 6.858], "diameter": "0.75 in", "height": "0.06 in + 0.1 mm", "operation": "cut", "name": "FloorRelief_BR"}},
-                {"command": "solid.cylinder", "params": {"base": [-54.61, -34.0, 6.858], "diameter": "0.75 in", "height": "0.06 in + 0.1 mm", "operation": "cut", "name": "FloorRelief_BL"}}
-            ]),
-            ("2X End Collar Interior Notches", [
-                {"command": "solid.box", "params": {"center": [120.396, 0.0, 17.526], "length": "0.30 in", "width": "0.47 in", "height": 12.0, "operation": "cut", "name": "EndCollarNotch_Right"}},
-                {"command": "solid.box", "params": {"center": [-120.396, 0.0, 17.526], "length": "0.30 in", "width": "0.47 in", "height": 12.0, "operation": "cut", "name": "EndCollarNotch_Left"}}
-            ]),
-            ("2X Outer End Semicircular Alignment Notches", [
-                {"command": "solid.cylinder", "params": {"base": [139.7, 0, -1.0], "diameter": "0.76 in", "height": "H_total + 2.0 mm", "operation": "cut", "name": "OuterAlignNotch_Right"}},
-                {"command": "solid.cylinder", "params": {"base": [-139.7, 0, -1.0], "diameter": "0.76 in", "height": "H_total + 2.0 mm", "operation": "cut", "name": "OuterAlignNotch_Left"}}
-            ]),
-            ("Casing Crown CurvatureCut (R6.125 in crown arch)", [
-                {"command": "sketch.create", "params": {"plane": "YZ", "name": "CrownSketch"}},
-                {"command": "sketch.arc.three_point", "params": {"start": [-70.0, 6.477], "through": [0.0, 23.114], "end": [70.0, 6.477]}},
-                {"command": "sketch.line", "params": {"points": [[70.0, 6.477], [70.0, 35.0], [-70.0, 35.0], [-70.0, 6.477]]}},
-                {"command": "sketch.finish", "params": {}},
-                {"command": "solid.extrude", "params": {"distance": 320, "direction": "symmetric", "operation": "cut", "name": "CasingCrownCut"}}
-            ]),
-            ("4X Underside Blind Mounting Tapped Holes (.250-20 UNC)", [
-                {"command": "solid.cylinder", "params": {"base": [43.18, 20.135, -0.1], "diameter": "0.25 in", "height": "0.39 in + 0.1 mm", "operation": "cut", "name": "MountHole_TR"}},
-                {"command": "solid.cylinder", "params": {"base": [-43.18, 20.135, -0.1], "diameter": "0.25 in", "height": "0.39 in + 0.1 mm", "operation": "cut", "name": "MountHole_TL"}},
-                {"command": "solid.cylinder", "params": {"base": [43.18, -20.135, -0.1], "diameter": "0.25 in", "height": "0.39 in + 0.1 mm", "operation": "cut", "name": "MountHole_BR"}},
-                {"command": "solid.cylinder", "params": {"base": [-43.18, -20.135, -0.1], "diameter": "0.25 in", "height": "0.39 in + 0.1 mm", "operation": "cut", "name": "MountHole_BL"}}
-            ]),
-            ("Detail C Perimeter Bottom Seal Track (0.110 x 0.340 in)", [
-                {"command": "sketch.create", "params": {"plane": "XY", "name": "SealGrooveSketch"}},
-                {"command": "sketch.rectangle.center", "params": {"center": [0, 0], "corner": [130.175, 53.975]}},
-                {"command": "sketch.rectangle.center", "params": {"center": [0, 0], "corner": [127.381, 51.181]}},
-                {"command": "sketch.finish", "params": {}},
-                {"command": "solid.extrude", "params": {"distance": 8.636, "operation": "cut", "name": "DetailC_SealGroove"}}
-            ])
-        ]
-        return packer_steps, "Baker Hughes A1012117000 RCX Base Plate (11.00x5.00x0.91 in)"
+    # 6. No filename or keyword presets.  A drawing/assembly must be modeled
+    # from the evidence manifest, not from a recognized product name.
 
     # 7. Check for Custom Dimensions given in text (e.g. "plate 80x80 with hole")
     if 'length_val' in dims or 'width_val' in dims or 'od_val' in dims:
