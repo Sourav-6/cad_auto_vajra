@@ -42,12 +42,32 @@ if (-not $hadKey) {
     }
 }
 $env:CAD_STUDIO_PORT = [string]$port
+$url = "http://127.0.0.1:$port"
+
+# Open the studio in the default browser in the background, as soon as the server responds,
+# so the console stays free for the server process and for Ctrl+C.
+$browserJob = Start-Job -ArgumentList $url -ScriptBlock {
+    param($Url)
+    $deadline = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $deadline) {
+        try {
+            Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 2 | Out-Null
+            Start-Process $Url
+            return
+        } catch {
+            Start-Sleep -Milliseconds 250
+        }
+    }
+}
 
 try {
-    Write-Host "CAD Studio: http://127.0.0.1:$port"
+    Write-Host "CAD Studio: $url"
+    Write-Host 'Opening it in your default browser...'
     Write-Host 'Keep this window open while using the CAD agent. Press Ctrl+C to stop.'
     & python $server
 } finally {
+    Stop-Job -Job $browserJob -ErrorAction SilentlyContinue
+    Remove-Job -Job $browserJob -Force -ErrorAction SilentlyContinue
     if (-not $hadKey) {
         Remove-Item Env:OPENAI_API_KEY -ErrorAction SilentlyContinue
     }
