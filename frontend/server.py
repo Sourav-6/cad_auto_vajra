@@ -1465,7 +1465,9 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 if not resume_job_dir:
                     if session_name:
                         _write_session_name(job_dir, session_name)
-                    _write_session_meta(job_dir, engine=engine)
+                    _write_session_meta(job_dir, engine=engine, status='running')
+                else:
+                    _write_session_meta(job_dir, engine=engine, status='running')
                 emit('started', {'build_id': build_id, 'engine': engine, 'job_id': job_dir.name, 'resumed': bool(resume_job_dir)})
                 args, is_live, dest_desc = get_solidcraft_args()
                 emit('log', {'text': f'[CODEX] Target SolidCraft destination: {dest_desc} ({len(drawing_paths)} input file(s))', 'level': 'muted'})
@@ -1587,12 +1589,12 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         slug = re.sub(r'[^a-zA-Z0-9_-]', '_', part_title.split('(')[0].strip().lower()).strip('_') or 'custom_model'
         sc_path = OUTPUT_DIR / f"{slug}.sc"
         step_path = OUTPUT_DIR / f"{slug}.step"
-        job_dir = requested_session_dir
+        job_dir = requested_session_dir or (_new_job_dir(f"session_{_session_slug(session_name)}") if session_name else None)
         if job_dir is not None:
             _set_build_job(build_id, job_dir.name)
             if session_name:
                 _write_session_name(job_dir, session_name)
-            _write_session_meta(job_dir, engine=engine)
+            _write_session_meta(job_dir, engine=engine, status='running')
 
         start_metrics = {
             'part_name': part_title,
