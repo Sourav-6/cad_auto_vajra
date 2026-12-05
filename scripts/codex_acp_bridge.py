@@ -529,6 +529,107 @@ def _merge_usage_totals(prev_usage, curr_usage):
     return merged
 
 
+def _iter_text_values(value):
+    """Yield every string nested inside a tool-update payload."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _iter_text_values(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _iter_text_values(item)
+
+
+def _scan_measure_metrics(text):
+    """Pull volume / closed / body count out of a measure tool result.
+
+    A measure payload carries the authoritative value in ``total.volume_mm3`` and
+    repeats a per-body ``volume_mm3`` for each entry in ``bodies``; prefer the
+    total so a multi-body result is not reported as just its last body.
+    """
+    if not text or "volume_mm3" not in text:
+        return None
+    found = {}
+
+    def as_volume(value):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        return float(value)
+
+    def extract(node, depth=0):
+        if depth > 6 or node is None:
+            return
+        if isinstance(node, list):
+            for item in node:
+                extract(item, depth + 1)
+            return
+        if not isinstance(node, dict):
+            return
+
+        total = node.get("total")
+        if isinstance(total, dict):
+            vol = as_volume(total.get("volume_mm3"))
+            if vol is not None and "volume_mm3" not in found:
+                found["volume_mm3"] = vol
+        vol = as_volume(node.get("volume_mm3"))
+        if vol is not None and "volume_mm3" not in found:
+            found["volume_mm3"] = vol
+
+        bodies = node.get("bodies")
+        if isinstance(bodies, list):
+            if "body_count" not in found:
+                found["body_count"] = len(bodies)
+            flags = [
+                body.get("closed")
+                for body in bodies
+                if isinstance(body, dict) and isinstance(body.get("closed"), bool)
+            ]
+            if flags and "closed" not in found:
+                found["closed"] = all(flags)
+
+        for key, value in node.items():
+            if key in ("total", "bodies"):
+                continue
+            if isinstance(value, (dict, list)):
+                extract(value, depth + 1)
+
+    def parse_json(blob):
+        try:
+            return json.loads(blob)
+        except Exception:
+            return None
+
+    data = parse_json(text)
+    if data is not None:
+        extract(data)
+
+    # The payload may itself be a JSON string nested in another JSON document.
+    if "volume_mm3" not in found and data is not None:
+        for blob in _iter_text_values(data):
+            inner = parse_json(blob.strip())
+            if inner is not None:
+                extract(inner)
+            if "volume_mm3" in found:
+                break
+
+    if "volume_mm3" not in found:
+        match = re.search(
+            r'volume_mm3\\?"?\s*:\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)',
+            text,
+        )
+        if match:
+            try:
+                found["volume_mm3"] = float(match.group(1))
+            except ValueError:
+                pass
+    if "closed" not in found:
+        match = re.search(r'closed\\?"?\s*:\s*(true|false)', text, re.IGNORECASE)
+        if match:
+            found["closed"] = match.group(1).lower() == "true"
+    return found or None
+
+
 def _choose_permission_option(options):
     """Select an allow option for non-interactive SolidCraft CAD tool execution."""
     if not options:
@@ -609,6 +710,18 @@ def build_with_codex_acp(
         )
 
     ctx = _prepare_multi_drawing_context(resolved_paths)
+
+    provisional_title = (
+        f"Codex ACP: {ctx['names'][0]}"
+        + (f" (+{len(ctx['names']) - 1} files)" if len(ctx["names"]) > 1 else "")
+        if ctx["names"]
+        else f"Codex ACP: {prompt[:40] or 'Custom Model'}"
+    )
+    emit("metrics", {
+        "job_id": job_dir.name,
+        "part_name": provisional_title,
+        "phase": "modeling",
+    })
 
     missing_references = list(evidence.get("missing_references") or [])
     if missing_references:
@@ -769,6 +882,7 @@ def build_with_codex_acp(
 
     text_buffer = []
     tool_calls_count = 0
+    live_volume = None
     final_agent_messages = []
     usage_stats = {
         "model": codex_model,
@@ -795,7 +909,7 @@ def build_with_codex_acp(
                         emit("log", {"text": f"[CODEX] {seg[:240]}", "level": "muted"})
 
     def wait_for_id(target_id, max_deadline):
-        nonlocal tool_calls_count
+        nonlocal tool_calls_count, live_volume
         last_activity = time.time()
         last_heartbeat = time.time()
         while True:
@@ -933,6 +1047,27 @@ def build_with_codex_acp(
                         title = upd.get("title", upd.get("toolCallId", "tool"))
                         lvl = "success" if status == "completed" else "warning"
                         emit("log", {"text": f"  -> {title}: {status}", "level": lvl})
+                        if status == "completed":
+                            tool_text = "\n".join(_iter_text_values(upd.get("content")))
+                            raw_output = upd.get("rawOutput")
+                            if isinstance(raw_output, str):
+                                tool_text += "\n" + raw_output
+                            found = _scan_measure_metrics(tool_text)
+                            if found and found.get("volume_mm3") is not None:
+                                volume = found["volume_mm3"]
+                                if volume != live_volume:
+                                    live_volume = volume
+                                    metrics_payload = {
+                                        "job_id": job_dir.name,
+                                        "part_name": provisional_title,
+                                        "volume_mm3": volume,
+                                        "phase": "measured",
+                                    }
+                                    if "closed" in found:
+                                        metrics_payload["closed"] = found["closed"]
+                                    if "body_count" in found:
+                                        metrics_payload["body_count"] = found["body_count"]
+                                    emit("metrics", metrics_payload)
                         if status == "completed" and any(k in title.lower() for k in ("save", "export")):
                             seed = [c["path"] for c in prev_completed if c.get("path")]
                             checkpoint_state["completed_outputs"] = _scan_saved_artifacts(
@@ -1273,12 +1408,7 @@ def build_with_codex_acp(
 
         stop_reason = prompt_res.get("result", {}).get("stopReason", "end_turn")
         summary_text = "\n".join(final_agent_messages[-2:]) if final_agent_messages else ""
-        part_title = (
-            f"Codex ACP: {ctx['names'][0]}"
-            + (f" (+{len(ctx['names']) - 1} files)" if len(ctx["names"]) > 1 else "")
-            if ctx["names"]
-            else f"Codex ACP: {prompt[:40] or 'Custom Model'}"
-        )
+        part_title = provisional_title
 
         seed_paths = [c["path"] for c in prev_completed if c.get("path")]
         checkpoint_state["completed_outputs"] = _scan_saved_artifacts(
@@ -1343,12 +1473,7 @@ def build_with_codex_acp(
         _write_checkpoint(job_dir, checkpoint_state)
         if usage_stats.get("total_tokens"):
             emit("usage", usage_stats)
-        part_title = (
-            f"Codex ACP: {ctx['names'][0]}"
-            + (f" (+{len(ctx['names']) - 1} files)" if len(ctx["names"]) > 1 else "")
-            if ctx["names"]
-            else f"Codex ACP: {prompt[:40] or 'Custom Model'}"
-        )
+        part_title = provisional_title
         return {
             "ok": False,
             "cancelled": True,

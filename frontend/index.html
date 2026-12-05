@@ -1133,6 +1133,7 @@
       flex: 0 0 auto;
     }
 
+    .session-dot.new { background: var(--accent); opacity: 0.55; }
     .session-dot.running { background: var(--accent); animation: session-pulse 1.4s ease-in-out infinite; }
     .session-dot.completed { background: var(--ok-text); }
     .session-dot.failed, .session-dot.timed_out { background: var(--err-text); }
@@ -1835,12 +1836,16 @@
     let sessionDrawingSource = {};
     let sessionRestoreToken = 0;
     let pendingSessionName = '';
+    let pendingSessionId = '';
+    let liveOpsDone = 0;
+    let liveOpsTotal = 0;
     let stopRequested = false;
     let validationLogged = false;
 
     const SESSION_OPEN_KEY = 'solidflow.sessions.open';
     const SESSION_ACTIVE_KEY = 'solidflow.sessions.active';
     const SESSION_STATUS_LABELS = {
+      new: 'New',
       running: 'Building',
       completed: 'Completed',
       failed: 'Failed',
@@ -2211,6 +2216,7 @@
           activeSessionId = null;
           lastResumableJobId = null;
           writeStoredActiveSession(null);
+          resetMetrics();
           renderSessionBar();
         }
         renderSessionHistory();
@@ -2224,7 +2230,9 @@
       const session = getSession(id);
       if (!session) return;
       const changed = activeSessionId !== id;
-      pendingSessionName = '';
+      const isNewSession = session.status === 'new';
+      pendingSessionName = isNewSession ? (session.title || session.name || '') : '';
+      pendingSessionId = isNewSession ? session.id : '';
       activeSessionId = id;
       lastResumableJobId = id;
       writeStoredActiveSession(id);
@@ -2234,6 +2242,20 @@
       }
       toggleSessionHistory(false);
       renderSessionBar();
+
+      if (!activeBuildId && changed) {
+        resetMetrics();
+        const hasMetrics = Boolean(session.part_name)
+          || (session.volume_mm3 !== null && session.volume_mm3 !== undefined)
+          || Number(session.features || 0) > 0;
+        if (hasMetrics) {
+          applyMetrics({
+            part_name: session.part_name,
+            volume_mm3: session.volume_mm3,
+            features: session.features
+          }, { final: true });
+        }
+      }
 
       if (options.restore !== false && changed) {
         await restoreSessionContext(session);
@@ -2356,7 +2378,7 @@
       if (activeSessionId === jobId) {
         const next = openSessionIds[0] || null;
         if (next) activateSession(next, { log: false, restore: true });
-        else startNewSession();
+        else clearActiveSession();
         return;
       }
       renderSessionBar();
@@ -2371,23 +2393,56 @@
       return entered === null ? null : entered.trim().slice(0, 80);
     }
 
-    function startNewSession(options = {}) {
+    function clearActiveSession() {
+      pendingSessionName = '';
+      pendingSessionId = '';
+      activeSessionId = null;
+      lastResumableJobId = null;
+      writeStoredActiveSession(null);
+      toggleSessionHistory(false);
+      resetMetrics();
+      renderSessionBar();
+    }
+
+    async function startNewSession(options = {}) {
       let name = pendingSessionName;
       if (options.askName) {
         name = askSessionName(name);
         if (name === null) return;
       }
-      pendingSessionName = name;
-      activeSessionId = null;
-      lastResumableJobId = null;
-      writeStoredActiveSession(null);
-      toggleSessionHistory(false);
-      renderSessionBar();
-      if (pendingSessionName) {
-        appendLog(`[SESSION] New session "${pendingSessionName}" ready. Add a drawing or describe the part, then build.`, 'muted');
-      } else {
-        appendLog('[SESSION] New session ready. Add a drawing or describe the part, then build.', 'muted');
+      const requestedName = (name || '').trim() || defaultSessionName();
+
+      let session = null;
+      try {
+        const res = await fetch('/api/sessions/create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: requestedName, engine: buildEngine })
+        });
+        const data = await res.json();
+        if (!data.ok || !data.session) {
+          throw new Error(data.error || 'Could not create the session');
+        }
+        session = data.session;
+      } catch (err) {
+        appendLog(`[SESSION] Could not create session: ${err.message}`, 'warning');
+        return;
       }
+
+      sessions = sessions.filter(s => s.id !== session.id);
+      sessions.unshift(session);
+      openSessionIds = openSessionIds.filter(id => id !== session.id);
+      openSessionIds.unshift(session.id);
+      persistOpenSessions();
+      pendingSessionName = session.title || session.name || requestedName;
+      pendingSessionId = session.id;
+      activeSessionId = session.id;
+      lastResumableJobId = null;
+      writeStoredActiveSession(session.id);
+      toggleSessionHistory(false);
+      resetMetrics();
+      renderSessionBar();
+      appendLog(`[SESSION] New session "${pendingSessionName}" created. Add a drawing or describe the part, then build.`, 'muted');
       const promptInput = document.getElementById('designPrompt');
       if (promptInput) promptInput.focus();
     }
@@ -2432,9 +2487,11 @@
         delete sessionDrawingSource[session.id];
         activeSessionId = null;
         lastResumableJobId = null;
+        pendingSessionName = '';
+        pendingSessionId = '';
         writeStoredActiveSession(null);
+        resetMetrics();
         await loadSessions();
-        if (!activeSessionId) startNewSession();
       } catch (err) {
         appendLog(`[SESSION] Delete failed: ${err.message}`, 'warning');
       }
@@ -3044,6 +3101,67 @@
       });
     }
 
+    function shortPartName(name) {
+      return String(name || '').split('(')[0].trim();
+    }
+
+    function formatVolume(value) {
+      const num = Number(value);
+      if (!Number.isFinite(num)) return '';
+      return `${num.toLocaleString(undefined, { maximumFractionDigits: 1 })} mm³`;
+    }
+
+    function resetMetrics() {
+      liveOpsDone = 0;
+      liveOpsTotal = 0;
+      const partEl = document.getElementById('metricPart');
+      const volumeEl = document.getElementById('metricVolume');
+      const opsEl = document.getElementById('metricFeatures');
+      if (partEl) partEl.innerText = '—';
+      if (volumeEl) volumeEl.innerText = '—';
+      if (opsEl) opsEl.innerText = '—';
+    }
+
+    function applyMetrics(data = {}, options = {}) {
+      if (!data) return;
+      const partEl = document.getElementById('metricPart');
+      const volumeEl = document.getElementById('metricVolume');
+      const opsEl = document.getElementById('metricFeatures');
+
+      if (partEl && data.part_name) {
+        partEl.innerText = shortPartName(data.part_name);
+      }
+
+      if (volumeEl) {
+        if (data.volume_mm3 !== null && data.volume_mm3 !== undefined && formatVolume(data.volume_mm3)) {
+          volumeEl.innerText = formatVolume(data.volume_mm3);
+        } else if (data.phase === 'measuring') {
+          volumeEl.innerText = 'Measuring…';
+        }
+      }
+
+      if (opsEl && data.features !== null && data.features !== undefined) {
+        const total = Number(data.features);
+        if (options.final) {
+          liveOpsTotal = 0;
+          liveOpsDone = 0;
+          opsEl.innerText = `${total} ops`;
+        } else if (total > 0) {
+          liveOpsTotal = total;
+          opsEl.innerText = `${liveOpsDone} / ${liveOpsTotal} ops`;
+        }
+      }
+    }
+
+    function updateLiveOperations(index) {
+      const opsEl = document.getElementById('metricFeatures');
+      if (!opsEl) return;
+      const raw = Number(index) || 0;
+      const done = liveOpsTotal > 0 ? Math.min(raw, liveOpsTotal) : raw;
+      liveOpsDone = done;
+      opsEl.innerText = liveOpsTotal > 0 ? `${done} / ${liveOpsTotal} ops` : `${done} ops`;
+    }
+
     function renderUsagePanel(u) {
       const mEl = document.getElementById('usageModel');
       const cEl = document.getElementById('usageContext');
@@ -3080,9 +3198,15 @@
           parts.push(`reasoning ${Number(u.thought_tokens).toLocaleString()}`);
         }
         bEl.innerText = parts.join(' · ');
+      } else if (u.is_final) {
+        tEl.innerText = 'Not reported';
+        bEl.innerText = ctxUsed > 0 ? `${ctxUsed.toLocaleString()} in context` : '—';
+      } else if (ctxUsed > 0) {
+        tEl.innerText = `≥ ${ctxUsed.toLocaleString()} tokens`;
+        bEl.innerText = 'Live context · exact totals at turn end';
       } else {
-        tEl.innerText = ctxUsed > 0 ? 'Calculating on turn finish...' : 'Pending...';
-        bEl.innerText = ctxUsed > 0 ? 'Live context window active' : '—';
+        tEl.innerText = 'Pending...';
+        bEl.innerText = '—';
       }
     }
 
@@ -3192,6 +3316,7 @@
         pendingSessionName = entered;
       }
       const sessionName = resumeJobId ? '' : pendingSessionName;
+      const sessionId = resumeJobId ? '' : pendingSessionId;
       const btn = document.getElementById('btnBuild');
       btn.disabled = true;
       btn.innerHTML = `<span style="display:inline-block; animation: spin 1s infinite linear;">↻</span> ${resumeJobId ? 'Resuming in SolidCraft...' : 'Building in SolidCraft...'}`;
@@ -3218,6 +3343,7 @@
 
       const metricStatus = document.getElementById('metricStatus');
       validationLogged = false;
+      resetMetrics();
       if (metricStatus) {
         metricStatus.style.color = 'var(--accent)';
         metricStatus.innerText = 'Building';
@@ -3238,6 +3364,14 @@
       const selectedNames = selectedFiles.map(f => f.uploadedName || f.name).filter(Boolean);
       const filename = selectedNames[0] || '';
 
+      const provisionalPart = filename
+        ? filename.replace(/\.[^.]+$/, '')
+        : (prompt ? prompt.slice(0, 48) : '');
+      if (provisionalPart) {
+        const partEl = document.getElementById('metricPart');
+        if (partEl) partEl.innerText = shortPartName(provisionalPart);
+      }
+
       let customCode = '';
       const chatgptInput = document.getElementById('chatgptCodeInput');
       if (chatgptInput && chatgptInput.value.trim() && document.getElementById('chatgptPane').style.display !== 'none') {
@@ -3250,7 +3384,7 @@
       const nameLabel = sessionName ? ` session "${sessionName}"` : '';
       appendLog(`[BUILD] ${resumeJobId ? `Resuming checkpoint ${resumeJobId} with ` : 'Starting '}${buildEngine === 'codex' ? `Codex ACP (${activeModel} · ${activeReasoning}${activeFast === 'on' ? ' · fast' : ''})` : 'Blueprint Engine'} build${nameLabel} for ${targetDesc}`, 'cherry');
 
-      const sseUrl = `/api/stream_build?build_id=${encodeURIComponent(activeBuildId)}&resume_job=${encodeURIComponent(resumeJobId || '')}&session_name=${encodeURIComponent(sessionName || '')}&engine=${encodeURIComponent(buildEngine)}&model=${encodeURIComponent(activeModel)}&reasoning=${encodeURIComponent(activeReasoning)}&fast_mode=${encodeURIComponent(activeFast)}&speed=${encodeURIComponent(buildSpeed)}&prompt=${encodeURIComponent(prompt)}&filename=${encodeURIComponent(filename)}&filenames=${encodeURIComponent(JSON.stringify(selectedNames))}&custom_code=${encodeURIComponent(customCode)}`;
+      const sseUrl = `/api/stream_build?build_id=${encodeURIComponent(activeBuildId)}&resume_job=${encodeURIComponent(resumeJobId || '')}&session_id=${encodeURIComponent(sessionId || '')}&session_name=${encodeURIComponent(sessionName || '')}&engine=${encodeURIComponent(buildEngine)}&model=${encodeURIComponent(activeModel)}&reasoning=${encodeURIComponent(activeReasoning)}&fast_mode=${encodeURIComponent(activeFast)}&speed=${encodeURIComponent(buildSpeed)}&prompt=${encodeURIComponent(prompt)}&filename=${encodeURIComponent(filename)}&filenames=${encodeURIComponent(JSON.stringify(selectedNames))}&custom_code=${encodeURIComponent(customCode)}`;
 
       try {
         if (eventSource) eventSource.close();
@@ -3263,7 +3397,10 @@
               if (data.build_id) activeBuildId = data.build_id;
               if (data.job_id) {
                 lastResumableJobId = data.job_id;
-                if (!data.resumed) pendingSessionName = '';
+                if (!data.resumed) {
+                  pendingSessionName = '';
+                  pendingSessionId = '';
+                }
                 noteLiveSession(data.job_id, data.resumed ? 'resumed' : 'starting');
               }
             } else if (data.type === 'checkpoint') {
@@ -3279,11 +3416,16 @@
               setSessionStage(lastResumableJobId, data.label || '');
             } else if (data.type === 'feature') {
               bar.style.width = data.pct + '%';
+              updateLiveOperations(data.index);
+            } else if (data.type === 'metrics') {
+              applyMetrics(data);
             } else if (data.type === 'usage') {
               renderUsagePanel(data);
             } else if (data.type === 'validation') {
               logValidation(data);
             } else if (data.type === 'complete') {
+              pendingSessionName = '';
+              pendingSessionId = '';
               if (data.cancelled) {
                 bar.style.width = '0%';
                 restoreBuildButton();
@@ -3344,12 +3486,11 @@
 
               setExports(data.step_url, data.sc_url);
 
-              const metricPart = document.getElementById('metricPart');
-              const metricFeatures = document.getElementById('metricFeatures');
-              const metricVolume = document.getElementById('metricVolume');
-              if (metricPart && data.part_name) metricPart.innerText = data.part_name.split('(')[0].trim();
-              if (metricFeatures && data.features) metricFeatures.innerText = `${data.features} ops`;
-              if (metricVolume && data.volume_mm3) metricVolume.innerText = `${Number(data.volume_mm3).toLocaleString(undefined, { maximumFractionDigits: 1 })} mm³`;
+              applyMetrics({
+                part_name: data.part_name,
+                volume_mm3: data.volume_mm3,
+                features: data.features
+              }, { final: true });
               if (data.usage) {
                 renderUsagePanel(data.usage);
               }
@@ -3393,6 +3534,8 @@
           }
           if (buildEngine === 'codex') {
             restoreBuildButton();
+            pendingSessionName = '';
+            pendingSessionId = '';
             finishLiveSession(lastResumableJobId);
             const metricStatus = document.getElementById('metricStatus');
             if (metricStatus) {
@@ -3422,6 +3565,15 @@
       const selectedNames = selectedFiles.map(f => f.uploadedName || f.name).filter(Boolean);
       const filename = selectedNames[0] || '';
 
+      resetMetrics();
+      const provisionalPart = filename
+        ? filename.replace(/\.[^.]+$/, '')
+        : (prompt ? prompt.slice(0, 48) : '');
+      if (provisionalPart) {
+        const partEl = document.getElementById('metricPart');
+        if (partEl) partEl.innerText = shortPartName(provisionalPart);
+      }
+
       const activeModel = buildEngine === 'codex'
         ? (document.getElementById('codexModelSelect')?.value || 'gpt-6.2-astra')
         : document.getElementById('modelSelect').value;
@@ -3440,6 +3592,7 @@
             prompt: prompt,
             filename: filename,
             filenames: selectedNames,
+            session_id: pendingSessionId || '',
             session_name: pendingSessionName || ''
           })
         });
@@ -3447,16 +3600,16 @@
         bar.style.width = '100%';
         restoreBuildButton();
         pendingSessionName = '';
+        pendingSessionId = '';
         scheduleSessionRefresh(300);
 
         setExports(data.step_url, data.sc_url);
 
-        const metricPart = document.getElementById('metricPart');
-        const metricFeatures = document.getElementById('metricFeatures');
-        const metricVolume = document.getElementById('metricVolume');
-        if (metricPart && data.part_name) metricPart.innerText = data.part_name.split('(')[0].trim();
-        if (metricFeatures && data.features) metricFeatures.innerText = `${data.features} ops`;
-        if (metricVolume && data.volume_mm3) metricVolume.innerText = `${Number(data.volume_mm3).toLocaleString(undefined, { maximumFractionDigits: 1 })} mm³`;
+        applyMetrics({
+          part_name: data.part_name,
+          volume_mm3: data.volume_mm3,
+          features: data.features
+        }, { final: true });
         if (metricStatus) {
           if (data.ok === false) {
             metricStatus.style.color = 'var(--err-text)';

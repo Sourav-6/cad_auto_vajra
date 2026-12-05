@@ -204,8 +204,9 @@ def _output_url(path):
     return '/output/' + rel.as_posix()
 
 
-def _new_job_dir(slug):
-    job_dir = OUTPUT_DIR / 'jobs' / f"{slug}_{uuid.uuid4().hex[:8]}"
+def _new_job_dir(slug, jobs_root=None):
+    root = Path(jobs_root) if jobs_root is not None else JOBS_DIR
+    job_dir = root / f"{slug}_{uuid.uuid4().hex[:8]}"
     job_dir.mkdir(parents=True, exist_ok=True)
     return job_dir
 
@@ -245,20 +246,43 @@ def _session_name(job_dir, checkpoint, meta=None):
     return name[:80]
 
 
+def _write_session_meta(job_dir, **fields):
+    """Merge fields into a job's session.json, preserving existing metadata."""
+    path = Path(job_dir) / 'session.json'
+    try:
+        payload = _read_json_file(path) or {}
+        for key, value in fields.items():
+            if value is not None:
+                payload[key] = value
+        payload.setdefault('created_at', time.strftime('%Y-%m-%dT%H:%M:%S'))
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
+    except OSError:
+        return None
+    return payload
+
+
 def _write_session_name(job_dir, name):
     clean = re.sub(r'\s+', ' ', str(name or '')).strip()[:80]
     if not clean:
         return None
-    path = Path(job_dir) / 'session.json'
-    payload = {'name': clean, 'created_at': time.strftime('%Y-%m-%dT%H:%M:%S')}
-    try:
-        existing = _read_json_file(path) or {}
-        if existing.get('created_at'):
-            payload['created_at'] = existing['created_at']
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
-    except OSError:
+    if _write_session_meta(job_dir, name=clean) is None:
         return None
     return clean
+
+
+def _session_slug(name):
+    return re.sub(r'[^a-zA-Z0-9_-]', '_', str(name or 'session').lower()).strip('_')[:48] or 'session'
+
+
+def _create_session(name, engine='', jobs_root=None):
+    """Create a real job folder immediately so + New can show a tab."""
+    clean = re.sub(r'\s+', ' ', str(name or '')).strip()[:80] or 'Untitled session'
+    engine_name = str(engine or '').strip().lower()
+    if engine_name not in ('codex', 'blueprint', 'local'):
+        engine_name = ''
+    job_dir = _new_job_dir(f"session_{_session_slug(clean)}", jobs_root=jobs_root)
+    _write_session_meta(job_dir, name=clean, status='new', engine=engine_name or None)
+    return _session_summary(job_dir)
 
 
 def _session_title(job_dir, checkpoint, evidence, meta=None):
@@ -276,7 +300,7 @@ def _session_title(job_dir, checkpoint, evidence, meta=None):
     return re.sub(r'_[0-9a-f]{8}$', '', job_dir.name) or job_dir.name
 
 
-def _session_status(checkpoint, validation):
+def _session_status(checkpoint, validation, meta=None):
     raw = str(checkpoint.get('status') or '').strip().lower()
     if raw in ('running', 'completed', 'failed', 'stopped', 'timed_out'):
         return raw
@@ -286,6 +310,9 @@ def _session_status(checkpoint, validation):
         if validation.get('ok'):
             return 'completed'
         return 'failed'
+    meta_status = str((meta or {}).get('status') or '').strip().lower()
+    if meta_status in ('new', 'completed', 'failed', 'stopped', 'timed_out'):
+        return meta_status
     return 'archived'
 
 
@@ -335,12 +362,35 @@ def _session_outputs(job_dir):
     return outputs
 
 
+def _archive_session_outputs(job_dir, sc_path=None, step_path=None, extra_paths=()):
+    """Copy finished build artifacts into the session folder."""
+    if not job_dir:
+        return []
+    sources = []
+    for raw in (sc_path, step_path):
+        if raw and Path(raw).is_file():
+            sources.append(Path(raw))
+    for raw in extra_paths:
+        if raw and Path(raw).is_file():
+            sources.append(Path(raw))
+    copied = []
+    for source in sources:
+        try:
+            target = Path(job_dir) / source.name
+            if source.resolve() != target.resolve():
+                shutil.copyfile(str(source), str(target))
+            copied.append(target.name)
+        except OSError:
+            continue
+    return copied
+
+
 def _session_summary(job_dir, active_ids=frozenset()):
     checkpoint = _read_json_file(job_dir / 'checkpoint.json') or {}
     evidence = _read_json_file(job_dir / 'evidence.json') or {}
     validation = _read_json_file(job_dir / 'validation.json') or {}
     meta = _read_json_file(job_dir / 'session.json') or {}
-    status = _session_status(checkpoint, validation)
+    status = _session_status(checkpoint, validation, meta)
     active = job_dir.name in active_ids
     if active:
         status = 'running'
@@ -372,15 +422,22 @@ def _session_summary(job_dir, active_ids=frozenset()):
     if not preview_url:
         preview_url = next((o['url'] for o in outputs if o['name'].lower().endswith('.png')), '')
 
+    engine = str(meta.get('engine') or checkpoint.get('engine') or '').strip().lower()
+    if engine not in ('codex', 'blueprint', 'local'):
+        engine = 'codex' if job_dir.name.startswith('codex_') else 'blueprint'
+
     return {
         'id': job_dir.name,
         'name': _session_name(job_dir, checkpoint, meta),
         'title': _session_title(job_dir, checkpoint, evidence, meta),
         'status': status,
         'active': active,
-        'engine': 'codex' if job_dir.name.startswith('codex_') else 'blueprint',
+        'engine': engine,
         'model': str(checkpoint.get('model') or ''),
         'reasoning': str(checkpoint.get('reasoning') or ''),
+        'part_name': str(meta.get('part_name') or checkpoint.get('part_name') or ''),
+        'volume_mm3': meta.get('volume_mm3', checkpoint.get('volume_mm3')),
+        'features': meta.get('features', checkpoint.get('features')),
         'resumable': bool(checkpoint) and status in ('stopped', 'failed', 'timed_out', 'review_required'),
         'partial': bool(checkpoint.get('partial_sc_path') and Path(checkpoint['partial_sc_path']).is_file()),
         'failure_reason': str(checkpoint.get('failure_reason') or ''),
@@ -610,6 +667,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             self.handle_upload()
         elif path == '/api/stop_build':
             self.handle_stop_build()
+        elif path == '/api/sessions/create':
+            self.handle_create_session()
         elif path == '/api/sessions/delete':
             self.handle_delete_session()
         elif path == '/api/sessions/open_folder':
@@ -982,6 +1041,10 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         fast_mode = req.get('fast_mode', 'off')
         engine = str(req.get('engine', 'local')).strip().lower()
         session_name = re.sub(r'\s+', ' ', str(req.get('session_name') or '')).strip()[:80]
+        session_id = str(req.get('session_id') or '').strip()
+        requested_session_dir = _resolve_session_dir(session_id) if session_id else None
+        if requested_session_dir is not None and requested_session_dir.name in _active_job_ids():
+            requested_session_dir = None
 
         if not selected_filenames and not prompt:
             recent_files = sorted(UPLOADS_DIR.glob('*.*'), key=lambda p: p.stat().st_mtime, reverse=True)
@@ -1004,9 +1067,10 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 slug = 'codex_' + (re.sub(r'[^a-zA-Z0-9_-]', '_', base_label.lower()).strip('_') or 'model') + slug_suffix
                 sc_path = OUTPUT_DIR / f"{slug}.sc"
                 step_path = OUTPUT_DIR / f"{slug}.step"
-                job_dir = _new_job_dir(slug)
+                job_dir = requested_session_dir or _new_job_dir(slug)
                 if session_name:
                     _write_session_name(job_dir, session_name)
+                _write_session_meta(job_dir, engine=engine)
                 args, is_live, _ = get_solidcraft_args()
                 codex_model = model if model and model.startswith('gpt-') else 'gpt-6.2-astra'
                 res_codex = codex_acp_bridge.build_with_codex_acp(
@@ -1023,6 +1087,16 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 )
                 elapsed = round(time.time() - t0, 2)
                 _copy_latest_outputs(sc_path, step_path)
+                if job_dir is not None:
+                    _write_session_meta(
+                        job_dir,
+                        status='completed' if res_codex.get('ok') else 'failed',
+                        engine=engine,
+                        part_name=res_codex.get('part_name') or '',
+                        volume_mm3=res_codex.get('volume_mm3'),
+                        features=res_codex.get('features'),
+                        updated_at=time.strftime('%Y-%m-%dT%H:%M:%S'),
+                    )
                 validation = res_codex.get('validation') or {}
                 needs_input = bool(res_codex.get('needs_input'))
                 review_required = bool(res_codex.get('review_required'))
@@ -1079,6 +1153,11 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             slug = re.sub(r'[^a-zA-Z0-9_-]', '_', part_title.split('(')[0].strip().lower()).strip('_') or 'custom_model'
             sc_path = OUTPUT_DIR / f"{slug}.sc"
             step_path = OUTPUT_DIR / f"{slug}.step"
+            job_dir = requested_session_dir
+            if job_dir is not None:
+                if session_name:
+                    _write_session_name(job_dir, session_name)
+                _write_session_meta(job_dir, engine=engine)
 
             all_cmds = []
             for _, cmds in steps:
@@ -1119,8 +1198,21 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             except Exception:
                 pass
 
+            if job_dir is not None:
+                copied = _archive_session_outputs(job_dir, sc_path, step_path)
+                _write_session_meta(
+                    job_dir,
+                    status='completed' if copied else 'failed',
+                    engine=engine,
+                    part_name=part_title,
+                    volume_mm3=measured_vol,
+                    features=len(steps),
+                    updated_at=time.strftime('%Y-%m-%dT%H:%M:%S'),
+                )
+
             self.send_json({
                 'ok': True,
+                'job_id': job_dir.name if job_dir is not None else '',
                 'part_name': part_title,
                 'message': f'Built {part_title} ({elapsed}s)',
                 'features': len(steps),
@@ -1134,6 +1226,13 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 'elapsed_s': elapsed
             })
         except Exception as e:
+            if 'job_dir' in locals() and job_dir is not None:
+                failed_meta = {'status': 'failed', 'engine': engine}
+                if 'part_title' in locals() and part_title:
+                    failed_meta['part_name'] = part_title
+                if 'steps' in locals():
+                    failed_meta['features'] = len(steps)
+                _write_session_meta(job_dir, **failed_meta)
             self.send_json({'ok': False, 'error': str(e)})
 
     def _read_json_body(self):
@@ -1156,6 +1255,16 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         try:
             sessions = _scan_sessions(limit=limit)
             self.send_json({'ok': True, 'sessions': sessions, 'active_builds': len(_active_job_ids())})
+        except Exception as exc:
+            self.send_json({'ok': False, 'error': str(exc)}, status=500)
+
+    def handle_create_session(self):
+        try:
+            data = self._read_json_body()
+            name = str(data.get('name') or '').strip()
+            engine = str(data.get('engine') or '').strip().lower()
+            session = _create_session(name, engine=engine)
+            self.send_json({'ok': True, 'session': session})
         except Exception as exc:
             self.send_json({'ok': False, 'error': str(exc)}, status=500)
 
@@ -1231,6 +1340,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         engine = params.get('engine', ['local'])[0].strip().lower()
         resume_job = (params.get('resume_job', [''])[0] or '').strip()
         session_name = (params.get('session_name', [''])[0] or '').strip()[:80]
+        session_id = (params.get('session_id', [''])[0] or '').strip()
         build_id = (params.get('build_id', [''])[0] or '').strip() or str(uuid.uuid4())[:12]
         cancel_event = _register_build(build_id)
 
@@ -1276,6 +1386,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 engine=engine,
                 resume_job=resume_job,
                 session_name=session_name,
+                session_id=session_id,
                 build_id=build_id,
                 cancel_event=cancel_event,
                 emit=emit,
@@ -1296,10 +1407,17 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         engine,
         resume_job,
         session_name,
+        session_id,
         build_id,
         cancel_event,
         emit,
     ):
+        requested_session_dir = _resolve_session_dir(session_id) if session_id else None
+        if session_id and requested_session_dir is None:
+            emit('log', {'text': f'[SESSION] Unknown session {session_id}; creating a new one.', 'level': 'warning'})
+        elif requested_session_dir is not None and requested_session_dir.name in _active_job_ids():
+            requested_session_dir = None
+            emit('log', {'text': '[SESSION] That session is already building; creating a new one.', 'level': 'warning'})
 
         if engine == 'codex':
             if not codex_acp_bridge:
@@ -1342,10 +1460,12 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 else:
                     sc_path = OUTPUT_DIR / f"{slug}.sc"
                     step_path = OUTPUT_DIR / f"{slug}.step"
-                job_dir = resume_job_dir or _new_job_dir(slug)
+                job_dir = resume_job_dir or requested_session_dir or _new_job_dir(slug)
                 _set_build_job(build_id, job_dir.name)
-                if session_name and not resume_job_dir:
-                    _write_session_name(job_dir, session_name)
+                if not resume_job_dir:
+                    if session_name:
+                        _write_session_name(job_dir, session_name)
+                    _write_session_meta(job_dir, engine=engine)
                 emit('started', {'build_id': build_id, 'engine': engine, 'job_id': job_dir.name, 'resumed': bool(resume_job_dir)})
                 args, is_live, dest_desc = get_solidcraft_args()
                 emit('log', {'text': f'[CODEX] Target SolidCraft destination: {dest_desc} ({len(drawing_paths)} input file(s))', 'level': 'muted'})
@@ -1368,6 +1488,14 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     resume_job_dir=resume_job_dir,
                 )
                 if res_codex.get('cancelled'):
+                    if job_dir is not None:
+                        _write_session_meta(
+                            job_dir,
+                            status='stopped',
+                            engine=engine,
+                            part_name=res_codex.get('part_name') or '',
+                            features=res_codex.get('features'),
+                        )
                     emit('complete', {
                         'ok': False,
                         'cancelled': True,
@@ -1380,6 +1508,17 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     })
                     return
                 _copy_latest_outputs(sc_path, step_path)
+
+                if job_dir is not None:
+                    _write_session_meta(
+                        job_dir,
+                        status='completed' if res_codex.get('ok') else 'failed',
+                        engine=engine,
+                        part_name=res_codex.get('part_name') or '',
+                        volume_mm3=res_codex.get('volume_mm3'),
+                        features=res_codex.get('features'),
+                        updated_at=time.strftime('%Y-%m-%dT%H:%M:%S'),
+                    )
 
                 measured_vol = res_codex.get('volume_mm3')
                 is_closed = res_codex.get('closed', True)
@@ -1448,6 +1587,21 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         slug = re.sub(r'[^a-zA-Z0-9_-]', '_', part_title.split('(')[0].strip().lower()).strip('_') or 'custom_model'
         sc_path = OUTPUT_DIR / f"{slug}.sc"
         step_path = OUTPUT_DIR / f"{slug}.step"
+        job_dir = requested_session_dir
+        if job_dir is not None:
+            _set_build_job(build_id, job_dir.name)
+            if session_name:
+                _write_session_name(job_dir, session_name)
+            _write_session_meta(job_dir, engine=engine)
+
+        start_metrics = {
+            'part_name': part_title,
+            'features': len(feature_steps),
+            'phase': 'modeling',
+        }
+        if job_dir is not None:
+            start_metrics['job_id'] = job_dir.name
+        emit('metrics', start_metrics)
 
         emit('log', {'text': f'Agent initiated: {model}', 'level': 'cherry'})
         time.sleep(0.15)
@@ -1506,9 +1660,18 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 if cancel_event.is_set():
                     emit('log', {'text': '[BUILD] Stopped by user.', 'level': 'warning'})
                     _kill_proc_tree(proc)
+                    if job_dir is not None:
+                        _write_session_meta(
+                            job_dir,
+                            status='stopped',
+                            engine=engine,
+                            part_name=part_title,
+                            features=i - 1,
+                        )
                     emit('complete', {
                         'ok': False,
                         'cancelled': True,
+                        'job_id': job_dir.name if job_dir is not None else None,
                         'part_name': part_title,
                         'features': i - 1,
                     })
@@ -1532,6 +1695,10 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
 
             measured_vol = None
             is_closed = True
+            measuring_event = {'phase': 'measuring'}
+            if job_dir is not None:
+                measuring_event['job_id'] = job_dir.name
+            emit('metrics', measuring_event)
             m_res = rpc('tools/call', {'name': 'measure', 'arguments': {}})
             try:
                 m_txt = m_res.get('result', {}).get('content', [{}])[0].get('text', '')
@@ -1542,6 +1709,17 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     is_closed = bodies[0].get('closed', True)
             except Exception:
                 pass
+
+            if measured_vol is not None:
+                measured_event = {
+                    'volume_mm3': measured_vol,
+                    'closed': bool(is_closed),
+                    'features': total_steps,
+                    'phase': 'measured',
+                }
+                if job_dir is not None:
+                    measured_event['job_id'] = job_dir.name
+                emit('metrics', measured_event)
 
             # Save & export step
             emit('feature', {'index': total_steps + 1, 'total': total_steps + 1, 'desc': f'Save {slug}.sc & Export {slug}.step', 'pct': 100})
@@ -1555,6 +1733,18 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             except Exception:
                 pass
 
+            if job_dir is not None:
+                copied = _archive_session_outputs(job_dir, sc_path, step_path)
+                _write_session_meta(
+                    job_dir,
+                    status='completed' if copied else 'failed',
+                    engine=engine,
+                    part_name=part_title,
+                    volume_mm3=measured_vol,
+                    features=total_steps,
+                    updated_at=time.strftime('%Y-%m-%dT%H:%M:%S'),
+                )
+
             try:
                 proc.terminate()
             except Exception:
@@ -1563,6 +1753,14 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         except Exception as e:
             measured_vol = None
             is_closed = False
+            if job_dir is not None:
+                _write_session_meta(
+                    job_dir,
+                    status='failed',
+                    engine=engine,
+                    part_name=part_title,
+                    features=len(feature_steps),
+                )
             emit('log', {'text': f'Driver notice: {e}', 'level': 'warning'})
 
         emit('stage', {'stage': 3, 'status': 'completed', 'label': 'Live Injection Complete'})
@@ -1575,6 +1773,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
 
         emit('complete', {
             'ok': True,
+            'job_id': job_dir.name if job_dir is not None else None,
             'part_name': part_title,
             'features': len(feature_steps),
             'volume_mm3': measured_vol,

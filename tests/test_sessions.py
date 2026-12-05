@@ -85,6 +85,43 @@ class SessionScanTests(unittest.TestCase):
         self.assertEqual(session['name'], 'Bracket redesign')
         self.assertNotIn('session.json', [o['name'] for o in session['outputs']])
 
+    def test_created_session_is_a_named_new_tab(self):
+        session = server._create_session('  My part  ', engine='codex', jobs_root=self.root)
+        self.assertTrue(session['id'].startswith('session_my_part_'))
+        self.assertEqual(session['title'], 'My part')
+        self.assertEqual(session['name'], 'My part')
+        self.assertEqual(session['status'], 'new')
+        self.assertEqual(session['engine'], 'codex')
+        self.assertFalse(session['has_checkpoint'])
+        self.assertEqual(session['outputs'], [])
+
+        job_dir = self.root / session['id']
+        self.assertTrue((job_dir / 'session.json').is_file())
+
+        self.assertEqual(server._write_session_name(job_dir, 'Renamed part'), 'Renamed part')
+        meta = json.loads((job_dir / 'session.json').read_text(encoding='utf-8'))
+        self.assertEqual(meta['name'], 'Renamed part')
+        self.assertEqual(meta['status'], 'new')
+        self.assertEqual(meta['engine'], 'codex')
+
+        server._write_session_meta(job_dir, status='completed')
+        scanned = server._scan_sessions(limit=10, jobs_root=self.root, active_ids=frozenset())[0]
+        self.assertEqual(scanned['status'], 'completed')
+        self.assertEqual(scanned['engine'], 'codex')
+
+    def test_session_summary_reports_build_metrics(self):
+        job_dir = make_job(self.root, 'session_metrics_00000008', checkpoint={'status': 'completed'})
+        server._write_session_meta(
+            job_dir,
+            part_name='Parametric Bracket',
+            volume_mm3=1250.5,
+            features=7,
+        )
+        session = server._scan_sessions(limit=10, jobs_root=self.root, active_ids=frozenset())[0]
+        self.assertEqual(session['part_name'], 'Parametric Bracket')
+        self.assertEqual(session['volume_mm3'], 1250.5)
+        self.assertEqual(session['features'], 7)
+
     def test_active_build_overrides_checkpoint_status(self):
         make_job(self.root, 'codex_live_00000004', checkpoint={'status': 'stopped'})
         sessions = server._scan_sessions(
