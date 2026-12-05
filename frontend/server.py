@@ -1557,6 +1557,17 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     emit('complete', {'ok': False, 'error': str(codex_err), 'resumable': True, 'job_id': job_dir.name if 'job_dir' in locals() else None})
             return
 
+        # ---- Local / Blueprint engine build (with optional resume from checkpoint) ----
+        prev_checkpoint = None
+        resumed_via_checkpoint = False
+        if resume_job:
+            jobs_root = (OUTPUT_DIR / 'jobs').resolve()
+            cand_dir = (jobs_root / resume_job).resolve()
+            if cand_dir.is_relative_to(jobs_root) and (cand_dir / 'checkpoint.json').is_file():
+                prev_checkpoint = _read_json_file(cand_dir / 'checkpoint.json') or {}
+                if prev_checkpoint:
+                    resumed_via_checkpoint = True
+
         try:
             if cad_synthesizer:
                 import importlib
@@ -1585,11 +1596,53 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             return
 
         slug = re.sub(r'[^a-zA-Z0-9_-]', '_', part_title.split('(')[0].strip().lower()).strip('_') or 'custom_model'
-        sc_path = OUTPUT_DIR / f"{slug}.sc"
-        step_path = OUTPUT_DIR / f"{slug}.step"
+
+        # When resuming, prefer the checkpoint's saved paths and drawing list so the
+        # remaining work continues into the same artifacts instead of brand-new ones.
+        if resumed_via_checkpoint and prev_checkpoint:
+            cp_sc = prev_checkpoint.get('sc_path') or '' 
+            if cp_sc and Path(cp_sc).exists():
+                sc_path = Path(cp_sc)
+            else:
+                sc_path = OUTPUT_DIR / f"{slug}.sc"
+            cp_step = prev_checkpoint.get('step_path') or '' 
+            if cp_step and Path(cp_step).exists():
+                step_path = Path(cp_step)
+            else:
+                step_path = sc_path.with_suffix('.step')
+            slug = sc_path.stem
+            # If no new drawings were selected, carry forward the checkpoint's drawing list
+            # so the resumed build still has the original reference files.
+            if not selected_filenames:
+                cp_drawings = prev_checkpoint.get('drawing_paths') or []
+                selected_filenames = [Path(p).name for p in cp_drawings if Path(p).exists()]
+            partial_sc = prev_checkpoint.get('partial_sc_path') or '' 
+        else:
+            sc_path = OUTPUT_DIR / f"{slug}.sc"
+            step_path = OUTPUT_DIR / f"{slug}.step"
+
+        # Count how many feature-steps were already completed in a prior attempt.
+        # completed_outputs lists saved artifacts; each .sc or .step (other than the
+        # final save/export pair) corresponds roughly to one feature batch.
+        completed_count = 0
+        if resumed_via_checkpoint and prev_checkpoint:
+            completed_outputs = list((prev_checkpoint.get('completed_outputs') or []))
+            for co in completed_outputs:
+                if isinstance(co, dict) and co.get('path'):
+                    name = Path(str(co['path'])).name.lower()
+                    if name.endswith('.sc') or name.endswith('.step') or name.endswith('.stp'):
+                        completed_count += 1
+            # A partial.sc artifact means the live canvas was snapshotted mid-build.
+            if partial_sc and Path(partial_sc).exists():
+                completed_count = max(completed_count, 1)
+        skipped_steps = min(completed_count, len(feature_steps))
+
         job_dir = requested_session_dir
+        if job_dir is None and resumed_via_checkpoint and prev_checkpoint:
+            job_dir = Path(prev_checkpoint.get('job_dir') or '').resolve()
+            if job_dir and job_dir.is_dir() and job_dir.parent == (OUTPUT_DIR / 'jobs').resolve():
+                _set_build_job(build_id, job_dir.name)
         if job_dir is not None:
-            _set_build_job(build_id, job_dir.name)
             if session_name:
                 _write_session_name(job_dir, session_name)
             _write_session_meta(job_dir, engine=engine)
@@ -1614,7 +1667,12 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         emit('log', {'text': f'Synthesizing part geometry: {part_title}', 'level': 'cherry'})
         emit('stage', {'stage': 1, 'status': 'completed', 'label': 'Input Analysis Complete'})
 
-        emit('stage', {'stage': 2, 'status': 'in-progress', 'label': f'Synthesizing {len(feature_steps)} Parametric Features'})
+        remaining = len(feature_steps) - skipped_steps
+        if resumed_via_checkpoint and skipped_steps > 0:
+            emit('log', {'text': f'Resuming from checkpoint: {skipped_steps} feature(s) already completed, {remaining} remaining.', 'level': 'muted'})
+            emit('stage', {'stage': 2, 'status': 'in-progress', 'label': f'Resuming {remaining} Remaining Feature(s)'})
+        else:
+            emit('stage', {'stage': 2, 'status': 'in-progress', 'label': f'Synthesizing {len(feature_steps)} Parametric Features'})
         time.sleep(0.2)
         emit('log', {'text': f'Compiled {len(feature_steps)} dynamic B-Rep operations into live stream', 'level': 'muted'})
         emit('stage', {'stage': 2, 'status': 'completed', 'label': f'{len(feature_steps)} Features Ready'})
@@ -1650,13 +1708,25 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             # 1. Initialize
             rpc('initialize', {'protocolVersion': '2024-11-05', 'capabilities': {}, 'clientInfo': {'name': 'solidflow-live', 'version': '2.0'}})
 
-            # 2. Reset design
-            rpc('tools/call', {'name': 'new_design', 'arguments': {}})
-            emit('log', {'text': f'Viewport reset: clearing canvas and starting fresh for {part_title}...', 'level': 'muted'})
+            # 2. Open existing design when resuming, otherwise start fresh
+            if resumed_via_checkpoint and partial_sc and Path(partial_sc).exists():
+                rpc('tools/call', {'name': 'open', 'arguments': {'path': str(partial_sc)}})
+                emit('log', {'text': f'Resuming from partial canvas snapshot: {partial_sc}', 'level': 'muted'})
+            elif resumed_via_checkpoint and sc_path.exists():
+                rpc('tools/call', {'name': 'open', 'arguments': {'path': str(sc_path)}})
+                emit('log', {'text': f'Resuming existing design: {sc_path}', 'level': 'muted'})
+            else:
+                rpc('tools/call', {'name': 'new_design', 'arguments': {}})
+                emit('log', {'text': f'Viewport reset: clearing canvas and starting fresh for {part_title}...', 'level': 'muted'})
             time.sleep(0.35 / speed)
 
             total_steps = len(feature_steps)
             for i, (desc, cmds) in enumerate(feature_steps, start=1):
+                # Skip feature batches that were already completed in a prior attempt.
+                if i <= skipped_steps:
+                    emit('log', {'text': f'[{i:02d}/{total_steps}] {desc} (already completed, skipping)', 'level': 'muted'})
+                    continue
+
                 if cancel_event.is_set():
                     emit('log', {'text': '[BUILD] Stopped by user.', 'level': 'warning'})
                     _kill_proc_tree(proc)
@@ -1671,12 +1741,13 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     emit('complete', {
                         'ok': False,
                         'cancelled': True,
+                        'resumable': True,
                         'job_id': job_dir.name if job_dir is not None else None,
                         'part_name': part_title,
                         'features': i - 1,
                     })
                     return
-                pct = int((i / (total_steps + 1)) * 100)
+                pct = int(((i - skipped_steps) / (total_steps - skipped_steps + 1)) * 100) if (total_steps - skipped_steps) > 0 else 100
                 emit('feature', {'index': i, 'total': total_steps + 1, 'desc': desc, 'pct': pct})
                 emit('log', {'text': f'[{i:02d}/{total_steps}] {desc}', 'level': 'muted'})
 
@@ -1773,13 +1844,14 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
 
         emit('complete', {
             'ok': True,
+            'resumable': False,
             'job_id': job_dir.name if job_dir is not None else None,
             'part_name': part_title,
             'features': len(feature_steps),
             'volume_mm3': measured_vol,
             'closed': is_closed,
-            'step_url': f'/output/{slug}.step',
-            'sc_url': f'/output/{slug}.sc'
+            'step_url': _output_url(step_path),
+            'sc_url': _output_url(sc_path),
         })
         emit('log', {'text': f'Successfully built {part_title} in SolidCraft!', 'level': 'cherry'})
 
