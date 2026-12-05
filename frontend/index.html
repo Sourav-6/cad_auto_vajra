@@ -3310,10 +3310,10 @@
     }
 
     function triggerBuild(resumeJobId = null) {
-      if (!resumeJobId && !pendingSessionName) {
-        const entered = askSessionName();
-        if (entered === null) return;
-        pendingSessionName = entered;
+      const currentSession = getSession(activeSessionId);
+      if (!resumeJobId && !pendingSessionId && currentSession) {
+        pendingSessionId = currentSession.id;
+        pendingSessionName = currentSession.title || currentSession.name || '';
       }
       const sessionName = resumeJobId ? '' : pendingSessionName;
       const sessionId = resumeJobId ? '' : pendingSessionId;
@@ -3544,16 +3544,16 @@
             }
             appendLog('[ERROR] Codex ACP stream closed before completion.', 'warning');
           } else {
-            fallbackDirectBuild();
+            fallbackDirectBuild(sessionId, sessionName);
           }
         };
 
       } catch (err) {
-        fallbackDirectBuild();
+        fallbackDirectBuild(sessionId, sessionName);
       }
     }
 
-    async function fallbackDirectBuild() {
+    async function fallbackDirectBuild(fallbackSessionId = '', fallbackSessionName = '') {
       const btn = document.getElementById('btnBuild');
       const bar = document.getElementById('progressBar');
       const metricStatus = document.getElementById('metricStatus');
@@ -3592,8 +3592,8 @@
             prompt: prompt,
             filename: filename,
             filenames: selectedNames,
-            session_id: pendingSessionId || '',
-            session_name: pendingSessionName || ''
+            session_id: fallbackSessionId || pendingSessionId || '',
+            session_name: fallbackSessionName || pendingSessionName || ''
           })
         });
         const data = await res.json();
