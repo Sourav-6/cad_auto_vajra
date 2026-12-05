@@ -1803,9 +1803,9 @@
         <div class="clarify-doubt" id="clarifyDoubtText"></div>
         <div>
           <label for="clarificationInput" style="display:block; font-size:12px; font-weight:600; margin-bottom:6px; color:var(--ink-primary);">
-            Confirmation (will be added to the Specifications Prompt panel):
+            Suggested Solution Prompt (ready to apply, or edit if needed):
           </label>
-          <textarea id="clarificationInput" class="form-control" rows="3" placeholder="Example: RUBBER R2 is the upper outer rubber corner fillet; FILLET R2 is the lower base corner. Ignore marking spec F059969000."></textarea>
+          <textarea id="clarificationInput" class="form-control" rows="3" placeholder="Suggested prompt will appear here..."></textarea>
         </div>
       </div>
       <div class="clarify-foot">
@@ -3249,6 +3249,26 @@
       restoreBuildButton();
     }
 
+    function suggestClarificationPrompt(doubtText) {
+      const t = (doubtText || '').toLowerCase();
+      if (t.includes('rubber r2') || t.includes('fillet r2') || (t.includes('r2') && t.includes('corner'))) {
+        return 'Use RUBBER R2 for the upper outer elastomer corner radius and FILLET R2 for the lower corner fillet at the base. Omit non-geometric markings and build using best engineering judgment.';
+      }
+      if (t.includes('marking') || t.includes('f059969') || t.includes('character') || t.includes('font') || t.includes('engrave')) {
+        return 'Omit modeled markings/engraving and cosmetic specification callouts; build, save, and export the 3D B-Rep geometry using best engineering judgment.';
+      }
+      if (t.includes('part-number') || t.includes('part number') || t.includes('tabulated')) {
+        return 'Build each distinct dimensional configuration from the table one by one (saving each part number), and use best engineering judgment for any minor callouts.';
+      }
+      if (t.includes('missing referenced drawing')) {
+        return 'Proceed using the dimensions visible in the attached sheets and best engineering judgment for any unattached reference details.';
+      }
+      if (t.includes('bond') || t.includes('elastomer') || t.includes('assembly') || t.includes('contact')) {
+        return 'Keep each assembly component as a separate closed body (do not merge bonded parts), align mating flat faces in contact, omit non-geometric callouts, and proceed using best engineering judgment.';
+      }
+      return 'Proceed using your best engineering judgment for any ambiguous or unlisted details, omit non-geometric callouts, and build, verify, save, and export the 3D model while listing your assumptions.';
+    }
+
     function showClarificationModal(doubtText) {
       const modal = document.getElementById('clarificationModal');
       const doubtEl = document.getElementById('clarifyDoubtText');
@@ -3256,7 +3276,7 @@
       if (!modal || !doubtEl) return;
       doubtEl.innerText = (doubtText || 'The model stopped and requires confirmation in the Specifications panel before continuing.').trim();
       if (inputEl) {
-        inputEl.value = '';
+        inputEl.value = suggestClarificationPrompt(doubtText);
         setTimeout(() => inputEl.focus(), 50);
       }
       modal.classList.add('open');
