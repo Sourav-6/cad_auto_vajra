@@ -3,9 +3,9 @@
 """
 Codex ACP bridge for SolidFlow CAD workspace.
 
-Connects the SolidFlow CAD workspace (SolidCraft MCP / OpenCode bridge) to Codex
-ACP so a 2D blueprint or specification can be analyzed and modeled live as a 3D CAD
-solid, then verified, saved (.sc), and exported (.step).
+Drives @agentclientprotocol/codex-acp (stdio JSON-RPC) with the SolidCraft MCP
+server attached so a 2D blueprint or specification can be analyzed and modeled
+live as a 3D CAD solid, then verified, saved (.sc), and exported (.step).
 """
 
 from __future__ import annotations
@@ -15,6 +15,8 @@ import io
 import json
 import math
 import os
+import threading
+import queue
 import re
 import shutil
 import socket
@@ -42,6 +44,137 @@ PathLike = Any  # kept broad for JSON-serializable path strings
 # ----------------------------------------------------------------------------
 # PNG <-> base64 helpers
 # ----------------------------------------------------------------------------
+
+_DEFAULT_CODEX_OPTIONS = {
+    "models": [
+        {"value": "gpt-6.2-astra", "name": "6.2 Astra", "description": "Most capable for complex CAD & coding", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"]},
+        {"value": "gpt-6.2-sol", "name": "6.2 Sol", "description": "Fast, go-to model for coding & CAD", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"]},
+        {"value": "gpt-6-luna", "name": "6 Luna", "description": "Fast and affordable for easier tasks", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+    ],
+    "reasoning_efforts": [
+        {"value": "low", "name": "Low", "description": "Fast responses with lighter reasoning"},
+        {"value": "medium", "name": "Medium", "description": "Balanced speed and reasoning depth"},
+        {"value": "high", "name": "High", "description": "Greater reasoning depth for complex parts"},
+        {"value": "xhigh", "name": "Xhigh", "description": "Extra high reasoning depth"},
+        {"value": "max", "name": "Max", "description": "Maximum reasoning depth"},
+        {"value": "ultra", "name": "Ultra", "description": "Maximum reasoning with automatic delegation"},
+    ],
+    "fast_modes": [{"value": "off", "name": "Standard"}, {"value": "on", "name": "Fast (1.5x)"}],
+    "default_model": "gpt-6.2-astra",
+    "default_reasoning": "high",
+    "default_fast_mode": "off",
+}
+_CACHED_CODEX_OPTIONS = None
+
+
+def _kill_process_tree(proc):
+    """Cleanly terminate a subprocess and any Windows .cmd child processes."""
+    if not proc:
+        return
+    try:
+        if proc.stdin:
+            proc.stdin.close()
+    except Exception:
+        pass
+    try:
+        if proc.poll() is None:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=5)
+            else:
+                proc.terminate()
+                proc.wait(timeout=3)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    try:
+        proc.wait(timeout=5)
+    except Exception:
+        pass
+    for stream in (proc.stdout, proc.stderr):
+        try:
+            if stream:
+                stream.close()
+        except Exception:
+            pass
+
+
+def find_codex_acp_cmd():
+    """Locate the codex-acp executable (.cmd on Windows preferred for GUI/daemon spawns)."""
+    candidates = [shutil.which("codex-acp.cmd"), shutil.which("codex-acp")]
+    appdata = os.environ.get("APPDATA", "")
+    if appdata:
+        candidates.append(str(Path(appdata) / "npm" / "codex-acp.cmd"))
+        candidates.append(str(Path(appdata) / "npm" / "codex-acp"))
+    for cand in candidates:
+        if cand and Path(cand).exists():
+            return str(Path(cand))
+    return None
+
+
+def get_codex_acp_status():
+    """Return availability status without spawning a subprocess."""
+    cmd = find_codex_acp_cmd()
+    return {"available": bool(cmd), "command": cmd, "status": "READY" if cmd else "NOT INSTALLED"}
+
+
+def list_codex_options(force_refresh=False, timeout_s=25):
+    global _CACHED_CODEX_OPTIONS
+    if _CACHED_CODEX_OPTIONS and not force_refresh:
+        return _CACHED_CODEX_OPTIONS
+    codex_cmd = find_codex_acp_cmd()
+    if not codex_cmd:
+        return dict(_DEFAULT_CODEX_OPTIONS, source="default")
+    proc = None
+    try:
+        env = os.environ.copy(); env.setdefault("NO_BROWSER", "1")
+        proc = subprocess.Popen([codex_cmd], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(ROOT_DIR), env=env, text=True, encoding="utf-8", bufsize=1)
+        def rpc(mid, method, params):
+            proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": mid, "method": method, "params": params}) + "\n"); proc.stdin.flush()
+            deadline = time.time() + timeout_s
+            while time.time() < deadline:
+                line = proc.stdout.readline()
+                if not line: return None
+                try: msg = json.loads(line)
+                except Exception: continue
+                if msg.get("id") == mid and "method" not in msg: return msg
+            return None
+        rpc(1, "initialize", {"protocolVersion": 1, "clientCapabilities": {}, "clientInfo": {"name": "solidflow-studio", "version": "2.0"}})
+        sess = rpc(2, "session/new", {"cwd": str(ROOT_DIR), "mcpServers": []})
+        res = (sess or {}).get("result") or {}
+        cfg_opts = res.get("configOptions") or []
+        parsed_models, parsed_efforts, parsed_fast = [], [], []
+        for opt in cfg_opts:
+            oid = opt.get("id")
+            if oid == "model":
+                for item in opt.get("options") or []:
+                    if item.get("value"): parsed_models.append({"value": item["value"], "name": item.get("name") or item["value"], "description": item.get("description") or "", "efforts": ["low","medium","high","xhigh","max","ultra"]})
+            elif oid == "reasoning_effort":
+                for item in opt.get("options") or []:
+                    if item.get("value"): parsed_efforts.append({"value": item["value"], "name": item.get("name") or item["value"].title(), "description": item.get("description") or ""})
+            elif oid == "fast-mode":
+                for item in opt.get("options") or []:
+                    if item.get("value"): parsed_fast.append({"value": item["value"], "name": "Fast (1.5x)" if item["value"] == "on" else "Standard"})
+        if parsed_models:
+            _CACHED_CODEX_OPTIONS = {"models": parsed_models, "reasoning_efforts": parsed_efforts or _DEFAULT_CODEX_OPTIONS["reasoning_efforts"], "fast_modes": parsed_fast or _DEFAULT_CODEX_OPTIONS["fast_modes"], "default_model": "gpt-6.2-astra", "default_reasoning": "high", "default_fast_mode": "off", "source": "live"}
+            return _CACHED_CODEX_OPTIONS
+    except Exception:
+        pass
+    finally:
+        _kill_process_tree(proc)
+    return dict(_DEFAULT_CODEX_OPTIONS, source="default")
+
+
+def _choose_permission_option(options):
+    """Select an allow option for non-interactive SolidCraft CAD tool execution."""
+    if not options:
+        return None
+    for preferred in ("allow_always", "allow_once", "allow"):
+        for opt in options:
+            if opt.get("kind") == preferred or preferred in str(opt.get("optionId", "")).lower():
+                return opt.get("optionId")
+    return options[0].get("optionId")
 
 def _encode_pil_or_cv_to_png_b64(img_bgr, max_dim=1800):
     """
@@ -377,8 +510,9 @@ def load_checkpoint(job_dir):
         return None
 
 
+
 # ----------------------------------------------------------------------------
-# Codex ACP build (live JSONRPC session to the OpenCode bridge)
+# Codex ACP build (codex-acp CLI over stdio JSON-RPC)
 # ----------------------------------------------------------------------------
 
 def build_with_codex_acp(
@@ -400,14 +534,14 @@ def build_with_codex_acp(
     on_process=None,
     resume_job_dir=None,
 ):
-    """
-    Run Codex ACP with `solidflow_cad` SolidCraft MCP attached to analyze a 2D
-    blueprint or specification, model the 3D CAD solid live, verify geometry, and
-    save `.sc` / `.step` artifacts.
-    """
+    """Run Codex ACP (codex-acp CLI, stdio JSON-RPC) with solidflow_cad SolidCraft MCP."""
     def emit(event_type, data):
         if on_event:
             on_event(event_type, data)
+
+    codex_cmd = find_codex_acp_cmd()
+    if not codex_cmd:
+        raise RuntimeError("codex-acp is not installed. Run: npm install -g @agentclientprotocol/codex-acp")
 
     workspace_dir = Path(workspace_dir or ROOT_DIR).resolve()
     if not solidcraft_args:
@@ -419,9 +553,9 @@ def build_with_codex_acp(
     resolved_paths = []
     for cand in list(file_paths or []) + ([file_path] if file_path else []):
         if cand:
-            p = Path(cand)
-            if p.exists() and p not in resolved_paths:
-                resolved_paths.append(p)
+            pth = Path(cand)
+            if pth.exists() and pth not in resolved_paths:
+                resolved_paths.append(pth)
 
     prev_checkpoint = None
     if resume_job_dir:
@@ -429,9 +563,9 @@ def build_with_codex_acp(
         prev_checkpoint = load_checkpoint(resume_dir)
         if not resolved_paths and prev_checkpoint:
             for cand in prev_checkpoint.get("drawing_paths") or []:
-                p = Path(cand)
-                if p.exists() and p not in resolved_paths:
-                    resolved_paths.append(p)
+                pth = Path(cand)
+                if pth.exists() and pth not in resolved_paths:
+                    resolved_paths.append(pth)
         job_dir = resume_dir
     elif job_dir is None:
         job_dir = workspace_dir / "output" / "jobs" / uuid.uuid4().hex
@@ -442,397 +576,188 @@ def build_with_codex_acp(
         evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
     else:
         import drawing_evidence
-        evidence = drawing_evidence.write_evidence_manifest(
-            resolved_paths,
-            job_dir,
-            dpi=240,
-            render_crops=True,
-            search_dirs=[workspace_dir, workspace_dir / "frontend" / "uploads"],
-        )
+
+        evidence = drawing_evidence.write_evidence_manifest(resolved_paths, job_dir, dpi=240, render_crops=True, search_dirs=[workspace_dir, workspace_dir / "frontend" / "uploads"])
 
     ctx = _prepare_multi_drawing_context(resolved_paths)
-
-    provisional_title = (
-        f"Codex ACP: {ctx['names'][0]}"
-        + (f" (+{len(ctx['names']) - 1} files)" if len(ctx["names"]) > 1 else "")
-        if ctx["names"]
-        else f"Codex ACP: {prompt[:40] or 'Custom Model'}"
-    )
-    emit("metrics", {
-        "job_id": job_dir.name,
-        "part_name": provisional_title,
-        "phase": "modeling",
-    })
+    provisional_title = (f"Codex ACP: {ctx['names'][0]}" + (f" (+{len(ctx['names']) - 1} files)" if len(ctx["names"]) > 1 else "")) if ctx["names"] else f"Codex ACP: {prompt[:40] or 'Custom Model'}"
+    emit("metrics", {"job_id": job_dir.name, "part_name": provisional_title, "phase": "modeling"})
 
     missing_references = list(evidence.get("missing_references") or [])
     if missing_references:
-        validation = {
-            "ok": False,
-            "review_required": True,
-            "needs_input": True,
-            "missing_references": missing_references,
-            "artifacts": {"ok": False, "checks": [], "findings": []},
-            "checks": [],
-            "requirements": {
-                "total": 0,
-                "passed": 0,
-                "failed": 0,
-                "unchecked": 0,
-                "items": [],
-            },
-            "findings": [
-                "Missing referenced drawing(s): " + ", ".join(missing_references)
-            ],
-            "evidence_path": str(evidence_path),
-            "job_dir": str(job_dir),
-        }
-        validation_json = job_dir / "validation.json"
-        validation["validation_path"] = str(validation_json)
-        validation_json.write_text(
-            json.dumps(validation, indent=2, ensure_ascii=False), encoding="utf-8"
-        )
+        validation = {"ok": False, "review_required": True, "needs_input": True, "missing_references": missing_references, "artifacts": {"ok": False, "checks": [], "findings": []}, "checks": [], "requirements": {"total": 0, "passed": 0, "failed": 0, "unchecked": 0, "items": []}, "findings": ["Missing referenced drawing(s): " + ", ".join(missing_references)], "evidence_path": str(evidence_path), "job_dir": str(job_dir)}
+        validation["validation_path"] = str(job_dir / "validation.json")
+        (job_dir / "validation.json").write_text(json.dumps(validation, indent=2, ensure_ascii=False), encoding="utf-8")
         emit("validation", validation)
-        emit("log", {
-            "text": "[CODEX] Stopped before modeling: missing referenced drawing(s): "
-                    + ", ".join(missing_references),
-            "level": "warning",
-        })
-        return {
-            "ok": False,
-            "part_name": f"Codex ACP: {evidence.get('root_document') or 'Drawing set'}",
-            "features": 0,
-            "volume_mm3": None,
-            "closed": False,
-            "body_count": 0,
-            "review_required": True,
-            "needs_input": True,
-            "missing_references": missing_references,
-            "validation": validation,
-            "evidence_path": str(evidence_path),
-            "job_dir": str(job_dir),
-            "completed_outputs": [],
-        }
+        emit("log", {"text": "[CODEX] Stopped before modeling: missing referenced drawing(s): " + ", ".join(missing_references), "level": "warning"})
+        return {"ok": False, "part_name": f"Codex ACP: {evidence.get('root_document') or 'Drawing set'}", "features": 0, "volume_mm3": None, "closed": False, "body_count": 0, "review_required": True, "needs_input": True, "missing_references": missing_references, "validation": validation, "evidence_path": str(evidence_path), "job_dir": str(job_dir), "completed_outputs": []}
 
-    session_id = (
-        (prev_checkpoint or {}).get("session_id")
-        or json.loads((workspace_dir / ".session.id").read_text(encoding="utf-8").strip())
-        if (workspace_dir / ".session.id").exists()
-        else str(uuid.uuid4())
-    )
+    mcp_command = solidcraft_args[0]
+    mcp_args = list(solidcraft_args[1:])
+    server_name = "solidflow_cad"
+    env = os.environ.copy(); env["INITIAL_AGENT_MODE"] = "agent-full-access"; env.setdefault("NO_BROWSER", "1")
 
-    session_name = (
-        (prev_checkpoint or {}).get("session_name")
-        or evidence.get("root_document")
-        or ctx["names"][0]
-        if ctx["names"]
-        else "solidflow-cad-session"
-    )
+    proc = subprocess.Popen([codex_cmd], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(workspace_dir), env=env, text=True, encoding="utf-8", bufsize=1)
+    if on_process:
+        try: on_process(proc)
+        except Exception: pass
 
-    # Connect to the OpenCode bridge and start a Codex ACP session.
-    def _wait_for_socket(host, port, timeout_s=15.0):
-        deadline = time.time() + timeout_s
-        last_err = None
-        while time.time() < deadline:
-            try:
-                s = socket.create_connection((host, port), timeout=1.5)
-                s.close()
-                return True
-            except (ConnectionRefusedError, OSError) as e:
-                last_err = e
-                time.sleep(0.5)
-        raise RuntimeError(f"OpenCode bridge at {host}:{port} not reachable: {last_err}")
+    msg_queue = queue.Queue(); stderr_lines = []
+    def _stdout_reader():
+        try:
+            for line in proc.stdout:
+                line = line.strip()
+                if line: msg_queue.put(line)
+        finally: msg_queue.put(None)
+    def _stderr_reader():
+        try:
+            for line in proc.stderr:
+                line = line.strip()
+                if line: stderr_lines.append(line)
+        except Exception: pass
+    threading.Thread(target=_stdout_reader, daemon=True).start(); threading.Thread(target=_stderr_reader, daemon=True).start()
 
-    bridge_host = "127.0.0.1"
-    bridge_port = 4096
-    _wait_for_socket(bridge_host, bridge_port, timeout_s=30.0)
+    def send_json(obj):
+        proc.stdin.write(json.dumps(obj) + "\n"); proc.stdin.flush()
 
-    s = socket.create_connection((bridge_host, bridge_port), timeout=20.0)
-    s.settimeout(60.0)
-
-    def send_json(msg):
-        s.sendall(json.dumps(msg, ensure_ascii=False) + "\n")
-
-    def recv_json():
-        chunks = []
-        while True:
-            chunk = s.recv(65536)
-            if not chunk:
-                raise RuntimeError("OpenCode bridge closed the connection")
-            chunks.append(chunk)
-            if b"\n" in chunks[-1]:
-                break
-        raw = b"".join(chunks).split(b"\n", 1)[0]
-        return json.loads(raw.decode("utf-8", errors="replace"))
-
-    next_rpc_id = 1
-    def next_id():
-        nonlocal next_rpc_id
-        rid = next_rpc_id
-        next_rpc_id += 1
-        return rid
-
-    wait_for_id_deadline = None
-    def wait_for_id(rid, deadline=None):
-        nonlocal wait_for_id_deadline
-        wait_for_id_deadline = deadline or (time.time() + 60.0)
-        while time.time() < wait_for_id_deadline:
-            try:
-                msg = recv_json()
-            except Exception:
-                continue
-            if msg.get("id") == rid:
-                return msg
-        raise RuntimeError(f"Timed out waiting for RPC response id={rid}")
+    text_buffer = []; tool_calls_count = 0; final_agent_messages = []
+    usage_stats = {"model": codex_model, "context_used": 0, "context_size": 0, "total_tokens": 0, "input_tokens": 0, "output_tokens": 0, "thought_tokens": 0}
 
     def flush_text_buffer():
-        pass
+        if text_buffer:
+            joined = "".join(text_buffer).strip(); text_buffer.clear()
+            if joined:
+                final_agent_messages.append(joined)
+                for seg in joined.splitlines():
+                    seg = seg.strip()
+                    if seg: emit("log", {"text": f"[CODEX] {seg[:240]}", "level": "muted"})
 
-    usage_stats = {
-        "model": codex_model,
-        "reasoning": reasoning_effort,
-        "fast_mode": fast_mode,
-        "total_tokens": 0,
-    }
+    def wait_for_id(target_id, max_deadline):
+        nonlocal tool_calls_count
+        last_activity = time.time(); last_heartbeat = time.time()
+        while True:
+            if cancel_event and cancel_event.is_set(): raise RuntimeError("Cancelled by user")
+            now = time.time(); rem_total = max_deadline - now; rem_idle = idle_timeout_s - (now - last_activity)
+            if rem_total <= 0: raise TimeoutError(f"Codex ACP exceeded {timeout_s}s overall build limit.")
+            if rem_idle <= 0: raise TimeoutError(f"Codex ACP produced no output for {idle_timeout_s}s.")
+            try:
+                raw = msg_queue.get(timeout=min(1.0, rem_total, rem_idle)); last_activity = time.time()
+            except queue.Empty:
+                if proc.poll() is not None: raise RuntimeError(f"codex-acp exited unexpectedly ({proc.returncode}): {' | '.join(stderr_lines[-3:])}")
+                if time.time() - last_heartbeat >= 15.0: last_heartbeat = time.time(); emit("heartbeat", {"elapsed_s": int(last_heartbeat - start_time)})
+                continue
+            if raw is None: raise RuntimeError(f"codex-acp closed stdout unexpectedly: {' | '.join(stderr_lines[-3:])}")
+            try: msg = json.loads(raw)
+            except Exception: continue
+            if msg.get("id") == target_id and "method" not in msg:
+                flush_text_buffer()
+                if "error" in msg and msg["error"]: raise RuntimeError(f"Codex ACP error: {msg['error']}")
+                return msg
+            if "method" in msg and "id" in msg:
+                method = msg["method"]; req_id = msg["id"]
+                if method == "session/request_permission":
+                    opts = msg.get("params", {}).get("options", []); chosen = _choose_permission_option(opts)
+                    send_json({"jsonrpc": "2.0", "id": req_id, "result": {"outcome": {"outcome": "selected", "optionId": chosen}}} if chosen else {"jsonrpc": "2.0", "id": req_id, "result": {"outcome": {"outcome": "cancelled"}}})
+                else:
+                    send_json({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unsupported client method: {method}"}})
+                continue
+            method = msg.get("method", ""); params = msg.get("params", {})
+            if method == "auth/status_update":
+                state = params.get("state")
+                if state: emit("log", {"text": f"[CODEX] Auth state: {state}", "level": "muted"})
+            elif method == "session/update":
+                upd = params.get("update", {}); utype = upd.get("sessionUpdate", "")
+                if utype == "usage_update":
+                    used = int(upd.get("used") or 0); size = int(upd.get("size") or 0)
+                    usage_stats["context_used"] = used; usage_stats["context_size"] = size
+                    emit("usage", {"model": usage_stats["model"], "context_used": used, "context_size": size, "total_tokens": usage_stats["total_tokens"] or used})
+                elif utype == "agent_message_chunk":
+                    chunk = upd.get("content", {})
+                    if chunk.get("type") == "text":
+                        txt = chunk.get("text", ""); text_buffer.append(txt)
+                        if "\n" in txt: flush_text_buffer()
+                elif utype == "tool_call":
+                    flush_text_buffer(); title = upd.get("title", "tool"); status = upd.get("status", "")
+                    if "mcp__solidflow_cad__startup" in title and status == "failed":
+                        err_txt = "".join(item.get("content", {}).get("text", "") for item in upd.get("content", []))
+                        raise RuntimeError(f"SolidCraft MCP startup inside Codex failed: {err_txt}")
+                    tool_calls_count += 1
+                    emit("feature", {"index": tool_calls_count, "total": tool_calls_count + 2, "desc": title, "pct": min(92, 15 + tool_calls_count * 7)})
+                    emit("log", {"text": f"[CODEX -> TOOL] {title}", "level": "cherry"})
+                elif utype == "tool_call_update":
+                    status = upd.get("status", "")
+                    if status in ("completed", "failed"):
+                        title = upd.get("title", upd.get("toolCallId", "tool"))
+                        emit("log", {"text": f"  -> {title}: {status}", "level": "success" if status == "completed" else "warning"})
 
-    # Initialize the OpenCode session.
-    init_id = next_id()
-    send_json({
-        "jsonrpc": "2.0",
-        "id": init_id,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {},
-            "clientInfo": {"name": "solidflow-cad", "version": "1.0"},
-        },
-    })
-    init_res = wait_for_id(init_id)
-
-    # Configure the session with the requested model / reasoning / fast mode.
     try:
-        cfg_err = None
-        if reasoning_effort != "high":
-            rid_fb = next_id()
-            send_json({
-                "jsonrpc": "2.0",
-                "id": rid_fb,
-                "method": "config",
-                "params": {"sessionId": session_id, "configId": "reasoning_effort", "value": reasoning_effort},
-            })
-            wait_for_id(rid_fb, deadline=time.time() + 15.0)
-            active_reasoning = reasoning_effort
-        else:
-            active_reasoning = "high"
-        if fast_mode != "off":
-            rid_fb = next_id()
-            send_json({
-                "jsonrpc": "2.0",
-                "id": rid_fb,
-                "method": "config",
-                "params": {"sessionId": session_id, "configId": "fast_mode", "value": fast_mode},
-            })
-            wait_for_id(rid_fb, deadline=time.time() + 15.0)
-            active_fast = fast_mode
-        else:
-            active_fast = "off"
+        emit("stage", {"stage": 1, "status": "in-progress", "label": "Starting Codex ACP + SolidCraft MCP"})
+        emit("log", {"text": f"[CODEX] Launching {Path(codex_cmd).name}...", "level": "cherry"})
+        start_time = time.time(); deadline = start_time + timeout_s
+        send_json({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "clientCapabilities": {}, "clientInfo": {"name": "solidflow-studio", "version": "2.0"}}})
+        wait_for_id(1, deadline)
+        send_json({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": str(workspace_dir), "mcpServers": [{"name": server_name, "command": mcp_command, "args": mcp_args, "env": []}]}})
+        sess_res = wait_for_id(2, deadline)
+        session_id = sess_res["result"]["sessionId"]; next_rpc_id = 3
+        active_reasoning = reasoning_effort or "high"; active_fast = fast_mode if fast_mode in ("off", "on") else "off"
+        for cfg_id, cfg_val in (("mode", "agent-full-access"), ("model", codex_model or "gpt-6.2-astra"), ("reasoning_effort", active_reasoning), ("fast-mode", active_fast)):
+            rid = next_rpc_id; next_rpc_id += 1
+            send_json({"jsonrpc": "2.0", "id": rid, "method": "session/set_config_option", "params": {"sessionId": session_id, "configId": cfg_id, "value": cfg_val}})
+            try:
+                cfg_res = wait_for_id(rid, deadline)
+                for opt in (cfg_res.get("result", {}).get("configOptions") or []):
+                    oid = opt.get("id")
+                    if oid == "model" and opt.get("currentValue"): usage_stats["model"] = opt["currentValue"]
+                    elif oid == "reasoning_effort" and opt.get("currentValue"): active_reasoning = opt["currentValue"]
+                    elif oid == "fast-mode" and opt.get("currentValue"): active_fast = opt["currentValue"]
+            except RuntimeError:
+                if cfg_id == "reasoning_effort" and cfg_val == "ultra":
+                    rid_fb = next_rpc_id; next_rpc_id += 1
+                    send_json({"jsonrpc": "2.0", "id": rid_fb, "method": "session/set_config_option", "params": {"sessionId": session_id, "configId": "reasoning_effort", "value": "max"}})
+                    wait_for_id(rid_fb, deadline); active_reasoning = "max"
+                else: raise
 
-        if codex_model and codex_model.startswith("gpt-"):
-            rid_m = next_id()
-            send_json({
-                "jsonrpc": "2.0",
-                "id": rid_m,
-                "method": "config",
-                "params": {"sessionId": session_id, "configId": "model", "value": codex_model},
-            })
-            wait_for_id(rid_m, deadline=time.time() + 15.0)
-            usage_stats["model"] = codex_model
-        else:
-            usage_stats["model"] = "gpt-6.2-astra"
-    except Exception as e:
-        cfg_err = e
-        active_reasoning = reasoning_effort
-        active_fast = fast_mode
+        usage_stats["reasoning"] = active_reasoning; usage_stats["fast_mode"] = active_fast
+        emit("log", {"text": f"[CODEX] Active Model: {usage_stats['model']} | Power: {active_reasoning} | Fast: {active_fast}", "level": "cherry"})
+        emit("usage", {"model": usage_stats["model"], "reasoning": active_reasoning, "context_used": 0, "context_size": 0, "total_tokens": 0})
+        emit("stage", {"stage": 1, "status": "completed", "label": "Codex ACP Session Ready"})
+        emit("stage", {"stage": 2, "status": "in-progress", "label": "Codex ACP Analyzing & Modeling"})
+        emit("log", {"text": "[CODEX] Sending high-DPI blueprint images & modeling instructions...", "level": "muted"})
 
-    if cfg_err is not None:
-        emit("log", {"text": f"[CODEX] Session configuration partially failed: {cfg_err}", "level": "warning"})
+        extracted_excerpt = ctx["text"][:6500] if ctx["text"] else "(No embedded PDF text extracted)"
+        target_vol_line = ", ".join(f"{v} mm^3" for v in ctx["target_vols"]) if ctx["target_vols"] else "Not specified"
+        file_label = ", ".join(ctx["names"]) if ctx["names"] else "Text Specification"
+        disk_paths_lines = "\n".join(f"- {p}" for p in resolved_paths) or "- (None)"
+        image_index_lines = "\n".join(f"- Image {idx + 1}: {label}" for idx, (label, _) in enumerate(ctx["images"])) or "- (No image attachments)"
+        callout_dim_lines = _extract_evidence_callout_lines(evidence)
+        components = evidence.get("components") or []
+        component_lines = "\n".join(f"- Item {item.get('item')}: {item.get('name')} -> {item.get('resolved_document') or item.get('drawing') or 'no referenced drawing'}" for item in components) or "- (No assembly items detected)"
+        crop_paths = [crop.get("path") for document in evidence.get("documents", []) for crop in document.get("crops", []) if crop.get("path")]
+        crop_lines = "\n".join(f"- {job_dir / path}" for path in crop_paths[:18]) or "- (No crops generated)"
+        constraint_lines = "\n".join(f"- {constraint.get('kind')}: {constraint.get('text')}" for constraint in evidence.get("assembly_constraints", [])) or "- (No assembly constraints detected)"
+        evidence_summary = (f"- Detected document type: {evidence.get('document_type')}\n- Detected units: {evidence.get('units') or 'unknown'}\n- Needs OCR/visual dimension reading: {bool(evidence.get('needs_ocr'))}\n- Extracted callout dimensions: {'; '.join(callout_dim_lines[:20])}\n- Missing references: {', '.join(evidence.get('missing_references') or []) or 'none'}\n- Components:\n{component_lines}\n- Assembly constraints:\n{constraint_lines}")
 
-    emit("log", {
-        "text": f"[CODEX] Active Model: {usage_stats['model']} | Power: {active_reasoning} | Fast: {active_fast}",
-        "level": "cherry",
-    })
-    emit("usage", {
-        "model": usage_stats["model"],
-        "reasoning": usage_stats["reasoning"],
-        "context_used": 0,
-        "context_size": 0,
-        "total_tokens": 0,
-    })
-    emit("stage", {"stage": 1, "status": "completed", "label": "Codex ACP Session Ready"})
+        resume_block = ""
+        if prev_checkpoint:
+            prev_files = [f"- {c['name']} ({c['path']})" for c in (prev_checkpoint.get("completed_outputs") or []) if c.get("path") and Path(c["path"]).exists()]
+            partial_line = (f"- Partial canvas snapshot: {prev_checkpoint['partial_sc_path']} (open it with `{server_name}` `open`, then `inspect_design` & `measure {{}}` before continuing)\n" if prev_checkpoint.get("partial_sc_path") and Path(prev_checkpoint["partial_sc_path"]).exists() else "")
+            resume_block = ("\n=== RESUME FROM PREVIOUS CHECKPOINT ===\n" f"Previous run status: {prev_checkpoint.get('status')} ({prev_checkpoint.get('failure_reason') or 'stopped'})\n" "Already saved & verified artifacts (DO NOT rebuild these):\n" + ("\n".join(prev_files) if prev_files else "- (None saved yet)") + "\n" + partial_line + f"New/updated user instruction: {prompt or '(Continue remaining work and save/export primary paths)'}\n" "Continue ONLY the remaining parts/features and finish by saving/exporting to the primary Save Paths.\n=== END RESUME CONTEXT ===\n\n")
 
-    # Map the codex bridge into SolidCraft live control.
-    server_name = "solidflow_cad"
-    args, is_live, dest_desc = solidcraft_args, "--connect" in solidcraft_args, "SolidCraft Desktop (live MCP)"
+        judgment_override = ""
+        if any(kw in (prompt or "").lower() for kw in ("do it as you want", "best judgment", "engineering judgment", "go ahead", "proceed anyway", "authorize", "ignore marking", "assume")):
+            judgment_override = ("=== USER AUTHORIZATION: BEST ENGINEERING JUDGMENT ===\n" "The user explicitly authorized proceeding with your best engineering judgment for any minor ambiguities or non-geometric/marking callouts. Do NOT stop empty-handed. You MUST build, verify, save, and export the 3D B-Rep model, and document any assumptions in your final report.\n\n")
 
-    emit("log", {"text": f"[CODEX] Targeting {dest_desc} via {server_name} MCP tools", "level": "muted"})
-
-    # Start a Codex ACP session that can call SolidCraft tools.
-    session_create_id = next_id()
-    send_json({
-        "jsonrpc": "2.0",
-        "id": session_create_id,
-        "method": "session/create",
-        "params": {
-            "sessionId": session_id,
-            "sessionName": session_name,
-            "config": {
-                "model": usage_stats["model"],
-                "reasoning_effort": active_reasoning,
-                "fast_mode": active_fast,
-            },
-        },
-    })
-    session_create_res = wait_for_id(session_create_id)
-    session_active = session_create_res.get("result", {}).get("ok", False)
-
-    if not session_active:
-        emit("log", {"text": "[CODEX] Failed to start Codex ACP session", "level": "warning"})
-        emit("complete", {
-            "ok": False,
-            "error": "Codex ACP session creation failed",
-            "resumable": True,
-            "job_id": job_dir.name,
-        })
-        s.close()
-        return {
-            "ok": False,
-            "part_name": provisional_title,
-            "features": 0,
-            "volume_mm3": None,
-            "closed": False,
-            "body_count": 0,
-            "review_required": False,
-            "validation": {"ok": False, "checks": [], "findings": ["Codex ACP session creation failed"]},
-            "evidence_path": str(evidence_path),
-            "job_dir": str(job_dir),
-            "completed_outputs": [],
-        }
-
-    emit("stage", {"stage": 1, "status": "in-progress", "label": "Codex ACP Session Ready"})
-    emit("log", {"text": "[CODEX] Codex ACP session started", "level": "success"})
-    emit("stage", {"stage": 1, "status": "completed", "label": "Codex ACP Session Ready"})
-
-    # Build the prompt that tells Codex what to model.
-    resumed_via_acp = bool(resume_job_dir)
-    prev_checkpoint = prev_checkpoint or load_checkpoint(job_dir)
-
-    # Extract callout dimensions from the evidence manifest so Codex gets structured
-    # numeric callouts (e.g. "10.94 -> nominal 10.94 inch") rather than raw text.
-    callout_dim_lines = _extract_evidence_callout_lines(evidence)
-
-    components = evidence.get("components") or []
-    component_lines = "\n".join(
-        f"- Item {item.get('item')}: {item.get('name')} -> "
-        f"{item.get('resolved_document') or item.get('drawing') or 'no referenced drawing'}"
-        for item in components
-    ) or "- (No assembly items detected)"
-    crop_paths = [
-        crop.get("path")
-        for document in evidence.get("documents", [])
-        for crop in document.get("crops", [])
-        if crop.get("path")
-    ]
-    crop_lines = "\n".join(
-        f"- {job_dir / path}" for path in crop_paths[:18]
-    ) or "- (No crops generated)"
-    constraint_lines = "\n".join(
-        f"- {constraint.get('kind')}: {constraint.get('text')}"
-        for constraint in evidence.get("assembly_constraints", [])
-    ) or "- (No assembly constraints detected)"
-    evidence_summary = (
-        f"- Detected document type: {evidence.get('document_type')}\n"
-        f"- Detected units: {evidence.get('units') or 'unknown'}\n"
-        f"- Needs OCR/visual dimension reading: {bool(evidence.get('needs_ocr'))}\n"
-        f"- Extracted callout dimensions: {'\n'.join(callout_dim_lines)}\n"
-        f"- Missing references: {', '.join(evidence.get('missing_references') or []) or 'none'}\n"
-        f"- Components:\n{component_lines}\n"
-        f"- Assembly constraints:\n{constraint_lines}"
-    )
-
-    resume_block = ""
-    if prev_checkpoint:
-        prev_files = [
-            f"- {c['name']} ({c['path']})"
-            for c in (prev_checkpoint.get("completed_outputs") or [])
-            if c.get("path") and Path(c["path"]).exists()
-        ]
-        partial_line = (
-            f"- Partial canvas snapshot: {prev_checkpoint['partial_sc_path']} "
-            f"(call `{server_name}` `open` on this path, then `inspect_design` & `measure {{}}` before continuing)\n"
-            if prev_checkpoint.get("partial_sc_path") and Path(prev_checkpoint["partial_sc_path"]).exists()
-            else ""
-        )
-        resume_block = (
-            "\n=== RESUME FROM PREVIOUS CHECKPOINT ===\n"
-            f"Previous run status: {prev_checkpoint.get('status')} ({prev_checkpoint.get('failure_reason') or 'stopped'})\n"
-            f"Already saved & verified artifacts (DO NOT rebuild these):\n"
-            + ("\\n".join(prev_files) if prev_files else "- (None saved yet)")
-            + "\n"
-            + partial_line
-            + f"New/updated user instruction: {prompt or '(Continue remaining work and save/export primary paths)'}\n"
-            "Continue ONLY the remaining parts/features and finish by saving/exporting to the primary Save Paths.\n"
-            "=== END RESUME CONTEXT ===\n\n"
-        )
-
-    judgment_override = ""
-    if any(
-        kw in (prompt or "").lower()
-        for kw in (
-            "do it as you want",
-            "best judgment",
-            "engineering judgment",
-            "go ahead",
-            "proceed anyway",
-            "authorize",
-            "ignore marking",
-            "assume",
-        )
-    ):
-        judgment_override = (
-            "=== USER AUTHORIZATION: BEST ENGINEERING JUDGMENT ===\n"
-            "The user explicitly authorized proceeding with your best engineering judgment for any minor ambiguities or non-geometric/marking callouts. "
-            "Do NOT stop empty-handed. You MUST build, verify, save, and export the 3D B-Rep model, and document any assumptions in your final report.\n\n"
-        )
-
-    if resumed_via_acp:
-        instructions = (
-            f"{judgment_override}"
-            f"{resume_block}"
-            f"Primary Save Paths: Native SolidCraft (.sc): {sc_path} | AP242 STEP (.step): {step_path}\n"
-            "Continue modeling from the current state, preserving a designer-editable parametric tree (named parameters, named sketches/features, fully constrained sketches, expressions not magic numbers). "
-            "Verify with `measure {}`, save & export, and summarize."
-        )
-        prompt_blocks = [{"type": "text", "text": instructions}]
-    else:
         instructions = (
             f"You are an expert CAD engineer modeling a precise 3D mechanical part in SolidCraft using the `{server_name}` MCP tools.\n\n"
-            f"{judgment_override}"
-            f"{resume_block}"
-            f"Input Drawings ({len(ctx['names'])} file(s)): {', '.join(ctx['names']) or 'Text Specification'}\n"
-            f"Local Drawing File Paths (you may crop zoomed detail/section views with PyMuPDF `fitz` at 400 DPI if any callouts are small):\n"
-            + "\n".join(f"- {p}" for p in resolved_paths) or "- (None)\n"
-            f"Evidence manifest (read this first): {evidence_path}\n"
-            f"Job directory (contains evidence.json, evidence.md, and high-resolution crops): {job_dir}\n"
-            f"User Notes: {prompt or '(None provided)'}\n"
-            f"Target Volume (from drawings if present): {', '.join(f'{v} mm^3' for v in ctx['target_vols']) or 'Not specified'}\n"
-            f"Detected drawing facts:\n{evidence_summary}\n"
-            f"High-resolution crops (use these for small dimensions and section/detail views):\n{crop_lines}\n"
-            f"Attached Drawing Images (overview only; prefer crops for small callouts):\n"
-            + "\n".join(f"- Image {idx + 1}: {label}" for idx, (label, _) in enumerate(ctx["images"]))
-            or "- (No image attachments)\n"
-            f"Save Paths (MUST save & export before finishing):\n"
-            f"- Native SolidCraft (.sc): {sc_path}\n"
-            f"- AP242 STEP (.step): {step_path}\n\n"
-            f"Extracted Drawing Text & Callouts (full copy is in evidence.json):\n{ctx['text'][:4000] or '(No embedded PDF text extracted)'}\n\n"
+            f"{judgment_override}{resume_block}"
+            f"Input Drawings ({len(ctx['names'])} file(s)): {file_label}\n"
+            f"Local Drawing File Paths (you may crop zoomed detail/section views with PyMuPDF `fitz` at 400 DPI if any callouts are small):\n{disk_paths_lines}\n"
+            f"Evidence manifest (read this first): {evidence_path}\nJob directory (contains evidence.json, evidence.md, and high-resolution crops): {job_dir}\n"
+            f"User Notes: {prompt or '(None provided)'}\nTarget Volume (from drawings if present): {target_vol_line}\n"
+            f"Detected drawing facts:\n{evidence_summary}\nHigh-resolution crops (use these for small dimensions and section/detail views):\n{crop_lines}\n"
+            f"Attached Drawing Images (overview only; prefer crops for small callouts):\n{image_index_lines}\n"
+            f"Save Paths (MUST save & export before finishing):\n- Native SolidCraft (.sc): {sc_path}\n- AP242 STEP (.step): {step_path}\n\n"
+            f"Extracted Drawing Text & Callouts (full copy is in evidence.json):\n{extracted_excerpt}\n\n"
             "Required Workflow:\n"
             f"1. Read `{evidence_path}` before modeling. Do not infer the part identity from a filename. Use the dimension tokens, resolved references, notes, and crops in that manifest.\n"
             f"2. Read `scripts/modeling_SKILL.md` and `scripts/modeling_reference.md` (or call `{server_name}` `skill_reference`) so every SolidCraft command, plane, axis, and coordinate convention is exact.\n"
@@ -854,110 +779,35 @@ def build_with_codex_acp(
             "- Editability smoke test before final save: after a successful `measure`, do one `batch` with `coalesce_parameters:true` that changes 1-2 key parameters, `measure` to confirm bbox/volume moved as expected, then restore original values in one `batch` and `measure` again. Save/export only the restored final state.\n"
             "- Final summary must include: parameter names, major feature/sketch tree, what key parameters control, and any assumptions/unresolved dimensions."
         )
+
         prompt_blocks = [{"type": "text", "text": instructions}]
         for _, b64_img in ctx["images"]:
             prompt_blocks.append({"type": "image", "data": b64_img, "mimeType": "image/png"})
 
-    prompt_rpc_id = next_id()
-    send_json({
-        "jsonrpc": "2.0",
-        "id": prompt_rpc_id,
-        "method": "session/prompt",
-        "params": {"sessionId": session_id, "prompt": prompt_blocks},
-    })
-    prompt_res = wait_for_id(prompt_rpc_id)
-    flush_text_buffer()
+        prompt_rpc_id = next_rpc_id
+        send_json({"jsonrpc": "2.0", "id": prompt_rpc_id, "method": "session/prompt", "params": {"sessionId": session_id, "prompt": prompt_blocks}})
+        prompt_res = wait_for_id(prompt_rpc_id, deadline)
+        flush_text_buffer()
 
-    p_result = prompt_res.get("result", {})
-    usage_obj = p_result.get("usage") or {}
-    if usage_obj:
-        usage_stats["total_tokens"] = int(usage_obj.get("totalTokens") or 0)
-
-    emit("log", {"text": "[CODEX] Prompt sent to Codex ACP", "level": "muted"})
-    emit("stage", {"stage": 2, "status": "in-progress", "label": "Codex ACP Analyzing & Modeling"})
-
-    deadline = time.time() + timeout_s
-    last_process = None
-    while time.time() < deadline:
-        if cancel_event and cancel_event.is_set():
-            send_json({
-                "jsonrpc": "2.0",
-                "id": next_id(),
-                "method": "session/cancel",
-                "params": {"sessionId": session_id},
-            })
+        p_result = prompt_res.get("result", {})
+        usage_obj = p_result.get("usage") or {}
+        if usage_obj:
+            usage_stats["total_tokens"] = int(usage_obj.get("totalTokens") or 0); usage_stats["input_tokens"] = int(usage_obj.get("inputTokens") or 0); usage_stats["output_tokens"] = int(usage_obj.get("outputTokens") or 0); usage_stats["thought_tokens"] = int(usage_obj.get("thoughtTokens") or 0)
+        quota_models = (p_result.get("_meta") or {}).get("quota", {}).get("model_usage") or []
+        if quota_models: usage_stats["model"] = quota_models[0].get("model") or usage_stats["model"]
+        if usage_stats["total_tokens"]: emit("log", {"text": f"[CODEX USAGE] Model: {usage_stats['model']} | Total: {usage_stats['total_tokens']:,} tokens (in: {usage_stats['input_tokens']:,}, out: {usage_stats['output_tokens']:,}, reasoning: {usage_stats['thought_tokens']:,})", "level": "cherry"})
+        emit("usage", usage_stats)
+        emit("stage", {"stage": 2, "status": "completed", "label": "Codex Modeling Complete"})
+        emit("stage", {"stage": 3, "status": "in-progress", "label": "Verifying SolidCraft Output"})
+        measured_vol, is_closed, body_count, _measure_data = _measure_solidcraft_result(solidcraft_args, sc_path)
+        emit("stage", {"stage": 3, "status": "completed", "label": "Output Verified"})
+        stop_reason = prompt_res.get("result", {}).get("stopReason", "end_turn")
+        summary_text = "\n".join(final_agent_messages[-2:]) if final_agent_messages else ""
+        return {"ok": True, "part_name": provisional_title, "features": max(1, tool_calls_count), "volume_mm3": measured_vol, "closed": is_closed if body_count > 0 else True, "body_count": body_count, "stop_reason": stop_reason, "summary": summary_text, "usage": usage_stats, "evidence_path": str(evidence_path), "job_dir": str(job_dir), "completed_outputs": []}
+    except Exception as e:
+        if str(e) == "Cancelled by user" or (cancel_event and cancel_event.is_set()):
             emit("log", {"text": "[CODEX] Build cancelled by user", "level": "warning"})
-            emit("complete", {
-                "ok": False,
-                "cancelled": True,
-                "resumable": True,
-                "job_id": job_dir.name,
-                "part_name": provisional_title,
-            })
-            s.close()
-            return {
-                "ok": False,
-                "cancelled": True,
-                "resumable": True,
-                "part_name": provisional_title,
-                "job_dir": str(job_dir),
-                "completed_outputs": [],
-            }
-
-        if on_process:
-            try:
-                proc_info = on_process()
-                if proc_info:
-                    last_process = proc_info
-            except Exception:
-                pass
-
-        try:
-            msg = recv_json()
-        except Exception:
-            time.sleep(1.0)
-            continue
-
-        msg_type = msg.get("type")
-        if msg_type == "log":
-            text = msg.get("text", "")
-            level = msg.get("level", "info")
-            if text:
-                emit("log", {"text": text, "level": level})
-        elif msg_type == "metrics":
-            emit("metrics", msg.get("data", {}))
-        elif msg_type == "stage":
-            emit("stage", msg.get("data", {}))
-        elif msg_type == "usage":
-            emit("usage", msg.get("data", {}))
-        elif msg_type == "complete":
-            result = msg.get("result", {})
-            emit("complete", result)
-            s.close()
-            return result
-        elif msg_type == "error":
-            emit("log", {"text": f"[CODEX ERROR] {msg.get('text', msg)}", "level": "warning"})
-        elif msg_type == "progress":
-            # Codex ACP stream progress may include partial results.
-            pass
-        else:
-            # Unknown event types are ignored.
-            pass
-
-    emit("log", {"text": "[CODEX] Build timed out after requested timeout", "level": "warning"})
-    emit("complete", {
-        "ok": False,
-        "error": "build timed out",
-        "resumable": True,
-        "job_id": job_dir.name,
-        "part_name": provisional_title,
-    })
-    s.close()
-    return {
-        "ok": False,
-        "error": "build timed out",
-        "resumable": True,
-        "part_name": provisional_title,
-        "job_dir": str(job_dir),
-        "completed_outputs": [],
-    }
+            return {"ok": False, "cancelled": True, "resumable": True, "part_name": provisional_title, "job_dir": str(job_dir), "completed_outputs": []}
+        raise
+    finally:
+        _kill_process_tree(proc)
