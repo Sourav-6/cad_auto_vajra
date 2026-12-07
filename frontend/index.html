@@ -2328,20 +2328,60 @@
         }
       }
 
-      for (const name of names) {
-        const available = await headUpload(name);
+      const restoredFromUploads = [];
+      for (let i = 0; i < names.length; i++) {
+        const name = names[i];
+        const isPdf = name.toLowerCase().endsWith('.pdf');
+        const previewName = isPdf ? `${name}.png` : name;
+        const hasPreview = await headUpload(previewName);
         if (token !== sessionRestoreToken) return;
-        if (available) {
-          sessionDrawingSource[session.id] = 'uploaded';
-          showSessionPreview('/uploads/' + encodeURIComponent(name), name);
-          renderSessionDetail();
-          return;
+        if (hasPreview) {
+          const pUrl = '/uploads/' + encodeURIComponent(previewName);
+          restoredFromUploads.push({
+            id: `sess_${session.id}_up_${i}_${name}`,
+            name: name,
+            uploadedName: name,
+            size: 0,
+            type: isPdf ? 'application/pdf' : 'image/png',
+            previewUrl: pUrl,
+            dataUrl: pUrl,
+            detectedTitle: `Session drawing: ${name}`
+          });
         }
+      }
+      if (restoredFromUploads.length > 0 && !activeBuildId) {
+        attachedFiles = restoredFromUploads;
+        selectedFileIds = new Set(restoredFromUploads.map(f => f.id));
+        currentPreviewIndex = 0;
+        sessionDrawingSource[session.id] = 'uploaded';
+        renderAttachmentsTray();
+        selectPreview(0, true);
+        renderSessionDetail();
+        return;
       }
 
       if (session.preview_url) {
         sessionDrawingSource[session.id] = 'fallback';
-        showSessionPreview(session.preview_url, session.title);
+        if (!activeBuildId) {
+          const fallbackName = names[0] || session.title || 'Session drawing';
+          const fallbackItem = {
+            id: `sess_${session.id}_fb_0`,
+            name: fallbackName,
+            uploadedName: names[0] || '',
+            size: 0,
+            type: fallbackName.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/png',
+            previewUrl: session.preview_url,
+            dataUrl: session.preview_url,
+            detectedTitle: `Session drawing: ${fallbackName}`
+          };
+          attachedFiles = [fallbackItem];
+          selectedFileIds = new Set([fallbackItem.id]);
+          currentPreviewIndex = 0;
+          renderAttachmentsTray();
+          selectPreview(0, true);
+        } else {
+          showSessionPreview(session.preview_url, session.title);
+        }
         renderSessionDetail();
       }
     }

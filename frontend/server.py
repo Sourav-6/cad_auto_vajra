@@ -421,6 +421,17 @@ def _session_summary(job_dir, active_ids=frozenset()):
     )
     if not preview_url:
         preview_url = next((o['url'] for o in outputs if o['name'].lower().endswith('.png')), '')
+    if not preview_url:
+        crops_dir = job_dir / 'crops'
+        if crops_dir.is_dir():
+            crop_pngs = sorted(crops_dir.glob('*overview*.png')) or sorted(crops_dir.glob('*.png'))
+            if crop_pngs:
+                preview_url = (
+                    '/output/jobs/'
+                    + urllib.parse.quote(job_dir.name)
+                    + '/crops/'
+                    + urllib.parse.quote(crop_pngs[0].name)
+                )
 
     engine = str(meta.get('engine') or checkpoint.get('engine') or '').strip().lower()
     if engine not in ('codex', 'blueprint', 'local'):

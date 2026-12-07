@@ -529,107 +529,6 @@ def _merge_usage_totals(prev_usage, curr_usage):
     return merged
 
 
-def _iter_text_values(value):
-    """Yield every string nested inside a tool-update payload."""
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, dict):
-        for item in value.values():
-            yield from _iter_text_values(item)
-    elif isinstance(value, (list, tuple)):
-        for item in value:
-            yield from _iter_text_values(item)
-
-
-def _scan_measure_metrics(text):
-    """Pull volume / closed / body count out of a measure tool result.
-
-    A measure payload carries the authoritative value in ``total.volume_mm3`` and
-    repeats a per-body ``volume_mm3`` for each entry in ``bodies``; prefer the
-    total so a multi-body result is not reported as just its last body.
-    """
-    if not text or "volume_mm3" not in text:
-        return None
-    found = {}
-
-    def as_volume(value):
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return None
-        return float(value)
-
-    def extract(node, depth=0):
-        if depth > 6 or node is None:
-            return
-        if isinstance(node, list):
-            for item in node:
-                extract(item, depth + 1)
-            return
-        if not isinstance(node, dict):
-            return
-
-        total = node.get("total")
-        if isinstance(total, dict):
-            vol = as_volume(total.get("volume_mm3"))
-            if vol is not None and "volume_mm3" not in found:
-                found["volume_mm3"] = vol
-        vol = as_volume(node.get("volume_mm3"))
-        if vol is not None and "volume_mm3" not in found:
-            found["volume_mm3"] = vol
-
-        bodies = node.get("bodies")
-        if isinstance(bodies, list):
-            if "body_count" not in found:
-                found["body_count"] = len(bodies)
-            flags = [
-                body.get("closed")
-                for body in bodies
-                if isinstance(body, dict) and isinstance(body.get("closed"), bool)
-            ]
-            if flags and "closed" not in found:
-                found["closed"] = all(flags)
-
-        for key, value in node.items():
-            if key in ("total", "bodies"):
-                continue
-            if isinstance(value, (dict, list)):
-                extract(value, depth + 1)
-
-    def parse_json(blob):
-        try:
-            return json.loads(blob)
-        except Exception:
-            return None
-
-    data = parse_json(text)
-    if data is not None:
-        extract(data)
-
-    # The payload may itself be a JSON string nested in another JSON document.
-    if "volume_mm3" not in found and data is not None:
-        for blob in _iter_text_values(data):
-            inner = parse_json(blob.strip())
-            if inner is not None:
-                extract(inner)
-            if "volume_mm3" in found:
-                break
-
-    if "volume_mm3" not in found:
-        match = re.search(
-            r'volume_mm3\\?"?\s*:\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)',
-            text,
-        )
-        if match:
-            try:
-                found["volume_mm3"] = float(match.group(1))
-            except ValueError:
-                pass
-    if "closed" not in found:
-        match = re.search(r'closed\\?"?\s*:\s*(true|false)', text, re.IGNORECASE)
-        if match:
-            found["closed"] = match.group(1).lower() == "true"
-    return found or None
-
-
 def _choose_permission_option(options):
     """Select an allow option for non-interactive SolidCraft CAD tool execution."""
     if not options:
@@ -710,18 +609,6 @@ def build_with_codex_acp(
         )
 
     ctx = _prepare_multi_drawing_context(resolved_paths)
-
-    provisional_title = (
-        f"Codex ACP: {ctx['names'][0]}"
-        + (f" (+{len(ctx['names']) - 1} files)" if len(ctx["names"]) > 1 else "")
-        if ctx["names"]
-        else f"Codex ACP: {prompt[:40] or 'Custom Model'}"
-    )
-    emit("metrics", {
-        "job_id": job_dir.name,
-        "part_name": provisional_title,
-        "phase": "modeling",
-    })
 
     missing_references = list(evidence.get("missing_references") or [])
     if missing_references:
@@ -882,7 +769,6 @@ def build_with_codex_acp(
 
     text_buffer = []
     tool_calls_count = 0
-    live_volume = None
     final_agent_messages = []
     usage_stats = {
         "model": codex_model,
@@ -909,7 +795,7 @@ def build_with_codex_acp(
                         emit("log", {"text": f"[CODEX] {seg[:240]}", "level": "muted"})
 
     def wait_for_id(target_id, max_deadline):
-        nonlocal tool_calls_count, live_volume
+        nonlocal tool_calls_count
         last_activity = time.time()
         last_heartbeat = time.time()
         while True:
@@ -1047,27 +933,6 @@ def build_with_codex_acp(
                         title = upd.get("title", upd.get("toolCallId", "tool"))
                         lvl = "success" if status == "completed" else "warning"
                         emit("log", {"text": f"  -> {title}: {status}", "level": lvl})
-                        if status == "completed":
-                            tool_text = "\n".join(_iter_text_values(upd.get("content")))
-                            raw_output = upd.get("rawOutput")
-                            if isinstance(raw_output, str):
-                                tool_text += "\n" + raw_output
-                            found = _scan_measure_metrics(tool_text)
-                            if found and found.get("volume_mm3") is not None:
-                                volume = found["volume_mm3"]
-                                if volume != live_volume:
-                                    live_volume = volume
-                                    metrics_payload = {
-                                        "job_id": job_dir.name,
-                                        "part_name": provisional_title,
-                                        "volume_mm3": volume,
-                                        "phase": "measured",
-                                    }
-                                    if "closed" in found:
-                                        metrics_payload["closed"] = found["closed"]
-                                    if "body_count" in found:
-                                        metrics_payload["body_count"] = found["body_count"]
-                                    emit("metrics", metrics_payload)
                         if status == "completed" and any(k in title.lower() for k in ("save", "export")):
                             seed = [c["path"] for c in prev_completed if c.get("path")]
                             checkpoint_state["completed_outputs"] = _scan_saved_artifacts(
@@ -1277,29 +1142,8 @@ def build_with_codex_acp(
                 "=== END RESUME CONTEXT ===\n\n"
             )
 
-        judgment_override = ""
-        if any(
-            kw in (prompt or "").lower()
-            for kw in (
-                "do it as you want",
-                "best judgment",
-                "engineering judgment",
-                "go ahead",
-                "proceed anyway",
-                "authorize",
-                "ignore marking",
-                "assume",
-            )
-        ):
-            judgment_override = (
-                "=== USER AUTHORIZATION: BEST ENGINEERING JUDGMENT ===\n"
-                "The user explicitly authorized proceeding with your best engineering judgment for any minor ambiguities or non-geometric/marking callouts. "
-                "Do NOT stop empty-handed. You MUST build, verify, save, and export the 3D B-Rep model, and document any assumptions in your final report.\n\n"
-            )
-
         if resumed_via_acp:
             instructions = (
-                f"{judgment_override}"
                 f"{resume_block}"
                 f"Primary Save Paths: Native SolidCraft (.sc): {sc_path} | AP242 STEP (.step): {step_path}\n"
                 "Continue modeling from the current state, verify with `measure {}`, save & export, and summarize."
@@ -1308,7 +1152,6 @@ def build_with_codex_acp(
         else:
             instructions = (
                 f"You are an expert CAD engineer modeling a precise 3D mechanical part in SolidCraft using the `{server_name}` MCP tools.\n\n"
-                f"{judgment_override}"
                 f"{resume_block}"
                 f"Input Drawings ({len(ctx['names'])} file(s)): {file_label}\n"
             f"Local Drawing File Paths (you may crop zoomed detail/section views with PyMuPDF `fitz` at 400 DPI if any callouts are small):\n{disk_paths_lines}\n"
@@ -1329,7 +1172,6 @@ def build_with_codex_acp(
             f"3. Call `{server_name}` `new_design` with {{}} to clear the canvas.\n"
             "4. Carefully read EVERY view (top, front, side, sections A-A/B-B, detail views, notes, units) across ALL attached files. Use the high-resolution crops for any small or ambiguous callout. If a referenced external drawing is missing, stop and report review_required instead of guessing.\n"
             "4b. Tabulated drawings: if the drawing contains a dimension/configuration table with multiple part numbers (e.g. P/N rows) and the user prompt does NOT restrict to one specific part number, do NOT stop to ask for part-number selection. Build each distinct dimensional configuration one by one (reuse the parameterized design via `set_param` when topology is shared, or `new_design` if topology changes; if two P/N rows have identical dimensions and differ only in material/compound/marking, do not rebuild from scratch), verify with `measure {}`, and save/export each unique geometry as `output/<PART_NUMBER>.sc` and `output/<PART_NUMBER>.step`. Finish by leaving the first/base part number saved/exported to the primary paths below so the studio export buttons and validation inspect it.\n"
-            "4c. Best-judgment override: if the user prompt authorizes proceeding (e.g. 'do it as you want', 'use best judgment', 'go ahead', 'authorize ...', 'assume'), or for cosmetic/marking callouts that do not affect 3D B-Rep geometry, do NOT stop empty-handed — build, verify, save, and export the best engineering interpretation and list any assumptions in your final summary.\n"
             "5. If the evidence says the drawing is an assembly, create one closed body per component and keep the components separate. Do not merge a bonded component into its parent body. Preserve assembly notes such as bond-only-on-flat-surface constraints in the report.\n"
             "6. Work out all dimensions in mm (1 in = 25.4 mm), choose an origin-centered coordinate frame, and build cleanly in `batch` calls (`verbose: false`, named parameters and features). Verify each major stage with `measure {}`.\n"
             f"7. After all features (fillets, chamfers, grooves, notches, countersinks, pockets, bores) are built, call `{server_name}` `measure` (`closed: true`, bbox, volume) AND `{server_name}` `screenshot` (`{{\"source\": \"model\", \"view\": \"iso\", \"width\": 640, \"height\": 420}}`, plus `top` if interior features exist) to visually confirm the 3D geometry matches the drawing. Fix any discrepancies.\n"
@@ -1430,8 +1272,13 @@ def build_with_codex_acp(
         emit("stage", {"stage": 3, "status": "completed", "label": "Output Verified"})
 
         stop_reason = prompt_res.get("result", {}).get("stopReason", "end_turn")
-        summary_text = "\n\n".join(final_agent_messages)[-4000:] if final_agent_messages else ""
-        part_title = provisional_title
+        summary_text = "\n".join(final_agent_messages[-2:]) if final_agent_messages else ""
+        part_title = (
+            f"Codex ACP: {ctx['names'][0]}"
+            + (f" (+{len(ctx['names']) - 1} files)" if len(ctx["names"]) > 1 else "")
+            if ctx["names"]
+            else f"Codex ACP: {prompt[:40] or 'Custom Model'}"
+        )
 
         seed_paths = [c["path"] for c in prev_completed if c.get("path")]
         checkpoint_state["completed_outputs"] = _scan_saved_artifacts(
@@ -1496,7 +1343,12 @@ def build_with_codex_acp(
         _write_checkpoint(job_dir, checkpoint_state)
         if usage_stats.get("total_tokens"):
             emit("usage", usage_stats)
-        part_title = provisional_title
+        part_title = (
+            f"Codex ACP: {ctx['names'][0]}"
+            + (f" (+{len(ctx['names']) - 1} files)" if len(ctx["names"]) > 1 else "")
+            if ctx["names"]
+            else f"Codex ACP: {prompt[:40] or 'Custom Model'}"
+        )
         return {
             "ok": False,
             "cancelled": True,
