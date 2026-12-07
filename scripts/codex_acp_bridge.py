@@ -808,7 +808,8 @@ def build_with_codex_acp(
             f"{judgment_override}"
             f"{resume_block}"
             f"Primary Save Paths: Native SolidCraft (.sc): {sc_path} | AP242 STEP (.step): {step_path}\n"
-            "Continue modeling from the current state, verify with `measure {}`, save & export, and summarize."
+            "Continue modeling from the current state, preserving a designer-editable parametric tree (named parameters, named sketches/features, fully constrained sketches, expressions not magic numbers). "
+            "Verify with `measure {}`, save & export, and summarize."
         )
         prompt_blocks = [{"type": "text", "text": instructions}]
     else:
@@ -843,7 +844,15 @@ def build_with_codex_acp(
             "6. Work out all dimensions in mm (1 in = 25.4 mm), choose an origin-centered coordinate frame, and build cleanly in `batch` calls (`verbose: false`, named parameters and features). Verify each major stage with `measure {}`.\n"
             f"7. After all features (fillets, chamfers, grooves, notches, countersinks, pockets, bores) are built, call `{server_name}` `measure` (`closed: true`, bbox, volume) AND `{server_name}` `screenshot` (`{{\"source\": \"model\", \"view\": \"iso\", \"width\": 640, \"height\": 420}}`, plus `top` if interior features exist) to visually confirm the 3D geometry matches the drawing. Fix any discrepancies.\n"
             f"8. Call `{server_name}` `save` with {{\"path\": {json.dumps(str(sc_path))}}} and `export` with {{\"path\": {json.dumps(str(step_path))}}}.\n"
-            "9. Reply concisely with the final part title, detected assembly components, key dimensions verified, unresolved dimensions, and measured volume."
+            "9. Reply concisely with the final part title, detected assembly components, key dimensions verified, unresolved dimensions, and measured volume.\n\n"
+            "Editable CAD deliverable (required; designers must be able to edit the .sc):\n"
+            "- Parameter table first: create named parameters for every driving dimension with units (e.g. \"110 mm\", \"0.47 in\"). Use parameter expressions in sketch dimensions and feature fields; do not hardcode derived numbers or duplicate coordinates when an expression/pattern/mirror can express intent.\n"
+            "- Readable feature tree: name every sketch and feature by function (BaseSketch, BaseExtrude, BossSketch, BoltHole, BoltHolePattern, EdgeFillet). One feature = one design intent; keep order logical (base -> main forms -> cuts/holes -> patterns/mirrors -> fillets/chamfers -> shell when appropriate).\n"
+            "- Editable sketches: keep sketches simple and on meaningful planes; fully constrain to DOF 0; dimension to origin/axes or explicit datums using expressions; use symmetry/equal/coincident/horizontal/vertical constraints. Prefer `sketch.draw.dimensioned` or parameter-driven `sketch.dimension` values. Avoid dumping unconstrained/freehand geometry.\n"
+            "- Repeats and positions: use `solid.pattern.*` / `solid.mirror` for repeated features; for holes/positions that must follow geometry use expressions and/or `solid.hole`/cylinder references instead of absolute coordinates that drift on edits.\n"
+            "- Build order/stability: fillet outside edges before shell (except shell-removed edges or curved-face fillet cases per skill). Use primitives (`solid.box`/`solid.cylinder`/`solid.hole`) only when simple and fully parameterized.\n"
+            "- Editability smoke test before final save: after a successful `measure`, do one `batch` with `coalesce_parameters:true` that changes 1-2 key parameters, `measure` to confirm bbox/volume moved as expected, then restore original values in one `batch` and `measure` again. Save/export only the restored final state.\n"
+            "- Final summary must include: parameter names, major feature/sketch tree, what key parameters control, and any assumptions/unresolved dimensions."
         )
         prompt_blocks = [{"type": "text", "text": instructions}]
         for _, b64_img in ctx["images"]:
