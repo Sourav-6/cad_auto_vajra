@@ -693,7 +693,8 @@ def build_with_codex_acp(
     try:
         emit("stage", {"stage": 1, "status": "in-progress", "label": "Starting Codex ACP + SolidCraft MCP"})
         emit("log", {"text": f"[CODEX] Launching {Path(codex_cmd).name}...", "level": "cherry"})
-        start_time = time.time(); deadline = start_time + timeout_s
+        run_started_at = time.time()
+        start_time = run_started_at; deadline = start_time + timeout_s
         send_json({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "clientCapabilities": {}, "clientInfo": {"name": "solidflow-studio", "version": "2.0"}}})
         wait_for_id(1, deadline)
         send_json({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": str(workspace_dir), "mcpServers": [{"name": server_name, "command": mcp_command, "args": mcp_args, "env": []}]}})
@@ -795,10 +796,56 @@ def build_with_codex_acp(
         emit("stage", {"stage": 2, "status": "completed", "label": "Codex Modeling Complete"})
         emit("stage", {"stage": 3, "status": "in-progress", "label": "Verifying SolidCraft Output"})
         measured_vol, is_closed, body_count, _measure_data = _measure_solidcraft_result(solidcraft_args, sc_path)
-        emit("stage", {"stage": 3, "status": "completed", "label": "Output Verified"})
+        artifact_paths = [p for p in (sc_path, step_path) if p and Path(p).exists() and Path(p).stat().st_size > 0]
+        completed_outputs = []
+        for p in artifact_paths:
+            pp = Path(p)
+            try:
+                mtime = pp.stat().st_mtime
+            except Exception:
+                mtime = 0
+            if mtime >= run_started_at - 5:
+                completed_outputs.append({"name": pp.name, "path": str(pp), "kind": pp.suffix.lstrip('.').lower()})
+        has_verified_body = body_count > 0
+        has_artifacts = len(artifact_paths) > 0
+        has_fresh_artifacts = len(completed_outputs) > 0
+        verified = has_verified_body and has_fresh_artifacts
+        findings = []
+        if not has_verified_body:
+            findings.append("No measured solid body was verified in SolidCraft after the Codex run.")
+        if not has_artifacts:
+            findings.append("No .sc/.step artifact was produced for this run.")
+        elif not completed_outputs:
+            findings.append("Only pre-existing output artifacts were found; no fresh .sc/.step was confirmed for this run.")
         stop_reason = prompt_res.get("result", {}).get("stopReason", "end_turn")
         summary_text = "\n".join(final_agent_messages[-2:]) if final_agent_messages else ""
-        return {"ok": True, "part_name": provisional_title, "features": max(1, tool_calls_count), "volume_mm3": measured_vol, "closed": is_closed if body_count > 0 else True, "body_count": body_count, "stop_reason": stop_reason, "summary": summary_text, "usage": usage_stats, "evidence_path": str(evidence_path), "job_dir": str(job_dir), "completed_outputs": []}
+        summary_lower = summary_text.lower()
+        if ("review required" in summary_lower) or ("could not" in summary_lower and "model" in summary_lower) or ("not modeled" in summary_lower) or ("unresolved" in summary_lower):
+            if verified:
+                findings.append("Codex summary indicates unresolved/review-required details; designer review is required.")
+            verified = False
+        review_required = (not verified) or bool(findings)
+        emit("stage", {"stage": 3, "status": "completed" if verified and not review_required else "warning", "label": "Output Verified" if verified and not review_required else "Output Verification Incomplete"})
+        result = {
+            "ok": bool(verified),
+            "review_required": bool(review_required),
+            "part_name": provisional_title,
+            "features": max(1, tool_calls_count),
+            "volume_mm3": measured_vol,
+            "closed": is_closed if has_verified_body else None,
+            "body_count": body_count,
+            "stop_reason": stop_reason,
+            "summary": summary_text,
+            "usage": usage_stats,
+            "evidence_path": str(evidence_path),
+            "job_dir": str(job_dir),
+            "completed_outputs": completed_outputs or [{"name": Path(p).name, "path": str(p), "kind": Path(p).suffix.lstrip('.').lower()} for p in artifact_paths],
+            "artifacts": {"sc_path": str(sc_path) if sc_path and Path(sc_path).exists() else None, "step_path": str(step_path) if step_path and Path(step_path).exists() else None},
+            "validation": {"ok": bool(verified and not findings), "review_required": bool(review_required), "findings": findings, "checks": [], "artifacts": {"ok": has_artifacts, "checks": [], "findings": [] if has_artifacts else ["No .sc/.step artifact was produced for this run."]}, "requirements": {"total": 0, "passed": 0, "failed": 0, "unchecked": 0, "items": []}},
+        }
+        if findings:
+            emit("log", {"text": "[CODEX] Review required: " + " ".join(findings[:3]), "level": "warning"})
+        return result
     except Exception as e:
         if str(e) == "Cancelled by user" or (cancel_event and cancel_event.is_set()):
             emit("log", {"text": "[CODEX] Build cancelled by user", "level": "warning"})

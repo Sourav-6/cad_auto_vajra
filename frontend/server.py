@@ -1134,8 +1134,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     'usage': res_codex.get('usage'),
                     'step_file': f'/output/{slug}.step',
                     'sc_file': f'/output/{slug}.sc',
-                    'step_url': f'/output/{slug}.step' if step_path.exists() else '',
-                    'sc_url': f'/output/{slug}.sc' if sc_path.exists() else '',
+                    'step_url': _output_url((res_codex.get('artifacts') or {}).get('step_path')) if (res_codex.get('artifacts') or {}).get('step_path') else (f'/output/{slug}.step' if (res_codex.get('ok') and step_path.exists()) else ''),
+                    'sc_url': _output_url((res_codex.get('artifacts') or {}).get('sc_path')) if (res_codex.get('artifacts') or {}).get('sc_path') else (f'/output/{slug}.sc' if (res_codex.get('ok') and sc_path.exists()) else ''),
                     'evidence_url': _output_url(res_codex.get('evidence_path')),
                     'validation_url': _output_url(res_codex.get('validation_path')),
                     'elapsed_s': elapsed
@@ -1465,8 +1465,9 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         if session_id and requested_session_dir is None:
             emit('log', {'text': f'[SESSION] Unknown session {session_id}; creating a new one.', 'level': 'warning'})
         elif requested_session_dir is not None and requested_session_dir.name in _active_job_ids():
-            requested_session_dir = None
-            emit('log', {'text': '[SESSION] That session is already building; creating a new one.', 'level': 'warning'})
+            emit('log', {'text': '[SESSION] That session is already building. Stop it before starting another build.', 'level': 'warning'})
+            emit('complete', {'ok': False, 'error': 'Session already building', 'job_id': requested_session_dir.name})
+            return
 
         if engine == 'codex':
             if not codex_acp_bridge:
@@ -1570,13 +1571,17 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     )
 
                 measured_vol = res_codex.get('volume_mm3')
-                is_closed = res_codex.get('closed', True)
+                is_closed = res_codex.get('closed')
                 vol_label = f"{measured_vol:,.1f} mm³" if measured_vol else "Verified"
+                has_step = bool((res_codex.get('artifacts') or {}).get('step_path')) or step_path.exists()
+                has_sc = bool((res_codex.get('artifacts') or {}).get('sc_path')) or sc_path.exists()
                 if res_codex.get('ok'):
                     emit('stage', {'stage': 4, 'status': 'completed', 'label': 'Codex ACP Build Verified'})
                     emit('log', {'text': f'Solid verified: {res_codex.get("part_name")} (Vol: {vol_label})', 'level': 'success'})
                 else:
                     emit('stage', {'stage': 4, 'status': 'warning', 'label': 'Codex ACP Review Required'})
+                    if not has_sc and not has_step:
+                        emit('log', {'text': '[CODEX] No verified .sc/.step artifact was produced for this run.', 'level': 'warning'})
                 emit('complete', {
                     'ok': bool(res_codex.get('ok')),
                     'resumable': bool(res_codex.get('resumable')),
@@ -1592,8 +1597,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     'body_count': res_codex.get('body_count'),
                     'validation': res_codex.get('validation') or {},
                     'usage': res_codex.get('usage'),
-                    'step_url': f'/output/{slug}.step' if step_path.exists() else '',
-                    'sc_url': f'/output/{slug}.sc' if sc_path.exists() else '',
+                    'step_url': _output_url((res_codex.get('artifacts') or {}).get('step_path')) if (res_codex.get('artifacts') or {}).get('step_path') else (f'/output/{slug}.step' if (res_codex.get('ok') and step_path.exists()) else ''),
+                    'sc_url': _output_url((res_codex.get('artifacts') or {}).get('sc_path')) if (res_codex.get('artifacts') or {}).get('sc_path') else (f'/output/{slug}.sc' if (res_codex.get('ok') and sc_path.exists()) else ''),
                     'evidence_url': _output_url(res_codex.get('evidence_path')),
                     'validation_url': _output_url(res_codex.get('validation_path')),
                 })

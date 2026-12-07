@@ -3439,6 +3439,11 @@
     }
 
     function triggerBuild(resumeJobId = null) {
+
+      if (activeBuildId) {
+        appendLog('[BUILD] A build is already running. Stop it before starting another.', 'warning');
+        return;
+      }
       // If no explicit resume job was requested but the active session has a
       // checkpoint (stopped / failed / timed out / review_required), fall back to
       // resuming that session so "Build" continues where the last attempt left off.
@@ -3449,9 +3454,15 @@
         }
       }
       if (!resumeJobId && !pendingSessionName) {
-        const entered = askSessionName();
-        if (entered === null) return;
-        pendingSessionName = entered;
+        const active = getSession(activeSessionId);
+        if (active) {
+          pendingSessionId = activeSessionId;
+          pendingSessionName = active.name || defaultSessionName();
+        } else {
+          const entered = askSessionName();
+          if (entered === null) return;
+          pendingSessionName = entered;
+        }
       }
       const sessionName = resumeJobId ? '' : pendingSessionName;
       const sessionId = resumeJobId ? '' : pendingSessionId;
@@ -3597,7 +3608,7 @@
               if (data.ok === false) {
                 if (metricStatus) {
                   metricStatus.style.color = 'var(--warn-text)';
-                  metricStatus.innerText = data.needs_input ? 'Needs Input' : 'Failed';
+                  metricStatus.innerText = data.needs_input ? 'Needs Input' : (reviewRequired ? 'Review Required' : 'Failed');
                 }
                 if (data.resumable && (data.job_id || lastResumableJobId)) {
                   const savedCount = (data.completed_outputs || []).length;
@@ -3606,20 +3617,33 @@
                     appendLog(`[CHECKPOINT] ${savedCount} file(s) saved.`, 'muted');
                   }
                 }
+                const findings = (data.validation && data.validation.findings) || [];
+                const reviewRequired = Boolean(data.review_required || data.needs_input);
                 markLiveSession(
                   data.job_id || lastResumableJobId,
-                  data.needs_input ? 'review_required' : 'failed',
+                  reviewRequired ? 'review_required' : 'failed',
                   Boolean(data.resumable)
                 );
                 finishLiveSession(data.job_id || lastResumableJobId);
                 logValidation(data.validation);
                 setExports(data.step_url, data.sc_url);
+                const hasSc = !!data.sc_url;
+                const hasStep = !!data.step_url;
+                const exported = hasSc || hasStep;
+                if (data.ok && exported) {
+                  appendLog(`[DONE] ${data.part_name || 'Model'} exported (.sc / .step).`, 'success');
+                } else if (exported) {
+                  appendLog(`[DONE] ${data.part_name || 'Model'} finished with review required (artifacts present, not verified).`, 'warning');
+                } else {
+                  appendLog(`[DONE] ${data.part_name || 'Model'} finished but no verified .sc/.step export was produced.`, 'warning');
+                }
                 appendLogLink('[EVIDENCE]', data.evidence_url);
                 appendLogLink('[VALIDATION]', data.validation_url);
-                const findings = (data.validation && data.validation.findings) || [];
-                appendLog(`[ERROR] ${data.error || findings[0] || 'Build failed validation'}`, 'warning');
-                if (data.needs_input || data.summary) {
+                appendLog(`[${reviewRequired ? 'REVIEW' : 'ERROR'}] ${data.error || findings[0] || (reviewRequired ? 'Build requires review' : 'Build failed')}`, 'warning');
+                if (data.needs_input) {
                   showClarificationModal(data.summary || findings.join('\n') || data.error || '');
+                } else if (reviewRequired) {
+                  appendLog('[REVIEW] Review required. Edit Specs/confirmation and click Build to run a new attempt in this session (no auto-rebuild).', 'warning');
                 }
                 eventSource.close();
                 eventSource = null;
@@ -3661,18 +3685,6 @@
               }
               markLiveSession(data.job_id || lastResumableJobId, 'completed', false);
               finishLiveSession(data.job_id || lastResumableJobId);
-
-              // Continue building: kick off the next build in the same session.
-              // Only auto-continue on a clean success (not needs_input / review_required).
-              if (!data.needs_input && !data.review_required && data.ok !== false) {
-                appendLog('[SESSION] Build complete — continuing with next build in this session.', 'muted');
-                eventSource.close();
-                eventSource = null;
-                restoreBuildButton();
-                scheduleSessionRefresh(400);
-                triggerBuild();
-                return;
-              }
 
               eventSource.close();
               eventSource = null;
