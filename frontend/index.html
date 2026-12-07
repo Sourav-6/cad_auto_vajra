@@ -1745,7 +1745,10 @@
         <div class="metrics-strip">
           <div class="metric-cell">
             <div class="metric-label">Status</div>
-            <div class="metric-val" id="metricStatus">Idle</div>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <div class="metric-val" id="metricStatus">Idle</div>
+              <button type="button" class="btn btn-sm" id="btnApproveReview" onclick="approveReview()" style="display:none; padding:2px 8px; font-size:11px; background:#0F766E; border-color:#0F766E; color:#fff;" title="Approve the model after reviewing SolidCraft / validation.json and mark as Completed">Approve Review</button>
+            </div>
           </div>
           <div class="metric-cell">
             <div class="metric-label">Active Part</div>
@@ -2245,6 +2248,18 @@
 
       if (!activeBuildId && changed) {
         resetMetrics();
+        const statusEl = document.getElementById('metricStatus');
+        if (statusEl) {
+          if (session.status === 'review_required') {
+            statusEl.style.color = 'var(--warn-text)';
+            statusEl.innerText = 'Review Required';
+            setApproveReviewVisible(true);
+          } else if (session.status === 'completed') {
+            statusEl.style.color = 'var(--ok-text)';
+            statusEl.innerText = 'Completed';
+            setApproveReviewVisible(false);
+          }
+        }
         const hasMetrics = Boolean(session.part_name)
           || (session.volume_mm3 !== null && session.volume_mm3 !== undefined)
           || Number(session.features || 0) > 0;
@@ -3111,9 +3126,45 @@
       return `${num.toLocaleString(undefined, { maximumFractionDigits: 1 })} mm³`;
     }
 
+    function setApproveReviewVisible(visible) {
+      const btn = document.getElementById('btnApproveReview');
+      if (btn) {
+        btn.style.display = visible ? 'inline-flex' : 'none';
+        btn.disabled = false;
+      }
+    }
+
+    async function approveReview() {
+      const jobId = activeSessionId || lastResumableJobId;
+      if (!jobId) return;
+      const btn = document.getElementById('btnApproveReview');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch('/api/sessions/approve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ job_id: jobId })
+        });
+        const data = await res.json();
+        if (!data.ok) throw new Error(data.error || 'Could not approve review');
+        const metricStatus = document.getElementById('metricStatus');
+        if (metricStatus) {
+          metricStatus.style.color = 'var(--ok-text)';
+          metricStatus.innerText = 'Completed';
+        }
+        setApproveReviewVisible(false);
+        appendLog('[REVIEW] Approved by user. Status marked Completed.', 'success');
+        await loadSessions();
+      } catch (err) {
+        if (btn) btn.disabled = false;
+        appendLog(`[REVIEW] Approval failed: ${err.message}`, 'warning');
+      }
+    }
+
     function resetMetrics() {
       liveOpsDone = 0;
       liveOpsTotal = 0;
+      setApproveReviewVisible(false);
       const partEl = document.getElementById('metricPart');
       const volumeEl = document.getElementById('metricVolume');
       const opsEl = document.getElementById('metricFeatures');
@@ -3518,12 +3569,15 @@
                 if (data.needs_input) {
                   metricStatus.style.color = 'var(--warn-text)';
                   metricStatus.innerText = 'Needs Input';
+                  setApproveReviewVisible(false);
                 } else if (data.review_required) {
                   metricStatus.style.color = 'var(--warn-text)';
                   metricStatus.innerText = 'Review Required';
+                  setApproveReviewVisible(true);
                 } else {
                   metricStatus.style.color = data.closed === false ? 'var(--warn-text)' : 'var(--ok-text)';
                   metricStatus.innerText = data.closed === false ? 'Open Shell' : 'Watertight';
+                  setApproveReviewVisible(false);
                 }
               }
 
@@ -3640,6 +3694,7 @@
           } else if (data.review_required) {
             metricStatus.style.color = 'var(--warn-text)';
             metricStatus.innerText = 'Review Required';
+            setApproveReviewVisible(true);
           } else {
             metricStatus.style.color = data.closed === false ? 'var(--warn-text)' : 'var(--ok-text)';
             metricStatus.innerText = data.closed === false ? 'Open Shell' : 'Watertight';

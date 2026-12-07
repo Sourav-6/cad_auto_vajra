@@ -673,6 +673,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             self.handle_delete_session()
         elif path == '/api/sessions/open_folder':
             self.handle_open_session_folder()
+        elif path == '/api/sessions/approve':
+            self.handle_approve_session()
         else:
             self.send_error(404, 'API endpoint not found')
 
@@ -1277,6 +1279,42 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 return
             result = _delete_session(job_id)
             self.send_json(result, status=200 if result.get('ok') else 400)
+        except Exception as exc:
+            self.send_json({'ok': False, 'error': str(exc)}, status=500)
+
+    def handle_approve_session(self):
+        try:
+            data = self._read_json_body()
+            job_id = str(data.get('job_id') or '').strip()
+            target = _resolve_session_dir(job_id)
+            if target is None:
+                self.send_json({'ok': False, 'error': 'Unknown session'}, status=404)
+                return
+            now_str = time.strftime('%Y-%m-%dT%H:%M:%S')
+            _write_session_meta(target, status='completed', review_approved=True, reviewed_at=now_str, updated_at=now_str)
+            val_path = target / 'validation.json'
+            if val_path.is_file():
+                try:
+                    val = json.loads(val_path.read_text(encoding='utf-8'))
+                    val['review_required'] = False
+                    val['review_approved'] = True
+                    val['reviewed_at'] = now_str
+                    if (val.get('artifacts') or {}).get('ok'):
+                        val['ok'] = True
+                    val_path.write_text(json.dumps(val, indent=2, ensure_ascii=False), encoding='utf-8')
+                except Exception:
+                    pass
+            cp_path = target / 'checkpoint.json'
+            if cp_path.is_file():
+                try:
+                    cp = json.loads(cp_path.read_text(encoding='utf-8'))
+                    cp['status'] = 'completed'
+                    cp['failure_reason'] = ''
+                    cp['updated_at'] = now_str
+                    cp_path.write_text(json.dumps(cp, indent=2, ensure_ascii=False), encoding='utf-8')
+                except Exception:
+                    pass
+            self.send_json({'ok': True, 'session': _session_summary(target)})
         except Exception as exc:
             self.send_json({'ok': False, 'error': str(exc)}, status=500)
 
