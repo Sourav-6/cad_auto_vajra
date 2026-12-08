@@ -818,7 +818,7 @@ def build_with_codex_acp(
         elif not completed_outputs:
             findings.append("Only pre-existing output artifacts were found; no fresh .sc/.step was confirmed for this run.")
         stop_reason = prompt_res.get("result", {}).get("stopReason", "end_turn")
-        summary_text = "\n".join(final_agent_messages[-2:]) if final_agent_messages else ""
+        summary_text = "\n\n".join(final_agent_messages)[-4000:] if final_agent_messages else ""
         summary_lower = summary_text.lower()
         if ("review required" in summary_lower) or ("could not" in summary_lower and "model" in summary_lower) or ("not modeled" in summary_lower) or ("unresolved" in summary_lower):
             if verified:
@@ -826,9 +826,11 @@ def build_with_codex_acp(
             verified = False
         review_required = (not verified) or bool(findings)
         emit("stage", {"stage": 3, "status": "completed" if verified and not review_required else "warning", "label": "Output Verified" if verified and not review_required else "Output Verification Incomplete"})
+        needs_input = bool((not verified) and summary_text.strip())
         result = {
             "ok": bool(verified),
             "review_required": bool(review_required),
+            "needs_input": needs_input,
             "part_name": provisional_title,
             "features": max(1, tool_calls_count),
             "volume_mm3": measured_vol,

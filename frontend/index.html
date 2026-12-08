@@ -3606,6 +3606,8 @@
               bar.style.width = '100%';
               restoreBuildButton();
               if (data.ok === false) {
+                const findings = (data.validation && data.validation.findings) || [];
+                const reviewRequired = Boolean(data.review_required || data.needs_input);
                 if (metricStatus) {
                   metricStatus.style.color = 'var(--warn-text)';
                   metricStatus.innerText = data.needs_input ? 'Needs Input' : (reviewRequired ? 'Review Required' : 'Failed');
@@ -3617,8 +3619,6 @@
                     appendLog(`[CHECKPOINT] ${savedCount} file(s) saved.`, 'muted');
                   }
                 }
-                const findings = (data.validation && data.validation.findings) || [];
-                const reviewRequired = Boolean(data.review_required || data.needs_input);
                 markLiveSession(
                   data.job_id || lastResumableJobId,
                   reviewRequired ? 'review_required' : 'failed',
