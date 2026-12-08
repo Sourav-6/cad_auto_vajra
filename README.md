@@ -10,7 +10,7 @@ In PowerShell, from this folder, run the secure local launcher:
 & .\start-cad-studio.ps1
 ```
 
-It prompts for the API key with hidden input and starts the updated server on the first free local port from 8080 to 8090. The key stays in that PowerShell process and its server child process; it is not saved to the project or to your user environment. Keep the window open while using the CAD agent. If your PowerShell execution policy prevents running the script, you can set the process environment variable manually:
+It starts the updated server on the first free local port from 8080 to 8090 and opens the studio in your default browser. The API engine reads its key from the server environment, so set it in that PowerShell window before launching (it is not saved to the project or to your user environment). Keep the window open while using the CAD agent. If your PowerShell execution policy prevents running the script, set the environment variables and start the server directly:
 
 ```powershell
 $env:OPENAI_API_KEY = "your_api_key"

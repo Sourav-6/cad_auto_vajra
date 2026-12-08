@@ -1,4 +1,4 @@
-# Starts CAD Studio with an optional key held only in this PowerShell process and its child server.
+# Starts CAD Studio and opens it in your default browser.
 $ErrorActionPreference = 'Stop'
 $project = $PSScriptRoot
 $server = Join-Path $project 'frontend\server.py'
@@ -26,21 +26,6 @@ if ($port -gt 8090) {
     throw 'No free local CAD Studio port was found from 8080 through 8090.'
 }
 
-$hadKey = -not [string]::IsNullOrWhiteSpace($env:OPENAI_API_KEY)
-if (-not $hadKey) {
-    $secureKey = Read-Host -Prompt 'OpenAI-compatible API key (optional - press Enter to skip; input is hidden)' -AsSecureString
-    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureKey)
-    try {
-        $plainKey = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
-        if (-not [string]::IsNullOrWhiteSpace($plainKey)) {
-            $env:OPENAI_API_KEY = $plainKey
-        }
-        Remove-Variable plainKey -ErrorAction SilentlyContinue
-    } finally {
-        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
-        Remove-Variable secureKey -ErrorAction SilentlyContinue
-    }
-}
 if (-not [string]::IsNullOrWhiteSpace($env:OPENAI_BASE_URL)) {
     Write-Host "API endpoint: $env:OPENAI_BASE_URL"
 }
@@ -74,8 +59,5 @@ try {
 } finally {
     Stop-Job -Job $browserJob -ErrorAction SilentlyContinue
     Remove-Job -Job $browserJob -Force -ErrorAction SilentlyContinue
-    if (-not $hadKey) {
-        Remove-Item Env:OPENAI_API_KEY -ErrorAction SilentlyContinue
-    }
     Remove-Item Env:CAD_STUDIO_PORT -ErrorAction SilentlyContinue
 }
