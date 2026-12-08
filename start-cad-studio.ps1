@@ -28,7 +28,7 @@ if ($port -gt 8090) {
 
 $hadKey = -not [string]::IsNullOrWhiteSpace($env:OPENAI_API_KEY)
 if (-not $hadKey) {
-    $secureKey = Read-Host -Prompt 'OpenAI API key (optional - press Enter to skip; input is hidden)' -AsSecureString
+    $secureKey = Read-Host -Prompt 'OpenAI-compatible API key (optional - press Enter to skip; input is hidden)' -AsSecureString
     $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureKey)
     try {
         $plainKey = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
@@ -40,6 +40,12 @@ if (-not $hadKey) {
         [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
         Remove-Variable secureKey -ErrorAction SilentlyContinue
     }
+}
+if (-not [string]::IsNullOrWhiteSpace($env:OPENAI_BASE_URL)) {
+    Write-Host "API endpoint: $env:OPENAI_BASE_URL"
+}
+if (-not [string]::IsNullOrWhiteSpace($env:OPENAI_CAD_MODEL)) {
+    Write-Host "API model: $env:OPENAI_CAD_MODEL"
 }
 $env:CAD_STUDIO_PORT = [string]$port
 $url = "http://127.0.0.1:$port"

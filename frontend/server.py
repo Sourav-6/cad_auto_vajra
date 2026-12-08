@@ -137,6 +137,11 @@ try:
 except ImportError:
     codex_acp_bridge = None
 
+try:
+    import api_agent_bridge
+except ImportError:
+    api_agent_bridge = None
+
 
 def _resolve_drawing_path(filename):
     """Find an uploaded or workspace drawing file by name."""
@@ -278,7 +283,7 @@ def _create_session(name, engine='', jobs_root=None):
     """Create a real job folder immediately so + New can show a tab."""
     clean = re.sub(r'\s+', ' ', str(name or '')).strip()[:80] or 'Untitled session'
     engine_name = str(engine or '').strip().lower()
-    if engine_name not in ('codex', 'blueprint', 'local'):
+    if engine_name not in ('api', 'codex', 'blueprint', 'local'):
         engine_name = ''
     job_dir = _new_job_dir(f"session_{_session_slug(clean)}", jobs_root=jobs_root)
     _write_session_meta(job_dir, name=clean, status='new', engine=engine_name or None)
@@ -434,8 +439,13 @@ def _session_summary(job_dir, active_ids=frozenset()):
                 )
 
     engine = str(meta.get('engine') or checkpoint.get('engine') or '').strip().lower()
-    if engine not in ('codex', 'blueprint', 'local'):
-        engine = 'codex' if job_dir.name.startswith('codex_') else 'blueprint'
+    if engine not in ('api', 'codex', 'blueprint', 'local'):
+        if job_dir.name.startswith('api_'):
+            engine = 'api'
+        elif job_dir.name.startswith('codex_'):
+            engine = 'codex'
+        else:
+            engine = 'blueprint'
 
     drawing_sizes = {
         Path(str(doc.get('name') or '')).name: int(doc.get('size_bytes') or 0)
@@ -590,6 +600,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             self.handle_status()
         elif path == '/api/codex_options':
             self.handle_codex_options(parsed.query)
+        elif path == '/api/api_options':
+            self.handle_api_options(parsed.query)
         elif path == '/api/conversion':
             job_id = urllib.parse.parse_qs(parsed.query).get('id', [''])[0]
             job = pdf_cad.get_job(job_id) if re.fullmatch(r'[0-9a-f]{32}', job_id) else {}
@@ -731,6 +743,17 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         else:
             self.send_json({'ok': False, 'error': 'codex_acp_bridge not available'}, 500)
 
+    def handle_api_options(self, query=""):
+        params = urllib.parse.parse_qs(query)
+        force_refresh = params.get('refresh', ['0'])[0] in ('1', 'true', 'yes')
+        if api_agent_bridge:
+            import importlib
+            importlib.reload(api_agent_bridge)
+            opts = api_agent_bridge.list_api_models(force_refresh=force_refresh)
+            self.send_json({'ok': True, **opts})
+        else:
+            self.send_json({'ok': False, 'error': 'api_agent_bridge not available'}, 500)
+
     def handle_status(self):
         _, solidcraft_live, _ = get_solidcraft_args()
         opencode_live = self.check_socket('127.0.0.1', 4096)
@@ -738,6 +761,12 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         if codex_acp_bridge:
             try:
                 codex_status = codex_acp_bridge.get_codex_acp_status()
+            except Exception:
+                pass
+        api_status = {'available': False, 'status': 'UNAVAILABLE'}
+        if api_agent_bridge:
+            try:
+                api_status = api_agent_bridge.get_api_status()
             except Exception:
                 pass
 
@@ -748,6 +777,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 'solidcraft_cli': shutil.which('solidcraft-cli') or r'C:\Program Files\SolidCraft\solidcraft-cli.exe'
             },
             'codex_acp': codex_status,
+            'api_agent': api_status,
             'solidcraft': {
                 'connected': solidcraft_live,
                 'port': 27878,
@@ -1078,6 +1108,75 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
 
         try:
             t0 = time.time()
+            if engine == 'api' and api_agent_bridge:
+                import importlib
+                importlib.reload(api_agent_bridge)
+                drawing_paths = [p for p in (_resolve_drawing_path(fn) for fn in selected_filenames) if p]
+                base_label = Path(primary_filename).stem if primary_filename else (prompt[:40] or 'custom_model')
+                slug_suffix = '_multi' if len(drawing_paths) > 1 else ''
+                slug = 'api_' + (re.sub(r'[^a-zA-Z0-9_-]', '_', base_label.lower()).strip('_') or 'model') + slug_suffix
+                sc_path = OUTPUT_DIR / f"{slug}.sc"
+                step_path = OUTPUT_DIR / f"{slug}.step"
+                job_dir = requested_session_dir or _new_job_dir(slug)
+                if session_name:
+                    _write_session_name(job_dir, session_name)
+                _write_session_meta(job_dir, engine=engine)
+                args, is_live, _ = get_solidcraft_args()
+                res_api = api_agent_bridge.build_with_api(
+                    file_paths=drawing_paths,
+                    prompt=prompt,
+                    sc_path=sc_path,
+                    step_path=step_path,
+                    solidcraft_args=args,
+                    workspace_dir=WORKSPACE_DIR,
+                    job_dir=job_dir,
+                    api_model=model,
+                    reasoning_effort=reasoning,
+                    fast_mode=fast_mode,
+                )
+                elapsed = round(time.time() - t0, 2)
+                _copy_latest_outputs(sc_path, step_path)
+                if job_dir is not None:
+                    _write_session_meta(
+                        job_dir,
+                        status='completed' if res_api.get('ok') else 'failed',
+                        engine=engine,
+                        part_name=res_api.get('part_name') or '',
+                        volume_mm3=res_api.get('volume_mm3'),
+                        features=res_api.get('features'),
+                        updated_at=time.strftime('%Y-%m-%dT%H:%M:%S'),
+                    )
+                validation = res_api.get('validation') or {}
+                needs_input = bool(res_api.get('needs_input'))
+                review_required = bool(res_api.get('review_required'))
+                if needs_input:
+                    message = f"Input required for {res_api.get('part_name')} ({elapsed}s)"
+                elif res_api.get('ok'):
+                    message = f"Built {res_api.get('part_name')} via API engine ({elapsed}s)"
+                else:
+                    message = f"Build requires review: {res_api.get('part_name')} ({elapsed}s)"
+                self.send_json({
+                    'ok': bool(res_api.get('ok')),
+                    'review_required': review_required,
+                    'needs_input': needs_input,
+                    'part_name': res_api.get('part_name', 'API Model'),
+                    'message': message,
+                    'features': res_api.get('features', 1),
+                    'live': is_live,
+                    'volume_mm3': res_api.get('volume_mm3'),
+                    'closed': res_api.get('closed', True),
+                    'body_count': res_api.get('body_count'),
+                    'validation': validation,
+                    'usage': res_api.get('usage'),
+                    'step_file': f'/output/{slug}.step',
+                    'sc_file': f'/output/{slug}.sc',
+                    'step_url': _output_url((res_api.get('artifacts') or {}).get('step_path')) if (res_api.get('artifacts') or {}).get('step_path') else (f'/output/{slug}.step' if (res_api.get('ok') and step_path.exists()) else ''),
+                    'sc_url': _output_url((res_api.get('artifacts') or {}).get('sc_path')) if (res_api.get('artifacts') or {}).get('sc_path') else (f'/output/{slug}.sc' if (res_api.get('ok') and sc_path.exists()) else ''),
+                    'evidence_url': _output_url(res_api.get('evidence_path')),
+                    'validation_url': _output_url(res_api.get('validation_path')),
+                    'elapsed_s': elapsed
+                })
+                return
             if engine == 'codex' and codex_acp_bridge:
                 import importlib
                 importlib.reload(codex_acp_bridge)
@@ -1474,6 +1573,142 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         elif requested_session_dir is not None and requested_session_dir.name in _active_job_ids():
             emit('log', {'text': '[SESSION] That session is already building. Stop it before starting another build.', 'level': 'warning'})
             emit('complete', {'ok': False, 'error': 'Session already building', 'job_id': requested_session_dir.name})
+            return
+
+        if engine == 'api':
+            if not api_agent_bridge:
+                emit('log', {'text': 'API agent bridge module is not available.', 'level': 'warning'})
+                emit('complete', {'ok': False, 'error': 'api_agent_bridge not loaded'})
+                return
+            try:
+                import importlib
+                try:
+                    import drawing_evidence
+                    importlib.reload(drawing_evidence)
+                except ImportError:
+                    pass
+                importlib.reload(api_agent_bridge)
+
+                resume_job_dir = None
+                prev_cp = None
+                if resume_job:
+                    jobs_root = (OUTPUT_DIR / 'jobs').resolve()
+                    cand_dir = (jobs_root / resume_job).resolve()
+                    if cand_dir.is_relative_to(jobs_root) and (cand_dir / 'checkpoint.json').is_file():
+                        resume_job_dir = cand_dir
+                        prev_cp = api_agent_bridge.load_checkpoint(cand_dir)
+
+                drawing_paths = [p for p in (_resolve_drawing_path(fn) for fn in selected_filenames) if p]
+                if not drawing_paths and prev_cp:
+                    drawing_paths = [Path(p) for p in (prev_cp.get('drawing_paths') or []) if Path(p).exists()]
+                base_label = Path(primary_filename).stem if primary_filename else (prompt[:40] or 'custom_model')
+                slug_suffix = '_multi' if len(drawing_paths) > 1 else ''
+                slug = 'api_' + (re.sub(r'[^a-zA-Z0-9_-]', '_', base_label.lower()).strip('_') or 'model') + slug_suffix
+                if prev_cp and prev_cp.get('sc_path'):
+                    sc_path = Path(prev_cp['sc_path'])
+                    step_path = Path(prev_cp.get('step_path') or sc_path.with_suffix('.step'))
+                    slug = sc_path.stem
+                else:
+                    sc_path = OUTPUT_DIR / f"{slug}.sc"
+                    step_path = OUTPUT_DIR / f"{slug}.step"
+                job_dir = resume_job_dir or requested_session_dir or _new_job_dir(slug)
+                _set_build_job(build_id, job_dir.name)
+                if not resume_job_dir:
+                    if session_name:
+                        _write_session_name(job_dir, session_name)
+                    _write_session_meta(job_dir, engine=engine)
+                emit('started', {'build_id': build_id, 'engine': engine, 'job_id': job_dir.name, 'resumed': bool(resume_job_dir)})
+                args, is_live, dest_desc = get_solidcraft_args()
+                emit('log', {'text': f'[API] Target SolidCraft destination: {dest_desc} ({len(drawing_paths)} input file(s))', 'level': 'muted'})
+
+                res_api = api_agent_bridge.build_with_api(
+                    file_paths=drawing_paths,
+                    prompt=prompt,
+                    sc_path=sc_path,
+                    step_path=step_path,
+                    solidcraft_args=args,
+                    workspace_dir=WORKSPACE_DIR,
+                    job_dir=job_dir,
+                    on_event=emit,
+                    api_model=model,
+                    reasoning_effort=reasoning,
+                    fast_mode=fast_mode,
+                    cancel_event=cancel_event,
+                    on_process=lambda p: _set_build_proc(build_id, p),
+                    resume_job_dir=resume_job_dir,
+                )
+                if res_api.get('cancelled'):
+                    if job_dir is not None:
+                        _write_session_meta(
+                            job_dir,
+                            status='stopped',
+                            engine=engine,
+                            part_name=res_api.get('part_name') or '',
+                            features=res_api.get('features'),
+                        )
+                    emit('complete', {
+                        'ok': False,
+                        'cancelled': True,
+                        'resumable': True,
+                        'job_id': res_api.get('job_id') or job_dir.name,
+                        'completed_outputs': res_api.get('completed_outputs') or [],
+                        'part_name': res_api.get('part_name', 'API Model'),
+                        'features': res_api.get('features', 0),
+                        'usage': res_api.get('usage'),
+                    })
+                    return
+                _copy_latest_outputs(sc_path, step_path)
+
+                if job_dir is not None:
+                    _write_session_meta(
+                        job_dir,
+                        status='completed' if res_api.get('ok') else 'failed',
+                        engine=engine,
+                        part_name=res_api.get('part_name') or '',
+                        volume_mm3=res_api.get('volume_mm3'),
+                        features=res_api.get('features'),
+                        updated_at=time.strftime('%Y-%m-%dT%H:%M:%S'),
+                    )
+
+                measured_vol = res_api.get('volume_mm3')
+                is_closed = res_api.get('closed')
+                vol_label = f"{measured_vol:,.1f} mm³" if measured_vol else "Verified"
+                has_step = bool((res_api.get('artifacts') or {}).get('step_path')) or step_path.exists()
+                has_sc = bool((res_api.get('artifacts') or {}).get('sc_path')) or sc_path.exists()
+                if res_api.get('ok'):
+                    emit('stage', {'stage': 4, 'status': 'completed', 'label': 'API Build Verified'})
+                    emit('log', {'text': f'Solid verified: {res_api.get("part_name")} (Vol: {vol_label})', 'level': 'success'})
+                else:
+                    emit('stage', {'stage': 4, 'status': 'warning', 'label': 'API Review Required'})
+                    if not has_sc and not has_step:
+                        emit('log', {'text': '[API] No verified .sc/.step artifact was produced for this run.', 'level': 'warning'})
+                emit('complete', {
+                    'ok': bool(res_api.get('ok')),
+                    'resumable': bool(res_api.get('resumable')),
+                    'job_id': res_api.get('job_id') or job_dir.name,
+                    'completed_outputs': res_api.get('completed_outputs') or [],
+                    'review_required': bool(res_api.get('review_required')),
+                    'needs_input': bool(res_api.get('needs_input')),
+                    'summary': res_api.get('summary') or '',
+                    'part_name': res_api.get('part_name', 'API Model'),
+                    'features': res_api.get('features', 1),
+                    'volume_mm3': measured_vol,
+                    'closed': is_closed,
+                    'body_count': res_api.get('body_count'),
+                    'validation': res_api.get('validation') or {},
+                    'usage': res_api.get('usage'),
+                    'step_url': _output_url((res_api.get('artifacts') or {}).get('step_path')) if (res_api.get('artifacts') or {}).get('step_path') else (f'/output/{slug}.step' if (res_api.get('ok') and step_path.exists()) else ''),
+                    'sc_url': _output_url((res_api.get('artifacts') or {}).get('sc_path')) if (res_api.get('artifacts') or {}).get('sc_path') else (f'/output/{slug}.sc' if (res_api.get('ok') and sc_path.exists()) else ''),
+                    'evidence_url': _output_url(res_api.get('evidence_path')),
+                    'validation_url': _output_url(res_api.get('validation_path')),
+                })
+            except Exception as api_err:
+                if cancel_event.is_set():
+                    emit('log', {'text': '[API] Build stopped by user.', 'level': 'warning'})
+                    emit('complete', {'ok': False, 'cancelled': True, 'resumable': True, 'job_id': job_dir.name if 'job_dir' in locals() else None})
+                else:
+                    emit('log', {'text': f'[API ERROR] {api_err}', 'level': 'warning'})
+                    emit('complete', {'ok': False, 'error': str(api_err), 'resumable': True, 'job_id': job_dir.name if 'job_dir' in locals() else None})
             return
 
         if engine == 'codex':

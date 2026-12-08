@@ -33,6 +33,38 @@ The session bar above the workbench shows each build run under `output/jobs/<job
 
 During a build the workbench metrics strip updates as the model progresses: the part name appears as soon as the input is recognized, the operations count follows the feature events, the measured volume appears once the geometry is measured, and the Codex context panel shows a live lower-bound token count until the exact totals arrive. Completed tabs restore their last part name, volume, and operation count when selected.
 
+## Build engines
+
+The **Engine** selector offers three build modes:
+
+- **Blueprint** — the deterministic local synthesizer (`scripts/cad_synthesizer.py`), no model quota.
+- **Codex ACP** — the `codex-acp` agent driving the SolidCraft MCP server.
+- **API** — any OpenAI-compatible Chat Completions endpoint driving the SolidCraft MCP server through tool calling. The agent reads the drawing evidence, builds with `batch`, verifies with `measure`, and streams logs, metrics, and usage over SSE exactly like the Codex engine.
+
+The API engine keeps its endpoint, key, and default model on the server; the browser only picks a model. Configure it through environment variables before starting the server:
+
+```powershell
+$env:OPENAI_BASE_URL = "https://openrouter.ai/api/v1"   # or Azure/vLLM/LM Studio, etc.
+$env:OPENAI_API_KEY  = "your_api_key"
+$env:OPENAI_CAD_MODEL = "anthropic/claude-sonnet-4.5"   # default model shown in the UI
+python frontend/server.py
+```
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `OPENAI_BASE_URL` (or `API_BASE_URL`) | `https://api.openai.com/v1` | Endpoint root; `/models` and `/chat/completions` are appended |
+| `OPENAI_API_KEY` (or `API_KEY`) | empty | Optional for local endpoints |
+| `OPENAI_CAD_MODEL` (or `API_MODEL`) | `gpt-6.2-astra` | Default model for the API engine |
+| `API_CHAT_PATH` | `/chat/completions` | Override the chat path |
+| `API_KEY_HEADER` / `API_KEY_PREFIX` | `Authorization` / `Bearer ` | Auth header for non-Bearer gateways |
+| `API_EXTRA_HEADERS` | empty | JSON object of extra headers |
+| `API_INCLUDE_IMAGES` | `1` | Set `0` for text-only endpoints; the agent falls back automatically if images are rejected |
+| `API_MAX_STEPS` | `40` | Maximum model turns per build |
+| `API_BUILD_TIMEOUT_S` / `API_IDLE_TIMEOUT_S` | `2400` / `300` | Whole-build and inactivity limits |
+| `API_PARTIAL_SAVE` | `1` | Snapshot `partial.sc` after each batch so a stop is resumable |
+
+The key is never written to `session.json`, `checkpoint.json`, browser storage, or logs.
+
 ## Verify
 
 ```powershell

@@ -109,6 +109,20 @@ class SessionScanTests(unittest.TestCase):
         self.assertEqual(scanned['status'], 'completed')
         self.assertEqual(scanned['engine'], 'codex')
 
+    def test_created_api_session_keeps_api_engine(self):
+        session = server._create_session('  API part  ', engine='api', jobs_root=self.root)
+        self.assertEqual(session['engine'], 'api')
+        self.assertEqual(session['status'], 'new')
+        job_dir = self.root / session['id']
+        self.assertTrue((job_dir / 'session.json').is_file())
+        meta = json.loads((job_dir / 'session.json').read_text(encoding='utf-8'))
+        self.assertEqual(meta['engine'], 'api')
+
+    def test_api_job_folder_infers_api_engine(self):
+        make_job(self.root, 'api_bracket_00000009', checkpoint={'status': 'completed'})
+        session = server._scan_sessions(limit=10, jobs_root=self.root, active_ids=frozenset())[0]
+        self.assertEqual(session['engine'], 'api')
+
     def test_session_summary_reports_build_metrics(self):
         job_dir = make_job(self.root, 'session_metrics_00000008', checkpoint={'status': 'completed'})
         server._write_session_meta(

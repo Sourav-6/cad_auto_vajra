@@ -386,6 +386,69 @@ def _prepare_multi_drawing_context(file_paths: List[PathLike], max_total_images=
     }
 
 
+def _iter_text_values(payload, depth=0):
+    """Yield string values from nested tool payloads."""
+    if depth > 8:
+        return
+    if isinstance(payload, str):
+        yield payload
+    elif isinstance(payload, dict):
+        for value in payload.values():
+            yield from _iter_text_values(value, depth + 1)
+    elif isinstance(payload, (list, tuple)):
+        for item in payload:
+            yield from _iter_text_values(item, depth + 1)
+
+
+_MEASURE_HINT_RE = re.compile(r'"(volume_mm3|bodies|closed)"\s*:')
+
+
+def _scan_measure_metrics(text):
+    """Extract volume, body count and closed state from measure output text."""
+    if not text:
+        return None
+    candidates = [text]
+    try:
+        candidates.extend(_iter_text_values(json.loads(text)))
+    except Exception:
+        pass
+    for candidate in candidates:
+        if not isinstance(candidate, str) or "volume_mm3" not in candidate:
+            continue
+        if not _MEASURE_HINT_RE.search(candidate):
+            continue
+        try:
+            data = json.loads(candidate)
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        total = data.get("total")
+        volume = total.get("volume_mm3") if isinstance(total, dict) else None
+        bodies = data.get("bodies")
+        if not isinstance(bodies, list):
+            bodies = []
+        if volume is None:
+            volumes = [
+                body.get("volume_mm3")
+                for body in bodies
+                if isinstance(body, dict) and isinstance(body.get("volume_mm3"), (int, float))
+            ]
+            if volumes:
+                volume = sum(volumes)
+        if volume is None:
+            continue
+        metrics = {"volume_mm3": volume, "body_count": len(bodies)}
+        if bodies:
+            metrics["closed"] = all(
+                bool(body.get("closed", True)) for body in bodies if isinstance(body, dict)
+            )
+        else:
+            metrics["closed"] = bool(data.get("closed", True))
+        return metrics
+    return None
+
+
 def _measure_solidcraft_result(solidcraft_args, sc_path):
     """Query SolidCraft for authoritative volume, bodies, and closed-solid verification."""
     cli_exe = solidcraft_args[0]
