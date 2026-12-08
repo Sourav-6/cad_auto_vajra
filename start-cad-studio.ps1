@@ -26,11 +26,13 @@ if ($port -gt 8090) {
     throw 'No free local CAD Studio port was found from 8080 through 8090.'
 }
 
-if (-not [string]::IsNullOrWhiteSpace($env:OPENAI_BASE_URL)) {
-    Write-Host "API endpoint: $env:OPENAI_BASE_URL"
+$apiBaseUrl = if (-not [string]::IsNullOrWhiteSpace($env:API_BASE_URL)) { $env:API_BASE_URL } else { $env:OPENAI_BASE_URL }
+$apiModel = if (-not [string]::IsNullOrWhiteSpace($env:API_MODEL)) { $env:API_MODEL } else { $env:OPENAI_CAD_MODEL }
+if (-not [string]::IsNullOrWhiteSpace($apiBaseUrl)) {
+    Write-Host "API endpoint: $apiBaseUrl"
 }
-if (-not [string]::IsNullOrWhiteSpace($env:OPENAI_CAD_MODEL)) {
-    Write-Host "API model: $env:OPENAI_CAD_MODEL"
+if (-not [string]::IsNullOrWhiteSpace($apiModel)) {
+    Write-Host "API model: $apiModel"
 }
 $env:CAD_STUDIO_PORT = [string]$port
 $url = "http://127.0.0.1:$port"

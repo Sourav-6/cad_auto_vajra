@@ -772,7 +772,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
 
         data = {
             'pdf_conversion': {
-                'configured': bool(os.environ.get('OPENAI_API_KEY')),
+                'configured': bool(os.environ.get('API_KEY') or os.environ.get('OPENAI_API_KEY')),
                 'model': pdf_cad.MODEL,
                 'solidcraft_cli': shutil.which('solidcraft-cli') or r'C:\Program Files\SolidCraft\solidcraft-cli.exe'
             },
@@ -934,8 +934,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             cli = shutil.which('solidcraft-cli') or r'C:\Program Files\SolidCraft\solidcraft-cli.exe'
             if not Path(cli).is_file() and not shutil.which(cli):
                 raise RuntimeError('SolidCraft CLI is not installed.')
-            if not os.environ.get('OPENAI_API_KEY'):
-                raise RuntimeError('Set OPENAI_API_KEY and restart the web server to enable AI conversion.')
+            if not (os.environ.get('API_KEY') or os.environ.get('OPENAI_API_KEY')):
+                raise RuntimeError('Set API_KEY and restart the web server to enable AI conversion.')
             job = pdf_cad.run_conversion(pdf, OUTPUT_DIR, cli)
             self.send_json({'ok': True, **job}, 202)
         except (ValueError, RuntimeError, json.JSONDecodeError) as exc:

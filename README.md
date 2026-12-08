@@ -13,8 +13,8 @@ In PowerShell, from this folder, run the secure local launcher:
 It starts the updated server on the first free local port from 8080 to 8090 and opens the studio in your default browser. The API engine reads its key from the server environment, so set it in that PowerShell window before launching (it is not saved to the project or to your user environment). Keep the window open while using the CAD agent. If your PowerShell execution policy prevents running the script, set the environment variables and start the server directly:
 
 ```powershell
-$env:OPENAI_API_KEY = "your_api_key"
-$env:OPENAI_CAD_MODEL = "gpt-6.2-astra" # optional
+$env:API_KEY = "your_api_key"
+$env:API_MODEL = "gpt-6.2-astra" # optional
 python frontend/server.py
 ```
 
@@ -44,17 +44,17 @@ The **Engine** selector offers three build modes:
 The API engine keeps its endpoint, key, and default model on the server; the browser only picks a model. Configure it through environment variables before starting the server:
 
 ```powershell
-$env:OPENAI_BASE_URL = "https://openrouter.ai/api/v1"   # or Azure/vLLM/LM Studio, etc.
-$env:OPENAI_API_KEY  = "your_api_key"
-$env:OPENAI_CAD_MODEL = "anthropic/claude-sonnet-4.5"   # default model shown in the UI
+$env:API_BASE_URL = "https://openrouter.ai/api/v1"   # or Azure/vLLM/LM Studio, etc.
+$env:API_KEY      = "your_api_key"
+$env:API_MODEL    = "anthropic/claude-sonnet-4.5"   # default model shown in the UI
 python frontend/server.py
 ```
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `OPENAI_BASE_URL` (or `API_BASE_URL`) | `https://api.openai.com/v1` | Endpoint root; `/models` and `/chat/completions` are appended |
-| `OPENAI_API_KEY` (or `API_KEY`) | empty | Optional for local endpoints |
-| `OPENAI_CAD_MODEL` (or `API_MODEL`) | `gpt-6.2-astra` | Default model for the API engine |
+| `API_BASE_URL` (or `OPENAI_BASE_URL`) | `https://api.openai.com/v1` | Endpoint root; `/models` and `/chat/completions` are appended |
+| `API_KEY` (or `OPENAI_API_KEY`) | empty | Optional for local endpoints |
+| `API_MODEL` (or `OPENAI_CAD_MODEL`) | `gpt-6.2-astra` | Default model for the API engine |
 | `API_CHAT_PATH` | `/chat/completions` | Override the chat path |
 | `API_KEY_HEADER` / `API_KEY_PREFIX` | `Authorization` / `Bearer ` | Auth header for non-Bearer gateways |
 | `API_EXTRA_HEADERS` | empty | JSON object of extra headers |

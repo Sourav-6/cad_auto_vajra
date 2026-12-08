@@ -20,7 +20,7 @@ MAX_AGENT_COMMANDS = 160
 MAX_AGENT_ATTEMPTS = 3
 JOBS = {}
 JOBS_LOCK = threading.Lock()
-MODEL = os.environ.get("OPENAI_CAD_MODEL", "gpt-6.2-astra")
+MODEL = os.environ.get("API_MODEL") or os.environ.get("OPENAI_CAD_MODEL", "gpt-6.2-astra")
 
 _number = {"type": ["number", "null"]}
 _point3 = {"type": ["array", "null"], "items": {"type": "number"}}
@@ -111,9 +111,9 @@ def validate_pdf(path):
 
 
 def request_plan(path, api_key=None, model=None):
-    key = api_key or os.environ.get("OPENAI_API_KEY")
+    key = api_key or os.environ.get("API_KEY") or os.environ.get("OPENAI_API_KEY")
     if not key:
-        raise RuntimeError("OPENAI_API_KEY is not configured for the web server.")
+        raise RuntimeError("API_KEY is not configured for the web server.")
     pdf_data = base64.b64encode(path.read_bytes()).decode("ascii")
     payload = {
         "model": model or MODEL,
@@ -374,9 +374,9 @@ def _run_agent_script(raw_script, job_dir, cli_path, attempt, expected_size=None
 
 
 def run_agent(pdf, job_dir, cli_path, update, api_post=_post_response):
-    key = os.environ.get("OPENAI_API_KEY")
+    key = os.environ.get("API_KEY") or os.environ.get("OPENAI_API_KEY")
     if not key:
-        raise RuntimeError("OPENAI_API_KEY is not configured for the web server.")
+        raise RuntimeError("API_KEY is not configured for the web server.")
     pdf_data = base64.b64encode(pdf.read_bytes()).decode("ascii")
     tools = [{"type": "function", "name": "build_in_solidcraft", "strict": True,
               "description": "Run a full SolidCraft command script, validate the resulting single solid, and return geometry or a precise build error.",

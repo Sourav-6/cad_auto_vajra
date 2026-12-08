@@ -137,7 +137,7 @@ class ApiConfigTests(unittest.TestCase):
             self.assertEqual(api_agent_bridge._models_url(cfg), 'https://openrouter.ai/api/v1/models')
 
     def test_status_never_exposes_the_key(self):
-        env = {'OPENAI_API_KEY': 'secret-key', 'OPENAI_BASE_URL': 'https://example.test/v1'}
+        env = {'API_KEY': 'secret-key', 'API_BASE_URL': 'https://example.test/v1'}
         with mock.patch.dict(os.environ, env, clear=True):
             status = api_agent_bridge.get_api_status()
             self.assertTrue(status['configured'])
