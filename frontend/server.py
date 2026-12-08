@@ -437,6 +437,12 @@ def _session_summary(job_dir, active_ids=frozenset()):
     if engine not in ('codex', 'blueprint', 'local'):
         engine = 'codex' if job_dir.name.startswith('codex_') else 'blueprint'
 
+    drawing_sizes = {
+        Path(str(doc.get('name') or '')).name: int(doc.get('size_bytes') or 0)
+        for doc in (evidence.get('documents') or [])
+        if doc.get('name') and doc.get('size_bytes')
+    }
+
     return {
         'id': job_dir.name,
         'name': _session_name(job_dir, checkpoint, meta),
@@ -454,6 +460,7 @@ def _session_summary(job_dir, active_ids=frozenset()):
         'failure_reason': str(checkpoint.get('failure_reason') or ''),
         'updated_at': updated_at,
         'drawings': _session_drawings(checkpoint, evidence)[:12],
+        'drawing_sizes': drawing_sizes,
         'outputs': outputs,
         'completed_outputs': checkpoint.get('completed_outputs') or [],
         'preview_url': preview_url,

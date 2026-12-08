@@ -2298,13 +2298,18 @@
       resetZoom();
     }
 
-    async function headUpload(name) {
+    async function headUploadSize(name) {
       try {
         const res = await fetch('/uploads/' + encodeURIComponent(name), { method: 'HEAD' });
-        return res.ok;
+        if (!res.ok) return null;
+        return Number(res.headers.get('Content-Length') || 0);
       } catch (e) {
-        return false;
+        return null;
       }
+    }
+
+    async function headUpload(name) {
+      return (await headUploadSize(name)) !== null;
     }
 
     async function restoreSessionContext(session) {
@@ -2328,6 +2333,7 @@
         }
       }
 
+      const drawingSizes = session.drawing_sizes || {};
       const restoredFromUploads = [];
       for (let i = 0; i < names.length; i++) {
         const name = names[i];
@@ -2336,12 +2342,17 @@
         const hasPreview = await headUpload(previewName);
         if (token !== sessionRestoreToken) return;
         if (hasPreview) {
+          let fileSize = Number(drawingSizes[name] || 0);
+          if (!fileSize) {
+            fileSize = Number((await headUploadSize(name)) || 0);
+            if (token !== sessionRestoreToken) return;
+          }
           const pUrl = '/uploads/' + encodeURIComponent(previewName);
           restoredFromUploads.push({
             id: `sess_${session.id}_up_${i}_${name}`,
             name: name,
             uploadedName: name,
-            size: 0,
+            size: fileSize,
             type: isPdf ? 'application/pdf' : 'image/png',
             previewUrl: pUrl,
             dataUrl: pUrl,
@@ -2364,11 +2375,12 @@
         sessionDrawingSource[session.id] = 'fallback';
         if (!activeBuildId) {
           const fallbackName = names[0] || session.title || 'Session drawing';
+          const fallbackSize = Number(drawingSizes[fallbackName] || 0);
           const fallbackItem = {
             id: `sess_${session.id}_fb_0`,
             name: fallbackName,
             uploadedName: names[0] || '',
-            size: 0,
+            size: fallbackSize,
             type: fallbackName.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/png',
             previewUrl: session.preview_url,
             dataUrl: session.preview_url,
@@ -2797,7 +2809,7 @@
           }
         };
 
-        const sizeFormatted = (file.size / 1024).toFixed(1) + ' KB';
+        const sizeFormatted = file.size > 0 ? ((file.size / 1024).toFixed(1) + ' KB') : 'Saved';
         const thumbSrc = file.previewUrl || file.dataUrl || (file.name.toLowerCase().endsWith('.pdf') ? `/uploads/${file.name}.png` : null);
 
         const left = document.createElement('div');
