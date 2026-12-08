@@ -1924,6 +1924,22 @@
       stopRequested = false;
     }
 
+    function updateBuildButtonForSession() {
+      const btn = document.getElementById('btnBuild');
+      if (!btn || activeBuildId) return;
+      const active = getSession(activeSessionId);
+      if (active && active.has_checkpoint && active.resumable) {
+        const isCodex = buildEngine === 'codex';
+        const base = isCodex
+          ? DEFAULT_BUILD_BTN_HTML.replace('Build 3D Model in SolidCraft', 'Resume remaining work with Codex ACP')
+          : DEFAULT_BUILD_BTN_HTML.replace('Build 3D Model in SolidCraft', 'Resume remaining work in SolidCraft');
+        btn.innerHTML = base;
+        btn.title = 'Continue this session from its last checkpoint instead of building from scratch';
+      } else {
+        restoreBuildButton();
+      }
+    }
+
     function readStoredSessionIds() {
       try {
         const parsed = JSON.parse(localStorage.getItem(SESSION_OPEN_KEY) || '[]');
@@ -2245,6 +2261,7 @@
       }
       toggleSessionHistory(false);
       renderSessionBar();
+      updateBuildButtonForSession();
 
       if (!activeBuildId && changed) {
         resetMetrics();
@@ -2279,6 +2296,7 @@
         const engineLabel = session.engine === 'codex' ? (session.model || 'Codex ACP') : 'Blueprint engine';
         appendLog(`[SESSION] Restored ${session.title} (${sessionStatusLabel(session.status).toLowerCase()}, ${engineLabel})`, 'cherry');
       }
+      updateBuildButtonForSession();
     }
 
     function showSessionPreview(url, label) {
@@ -3433,16 +3451,37 @@
     }
 
     function triggerBuild(resumeJobId = null) {
-      const currentSession = getSession(activeSessionId);
-      if (!resumeJobId && !pendingSessionId && currentSession) {
-        pendingSessionId = currentSession.id;
-        pendingSessionName = currentSession.title || currentSession.name || '';
+
+      if (activeBuildId) {
+        appendLog('[BUILD] A build is already running. Stop it before starting another.', 'warning');
+        return;
+      }
+      // If no explicit resume job was requested but the active session has a
+      // checkpoint (stopped / failed / timed out / review_required), fall back to
+      // resuming that session so "Build" continues where the last attempt left off.
+      if (!resumeJobId) {
+        const active = getSession(activeSessionId);
+        if (active && active.has_checkpoint && active.resumable) {
+          resumeJobId = activeSessionId;
+        }
+      }
+      if (!resumeJobId && !pendingSessionName) {
+        const active = getSession(activeSessionId);
+        if (active) {
+          pendingSessionId = activeSessionId;
+          pendingSessionName = active.name || defaultSessionName();
+        } else {
+          const entered = askSessionName();
+          if (entered === null) return;
+          pendingSessionName = entered;
+        }
       }
       const sessionName = resumeJobId ? '' : pendingSessionName;
       const sessionId = resumeJobId ? '' : pendingSessionId;
       const btn = document.getElementById('btnBuild');
       btn.disabled = true;
-      btn.innerHTML = `<span style="display:inline-block; animation: spin 1s infinite linear;">↻</span> ${resumeJobId ? 'Resuming in SolidCraft...' : 'Building in SolidCraft...'}`;
+      const isResume = Boolean(resumeJobId);
+      btn.innerHTML = `<span style="display:inline-block; animation: spin 1s infinite linear;">↻</span> ${isResume ? 'Resuming remaining work in SolidCraft...' : 'Building in SolidCraft...'}`;
 
       stopRequested = false;
       activeBuildId = (window.crypto && crypto.randomUUID)
@@ -3505,9 +3544,12 @@
         ? `${selectedNames.length} files (${selectedNames.join(', ')})`
         : (filename || prompt || 'Custom CAD Model');
       const nameLabel = sessionName ? ` session "${sessionName}"` : '';
-      appendLog(`[BUILD] ${resumeJobId ? `Resuming checkpoint ${resumeJobId} with ` : 'Starting '}${buildEngine === 'codex' ? `Codex ACP (${activeModel} · ${activeReasoning}${activeFast === 'on' ? ' · fast' : ''})` : 'Blueprint Engine'} build${nameLabel} for ${targetDesc}`, 'cherry');
+      appendLog(`[BUILD] ${resumeJobId ? `Resuming checkpoint ${resumeJobId} (continuing remaining work) with ` : 'Starting '}${buildEngine === 'codex' ? `Codex ACP (${activeModel} · ${activeReasoning}${activeFast === 'on' ? ' · fast' : ''})` : 'Blueprint Engine'} build${nameLabel} for ${targetDesc}`, 'cherry');
 
-      const sseUrl = `/api/stream_build?build_id=${encodeURIComponent(activeBuildId)}&resume_job=${encodeURIComponent(resumeJobId || '')}&session_id=${encodeURIComponent(sessionId || '')}&session_name=${encodeURIComponent(sessionName || '')}&engine=${encodeURIComponent(buildEngine)}&model=${encodeURIComponent(activeModel)}&reasoning=${encodeURIComponent(activeReasoning)}&fast_mode=${encodeURIComponent(activeFast)}&speed=${encodeURIComponent(buildSpeed)}&prompt=${encodeURIComponent(prompt)}&filename=${encodeURIComponent(filename)}&filenames=${encodeURIComponent(JSON.stringify(selectedNames))}&custom_code=${encodeURIComponent(customCode)}`;
+      // When resuming from the active session's checkpoint, forward the session id
+      // so the server can tie the build back to the right job folder.
+      const effectiveSessionId = resumeJobId ? resumeJobId : sessionId;
+      const sseUrl = `/api/stream_build?build_id=${encodeURIComponent(activeBuildId)}&resume_job=${encodeURIComponent(resumeJobId || '')}&session_id=${encodeURIComponent(effectiveSessionId || '')}&session_name=${encodeURIComponent(sessionName || '')}&engine=${encodeURIComponent(buildEngine)}&model=${encodeURIComponent(activeModel)}&reasoning=${encodeURIComponent(activeReasoning)}&fast_mode=${encodeURIComponent(activeFast)}&speed=${encodeURIComponent(buildSpeed)}&prompt=${encodeURIComponent(prompt)}&filename=${encodeURIComponent(filename)}&filenames=${encodeURIComponent(JSON.stringify(selectedNames))}&custom_code=${encodeURIComponent(customCode)}`;
 
       try {
         if (eventSource) eventSource.close();
@@ -3576,9 +3618,11 @@
               bar.style.width = '100%';
               restoreBuildButton();
               if (data.ok === false) {
+                const findings = (data.validation && data.validation.findings) || [];
+                const reviewRequired = Boolean(data.review_required || data.needs_input);
                 if (metricStatus) {
                   metricStatus.style.color = 'var(--warn-text)';
-                  metricStatus.innerText = data.needs_input ? 'Needs Input' : 'Failed';
+                  metricStatus.innerText = data.needs_input ? 'Needs Input' : (reviewRequired ? 'Review Required' : 'Failed');
                 }
                 if (data.resumable && (data.job_id || lastResumableJobId)) {
                   const savedCount = (data.completed_outputs || []).length;
@@ -3589,18 +3633,29 @@
                 }
                 markLiveSession(
                   data.job_id || lastResumableJobId,
-                  data.needs_input ? 'review_required' : 'failed',
+                  reviewRequired ? 'review_required' : 'failed',
                   Boolean(data.resumable)
                 );
                 finishLiveSession(data.job_id || lastResumableJobId);
                 logValidation(data.validation);
                 setExports(data.step_url, data.sc_url);
+                const hasSc = !!data.sc_url;
+                const hasStep = !!data.step_url;
+                const exported = hasSc || hasStep;
+                if (data.ok && exported) {
+                  appendLog(`[DONE] ${data.part_name || 'Model'} exported (.sc / .step).`, 'success');
+                } else if (exported) {
+                  appendLog(`[DONE] ${data.part_name || 'Model'} finished with review required (artifacts present, not verified).`, 'warning');
+                } else {
+                  appendLog(`[DONE] ${data.part_name || 'Model'} finished but no verified .sc/.step export was produced.`, 'warning');
+                }
                 appendLogLink('[EVIDENCE]', data.evidence_url);
                 appendLogLink('[VALIDATION]', data.validation_url);
-                const findings = (data.validation && data.validation.findings) || [];
-                appendLog(`[ERROR] ${data.error || findings[0] || 'Build failed validation'}`, 'warning');
-                if (data.needs_input || data.summary) {
+                appendLog(`[${reviewRequired ? 'REVIEW' : 'ERROR'}] ${data.error || findings[0] || (reviewRequired ? 'Build requires review' : 'Build failed')}`, 'warning');
+                if (data.needs_input) {
                   showClarificationModal(data.summary || findings.join('\n') || data.error || '');
+                } else if (reviewRequired) {
+                  appendLog('[REVIEW] Review required. Edit Specs/confirmation and click Build to run a new attempt in this session (no auto-rebuild).', 'warning');
                 }
                 eventSource.close();
                 eventSource = null;
@@ -3670,16 +3725,16 @@
             }
             appendLog('[ERROR] Codex ACP stream closed before completion.', 'warning');
           } else {
-            fallbackDirectBuild(sessionId, sessionName);
+            fallbackDirectBuild();
           }
         };
 
       } catch (err) {
-        fallbackDirectBuild(sessionId, sessionName);
+        fallbackDirectBuild();
       }
     }
 
-    async function fallbackDirectBuild(fallbackSessionId = '', fallbackSessionName = '') {
+    async function fallbackDirectBuild() {
       const btn = document.getElementById('btnBuild');
       const bar = document.getElementById('progressBar');
       const metricStatus = document.getElementById('metricStatus');
@@ -3718,8 +3773,8 @@
             prompt: prompt,
             filename: filename,
             filenames: selectedNames,
-            session_id: fallbackSessionId || pendingSessionId || '',
-            session_name: fallbackSessionName || pendingSessionName || ''
+            session_id: pendingSessionId || '',
+            session_name: pendingSessionName || ''
           })
         });
         const data = await res.json();
