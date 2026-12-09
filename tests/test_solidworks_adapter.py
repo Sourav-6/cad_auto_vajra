@@ -1,0 +1,772 @@
+"""Tests for the SolidWorks adapter, translator and MCP server.
+
+No SolidWorks installation or pywin32 is required: the COM layer is replaced by
+a small fake object graph that records every call, and the command translator is
+driven against that same fake document.
+"""
+
+import json
+import math
+import sys
+import unittest
+from pathlib import Path
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = REPO_ROOT / 'scripts'
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+import solidworks_api as api  # noqa: E402
+import solidworks_commands as commands  # noqa: E402
+import solidworks_mcp_server as server  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# Fake COM object graph
+# ---------------------------------------------------------------------------
+
+
+class Log:
+    def __init__(self):
+        self.calls = []
+
+    def add(self, name, *args):
+        self.calls.append((name, args))
+
+    def names(self, prefix=''):
+        return [name for name, _ in self.calls if name.startswith(prefix)]
+
+    def args_for(self, name):
+        return [args for call_name, args in self.calls if call_name == name]
+
+
+class FakeDimension:
+    def __init__(self, log):
+        self.log = log
+        self.value = None
+
+    def SetSystemValue3(self, value, scope, config):
+        self.value = value
+        self.log.add('SetSystemValue3', value, scope, config)
+        return 0
+
+
+class FakeDisplayDimension:
+    def __init__(self, log, dimension):
+        self._dimension = dimension
+        self.log = log
+
+    def GetDimension2(self, index):
+        return self._dimension
+
+
+class FakeSketchPoint:
+    def __init__(self, x, y, z, log):
+        self.X, self.Y, self.Z = x, y, z
+        self.log = log
+
+    def Select4(self, append, data):
+        self.log.add('point.Select4', append)
+
+
+class FakeSegment:
+    def __init__(self, log):
+        self.log = log
+        self.ConstructionGeometry = False
+
+    def Select4(self, append, data):
+        self.log.add('segment.Select4', append)
+
+    def Select(self, append):
+        self.log.add('segment.Select', append)
+
+
+class FakeSketch:
+    def __init__(self, feature, log):
+        self._feature = feature
+        self.log = log
+        self.segments = []
+        self.points = [FakeSketchPoint(0.0, 0.0, 0.0, log)]
+        # identity: sketch is the model frame
+        self.ModelToSketchTransform = type('Transform', (), {
+            'ArrayData': [1.0, 0.0, 0.0,
+                          0.0, 1.0, 0.0,
+                          0.0, 0.0, 1.0,
+                          0.0, 0.0, 0.0, 1.0],
+        })()
+
+    def GetFeature(self):
+        return self._feature
+
+    def AddDimension2(self, x, y, z):
+        self.log.add('AddDimension2', x, y, z)
+        return FakeDisplayDimension(self.log, FakeDimension(self.log))
+
+    def GetConstrainedStatus(self):
+        return api.SW_CONSTRAINED_FULL
+
+    def GetSketchSegments(self):
+        return list(self.segments)
+
+    def GetSketchPoints2(self):
+        return list(self.points)
+
+
+class FakeSketchManager:
+    def __init__(self, doc, log):
+        self.doc = doc
+        self.log = log
+        self.ActiveSketch = None
+        self._open = False
+
+    def InsertSketch(self, update):
+        self.log.add('InsertSketch', update)
+        if self._open:
+            self._open = False
+            return True
+        self._open = True
+        self.ActiveSketch = FakeSketch(FakeFeature(f'Sketch{len(self.doc.features) + 1}', self.log), self.log)
+        self.doc.features.append(self.ActiveSketch.GetFeature())
+        return True
+
+    def CreateLine(self, x1, y1, z1, x2, y2, z2):
+        self.log.add('CreateLine', x1, y1, z1, x2, y2, z2)
+        segment = FakeSegment(self.log)
+        self.ActiveSketch.segments.append(segment)
+        return segment
+
+    def CreateCornerRectangle(self, x1, y1, z1, x2, y2, z2):
+        self.log.add('CreateCornerRectangle', x1, y1, z1, x2, y2, z2)
+        segments = [FakeSegment(self.log) for _ in range(4)]
+        self.ActiveSketch.segments.extend(segments)
+        return segments
+
+    def CreateCenterRectangle(self, xc, yc, zc, x1, y1, z1):
+        self.log.add('CreateCenterRectangle', xc, yc, zc, x1, y1, z1)
+        segments = [FakeSegment(self.log) for _ in range(6)]
+        self.ActiveSketch.segments.extend(segments)
+        return segments
+
+    def CreateCircleByRadius(self, x, y, z, radius):
+        self.log.add('CreateCircleByRadius', x, y, z, radius)
+        segment = FakeSegment(self.log)
+        self.ActiveSketch.segments.append(segment)
+        return segment
+
+    def CreatePoint(self, x, y, z):
+        self.log.add('CreatePoint', x, y, z)
+        point = FakeSketchPoint(x, y, z, self.log)
+        self.ActiveSketch.points.append(point)
+        return point
+
+
+class FakeFeature:
+    def __init__(self, name, log, kind='Sketch'):
+        self.Name = name
+        self.log = log
+        self.kind = kind
+        self._next = None
+
+    def Select2(self, append, mark):
+        self.log.add('feature.Select2', self.Name, append, mark)
+
+    def GetTypeName2(self):
+        return self.kind
+
+    def GetNextFeature(self):
+        return self._next
+
+    def GetErrorCode2(self):
+        return 0
+
+    def GetSpecificFeature2(self):
+        class Specific:
+            class Transform:
+                pass
+        transform = Specific.Transform()
+        transform.ArrayData = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0,
+                               0.0, 0.0, 0.0, 1.0]
+        specific = type('SpecificFeature', (), {'Transform': transform})()
+        return specific
+
+
+class FakeFace:
+    def __init__(self, log):
+        self.log = log
+
+    def GetArea(self):
+        return 0.0005
+
+    def GetSurface(self):
+        return None
+
+
+class FakeBody:
+    def __init__(self, volume_m3, log):
+        self.volume_m3 = volume_m3
+        self.log = log
+        self.Name = 'Body1'
+
+    def GetBodyBox(self):
+        return [-0.02, -0.015, 0.0, 0.02, 0.015, 0.02]
+
+    def GetFaces(self):
+        return [FakeFace(self.log) for _ in range(6)]
+
+
+class FakeMassProperty:
+    def __init__(self, volume_m3, log):
+        self.Volume = volume_m3
+        self.SurfaceArea = 0.003
+        self.CenterOfMass = (0.0, 0.0, 0.01)
+        self.Density = 0.0
+        self.Mass = 0.0
+        self.log = log
+        self._added = []
+
+    def AddBodies(self, bodies):
+        self._added = list(bodies)
+        self.log.add('AddBodies', len(self._added))
+
+
+class FakeExtension:
+    def __init__(self, doc, log):
+        self.doc = doc
+        self.log = log
+        self.selected = []
+
+    def SelectByID2(self, name, kind, x, y, z, append, mark, callout, option):
+        self.log.add('SelectByID2', name, kind, x, y, z, append)
+        if append:
+            self.selected.append((kind, x, y, z))
+        else:
+            self.selected = [(kind, x, y, z)]
+        return True
+
+    def SaveAs3(self, path, version, options, export_data, advanced, errors, warnings):
+        self.log.add('SaveAs3', path, version, options)
+        return True
+
+    def GetWhatsWrongCount(self):
+        return 0
+
+    def CreateMassProperty(self):
+        self.log.add('CreateMassProperty')
+        return FakeMassProperty(0.000024, self.log)
+
+    def DeleteSelection2(self, options):
+        self.log.add('DeleteSelection2', options)
+
+
+class FakeFeatureManager:
+    def __init__(self, log):
+        self.log = log
+
+    def FeatureExtrusion3(self, *args):
+        self.log.add('FeatureExtrusion3', *args)
+        return FakeFeature('Extrude', self.log, 'Extrusion')
+
+    def FeatureCut4(self, *args):
+        self.log.add('FeatureCut4', *args)
+        return FakeFeature('Cut', self.log, 'Cut')
+
+    def FeatureFillet3(self, *args):
+        self.log.add('FeatureFillet3', *args)
+        return FakeFeature('Fillet', self.log, 'Fillet')
+
+    def InsertFeatureChamfer(self, *args):
+        self.log.add('InsertFeatureChamfer', *args)
+        return FakeFeature('Chamfer', self.log, 'Chamfer')
+
+    def InsertRefPlane(self, *args):
+        self.log.add('InsertRefPlane', *args)
+        return FakeFeature('Plane', self.log, 'RefPlane')
+
+
+class FakeDoc:
+    def __init__(self, log):
+        self.log = log
+        self.title = 'Part1'
+        self.Extension = FakeExtension(self, log)
+        self.SketchManager = FakeSketchManager(self, log)
+        self.FeatureManager = FakeFeatureManager(log)
+        self.features = [FakeFeature('Front Plane', log, 'RefPlane'),
+                         FakeFeature('Top Plane', log, 'RefPlane'),
+                         FakeFeature('Right Plane', log, 'RefPlane')]
+
+    def GetTitle(self):
+        return self.title
+
+    def ClearSelection2(self, flag):
+        self.log.add('ClearSelection2', flag)
+
+    def FeatureByName(self, name):
+        for feature in self.features:
+            if feature.Name == name:
+                return feature
+        return None
+
+    def FirstFeature(self):
+        return self.features[0] if self.features else None
+
+    def FeatureByPositionReverse(self, index):
+        if not self.features:
+            return None
+        return self.features[-1 - index]
+
+    def GetBodies2(self, body_type, visible):
+        if body_type == api.SW_SOLID_BODY:
+            return [FakeBody(0.000024, self.log)]
+        return []
+
+    def EditRebuild3(self):
+        self.log.add('EditRebuild3')
+
+    def ForceRebuild3(self, flag):
+        self.log.add('ForceRebuild3', flag)
+
+
+class FakeApp:
+    def __init__(self, log):
+        self.log = log
+        self.Visible = True
+        self.RevisionNumber = '32.0'
+        self.doc = None
+
+    def GetUserPreferenceStringValue(self, index):
+        self.log.add('GetUserPreferenceStringValue', index)
+        return 'C:/templates/part.prtdot'
+
+    def NewDocument(self, template, paper, width, height):
+        self.log.add('NewDocument', template, paper, width, height)
+        self.doc = FakeDoc(self.log)
+        return self.doc
+
+    def OpenDoc6(self, path, doc_type, options, configuration, errors, warnings):
+        self.log.add('OpenDoc6', path, doc_type, options)
+        self.doc = FakeDoc(self.log)
+        return self.doc
+
+    def CloseDoc(self, title):
+        self.log.add('CloseDoc', title)
+
+
+class FakeCom:
+    def __init__(self):
+        self.log = Log()
+        self.app = FakeApp(self.log)
+
+    def Dispatch(self, name):
+        self.log.add('Dispatch', name)
+        return self.app
+
+
+# ---------------------------------------------------------------------------
+# Expression and unit tests
+# ---------------------------------------------------------------------------
+
+
+class ExpressionTests(unittest.TestCase):
+    def test_parameter_expression(self):
+        self.assertAlmostEqual(
+            api.evaluate_expression('L/2 - inset', {'L': 80.0, 'inset': 8.0}), 32.0)
+
+    def test_length_units_are_converted_to_mm(self):
+        self.assertAlmostEqual(api.evaluate_expression('2 in + 5 mm'), 55.8, places=6)
+        self.assertAlmostEqual(api.evaluate_expression('1 cm'), 10.0)
+
+    def test_angle_units_are_converted_to_degrees(self):
+        self.assertAlmostEqual(api.evaluate_expression('30 deg', kind='angle'), 30.0)
+        self.assertAlmostEqual(api.evaluate_expression(f'{math.pi} rad', kind='angle'), 180.0)
+
+    def test_unknown_name_is_rejected(self):
+        with self.assertRaises(api.ExpressionError):
+            api.evaluate_expression('width + 1')
+
+    def test_attributes_and_calls_outside_whitelist_are_rejected(self):
+        with self.assertRaises(api.ExpressionError):
+            api.evaluate_expression('__import__("os")')
+        with self.assertRaises(api.ExpressionError):
+            api.evaluate_expression('open("x")')
+
+    def test_mm_to_m_and_back(self):
+        self.assertAlmostEqual(api.mm_to_m(12.5), 0.0125)
+        self.assertAlmostEqual(api.m_to_mm(0.0125), 12.5)
+
+
+# ---------------------------------------------------------------------------
+# COM session tests
+# ---------------------------------------------------------------------------
+
+
+class ComAdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.com = FakeCom()
+        self.session = api.SolidWorksSession(com=self.com, template='C:/templates/part.prtdot',
+                                             timeout_s=5)
+        self.doc = self.session.new_part()
+
+    def test_connect_and_new_part_record_units_and_template(self):
+        names = self.com.log.names()
+        self.assertIn('Dispatch', names)
+        self.assertIn('NewDocument', names)
+        args = self.com.log.args_for('NewDocument')[0]
+        self.assertEqual(args[0], 'C:/templates/part.prtdot')
+        self.assertEqual(self.session.version, '32.0')
+
+    def test_sketch_extrude_cut_and_fillet_sequence(self):
+        self.doc.create_sketch('XY', 0.0, 'PlateSketch')
+        rect = self.doc.sketch_rectangle([0.0, 0.0], [20.0, 15.0], centered=True)
+        self.assertEqual(len(rect['lines']), 4)
+        self.doc.add_dimension([rect['sides']['right'], rect['sides']['left']],
+                               'distance', 40.0, 'width')
+        self.doc.finish_sketch()
+        self.doc.extrude(20.0, 'new', 'positive', False, 'Plate')
+
+        # COM receives metres, not millimetres.
+        calls = self.com.log.args_for('CreateCenterRectangle')[0]
+        self.assertAlmostEqual(calls[3], 0.020)   # corner x
+        self.assertAlmostEqual(calls[4], 0.015)   # corner y
+        dimension = self.com.log.args_for('SetSystemValue3')[0]
+        self.assertAlmostEqual(dimension[0], 0.040)  # 40 mm -> 0.040 m
+
+        extrusion = self.com.log.args_for('FeatureExtrusion3')[0]
+        self.assertAlmostEqual(extrusion[5], 0.020)   # depth 20 mm -> 0.020 m
+        self.assertEqual(extrusion[3], api.SW_END_COND_BLIND)
+        self.assertFalse(extrusion[17])               # merge=False for a new body
+
+        self.doc.fillet([[20.0, 15.0, 20.0]], 5.0, 'Corners')
+        selection = self.com.log.args_for('SelectByID2')[0]
+        self.assertEqual(selection[1], 'EDGE')
+        self.assertAlmostEqual(selection[2], 0.020)
+        self.assertAlmostEqual(selection[3], 0.015)
+        self.assertAlmostEqual(selection[4], 0.020)
+        fillet = self.com.log.args_for('FeatureFillet3')[0]
+        self.assertAlmostEqual(fillet[1], 0.005)
+
+    def test_extrude_cut_uses_feature_cut4(self):
+        self.doc.create_sketch('XY', 0.0, 'CutSketch')
+        self.doc.sketch_rectangle([0.0, 0.0], [5.0, 5.0])
+        self.doc.finish_sketch()
+        self.doc.extrude(3.0, 'cut', 'negative', False, 'Pocket')
+        args = self.com.log.args_for('FeatureCut4')[0]
+        self.assertEqual(len(args), 27)
+        self.assertAlmostEqual(args[5], 0.003)
+        self.assertTrue(args[2])  # negative direction flips
+
+    def test_through_all_extrude_uses_through_all_end_condition(self):
+        self.doc.create_sketch('XY', 0.0, 'HoleSketch')
+        self.doc.sketch_circle([0.0, 0.0], 2.5)
+        self.doc.finish_sketch()
+        self.doc.extrude(0.0, 'cut', 'positive', True, 'Hole')
+        args = self.com.log.args_for('FeatureCut4')[0]
+        self.assertEqual(args[3], api.SW_END_COND_THROUGH_ALL)
+
+    def test_measure_has_solidcraft_shape(self):
+        measured = self.doc.measure()
+        self.assertAlmostEqual(measured['total']['volume_mm3'], 24000.0)
+        self.assertEqual(len(measured['bodies']), 1)
+        self.assertAlmostEqual(measured['bodies'][0]['volume_mm3'], 24000.0)
+        self.assertTrue(measured['bodies'][0]['closed'])
+        self.assertEqual(measured['bodies'][0]['bbox']['max'], [20.0, 15.0, 20.0])
+        self.assertTrue(measured['closed'])
+        self.assertEqual(measured['surfaces'], [])
+        self.assertEqual(measured['kernel'], 'solidworks')
+
+    def test_save_and_export_paths(self):
+        self.doc.save('output/part.sldprt')
+        export = str(Path('output') / 'part.step')
+        self.doc.export(export)
+        saved = self.com.log.args_for('SaveAs3')
+        self.assertTrue(saved[0][0].endswith('part.sldprt'))
+        self.assertTrue(saved[1][0].endswith('part.step'))
+        self.assertEqual(saved[1][2], api.SW_SAVE_SILENT | api.SW_SAVE_COPY)
+
+    def test_chamfer_uses_angle_distance_options(self):
+        self.doc.chamfer([[20.0, 15.0, 20.0]], 1.0)
+        args = self.com.log.args_for('InsertFeatureChamfer')[0]
+        self.assertEqual(args[0], 4)
+        self.assertEqual(args[1], 1)
+        self.assertAlmostEqual(args[2], 0.001)
+        self.assertAlmostEqual(args[3], math.radians(45))
+
+
+# ---------------------------------------------------------------------------
+# Translator tests
+# ---------------------------------------------------------------------------
+
+
+class RecordingModeller:
+    def __init__(self):
+        self.calls = []
+        self.sketches = 0
+
+    def create_sketch(self, plane, offset, name):
+        self.calls.append(('create_sketch', plane, offset, name))
+        self.sketches += 1
+        return {'sketch': name, 'plane': plane, 'offset_mm': offset}
+
+    def sketch_rectangle(self, p0, p1, centered=False):
+        self.calls.append(('sketch_rectangle', p0, p1, centered))
+        return {
+            'lines': ['l1', 'l2', 'l3', 'l4'],
+            'points': ['p1', 'p2', 'p3', 'p4'],
+            'sides': {'bottom': 'l1', 'right': 'l2', 'top': 'l3', 'left': 'l4'},
+            'corners': {'bottom_left': 'p1', 'bottom_right': 'p2',
+                        'top_right': 'p3', 'top_left': 'p4'},
+        }
+
+    def sketch_line(self, p0, p1, construction=False):
+        self.calls.append(('sketch_line', p0, p1, construction))
+        return {'line': 'l1', 'points': ['l1.start', 'l1.end']}
+
+    def sketch_circle(self, center, radius):
+        self.calls.append(('sketch_circle', center, radius))
+        return {'circle': 'c1', 'center': 'c1.center'}
+
+    def sketch_point(self, point):
+        self.calls.append(('sketch_point', point))
+        return {'point': 'p1'}
+
+    def add_dimension(self, entities, kind, value, label=''):
+        self.calls.append(('add_dimension', tuple(entities), kind, value, label))
+        return {'dimension': label, 'type': kind, 'value': value}
+
+    def set_dimension(self, label, value):
+        self.calls.append(('set_dimension', label, value))
+        return {'dimension': label, 'value': value}
+
+    def finish_sketch(self):
+        self.calls.append(('finish_sketch',))
+        return {'sketch': 'Sketch1', 'fully_constrained': True, 'dof': 0}
+
+    def sketch_status(self):
+        return {'sketch': 'Sketch1', 'fully_constrained': True, 'dof': 0}
+
+    def extrude(self, distance, operation, direction, through_all, name):
+        self.calls.append(('extrude', distance, operation, direction, through_all, name))
+        return {'feature': name, 'operation': operation, 'distance_mm': distance}
+
+    def fillet(self, edges, radius, name):
+        self.calls.append(('fillet', edges, radius, name))
+        return {'feature': name, 'radius_mm': radius, 'edges': len(edges)}
+
+    def chamfer(self, edges, distance, name):
+        self.calls.append(('chamfer', edges, distance, name))
+        return {'feature': name, 'distance_mm': distance, 'edges': len(edges)}
+
+
+class TranslatorTests(unittest.TestCase):
+    def setUp(self):
+        self.modeller = RecordingModeller()
+        self.context = commands.CommandContext(self.modeller)
+
+    def run_command(self, command_id, params):
+        return commands.execute_step(self.context, command_id, params)
+
+    def test_parametric_plate_uses_millimetres(self):
+        self.run_command('parameters.add', {'name': 'L', 'expression': '80 mm'})
+        self.run_command('parameters.add', {'name': 'W', 'expression': '50 mm'})
+        self.run_command('parameters.add', {'name': 'T', 'expression': '6 mm'})
+        self.run_command('sketch.create', {'plane': 'XY', 'name': 'PlateSketch'})
+        self.run_command('sketch.draw.dimensioned', {
+            'command': 'sketch.rectangle.center',
+            'params': {'center': [0, 0], 'corner': [40, 25]},
+            'dimensions': {'width': 'L', 'height': 'W'},
+        })
+        self.run_command('sketch.finish', {})
+        result = self.run_command('solid.extrude', {'distance': 'T', 'name': 'Plate'})
+        self.assertEqual(result['feature'], 'Plate')
+        extrude = [call for call in self.modeller.calls if call[0] == 'extrude'][0]
+        self.assertEqual(extrude[1], 6.0)
+        self.assertEqual(extrude[2], 'new')
+
+        # width and height dimensions are driven by L and W, in mm
+        dimensions = [call for call in self.modeller.calls if call[0] == 'add_dimension']
+        self.assertEqual(len(dimensions), 2)
+        self.assertEqual(dimensions[0][2], 'distance')
+        self.assertEqual(dimensions[0][3], 80.0)
+        self.assertEqual(dimensions[1][3], 50.0)
+
+    def test_parameter_change_redrives_bound_dimensions(self):
+        self.run_command('parameters.add', {'name': 'L', 'expression': '80 mm'})
+        self.context.modeller = self.modeller
+        self.context.bind_dimension('D1', 'L', 'length')
+        changed = self.run_command('parameters.change', {'name': 'L', 'value': '120 mm'})
+        self.assertEqual(changed['value'], 120.0)
+        set_calls = [call for call in self.modeller.calls if call[0] == 'set_dimension']
+        self.assertEqual(set_calls[-1][1:], ('D1', 120.0))
+
+    def test_sketch_dimension_can_be_angular(self):
+        self.run_command('parameters.add', {'name': 'A', 'expression': '30 deg', 'unit': 'deg'})
+        self.run_command('sketch.create', {'plane': 'XY'})
+        self.run_command('sketch.line', {'p0': [0, 0], 'p1': [10, 0]})
+        result = self.run_command('sketch.dimension', {
+            'entities': ['l1'], 'type': 'angle', 'value': 'A',
+        })
+        self.assertEqual(result['value'], 30.0)
+
+    def test_unsupported_command_is_explicit_and_review_required(self):
+        with self.assertRaises(commands.UnsupportedCommand) as ctx:
+            self.run_command('solid.loft', {})
+        self.assertTrue(ctx.exception.review_required)
+        self.assertIn('not supported by the SolidWorks backend', str(ctx.exception))
+
+    def test_freeform_is_declared_unsupported(self):
+        with self.assertRaises(commands.UnsupportedCommand) as ctx:
+            self.run_command('form.surface', {})
+        self.assertIn('freeform is not supported by the SolidWorks backend', str(ctx.exception))
+
+    def test_unknown_command_is_not_review_required(self):
+        with self.assertRaises(commands.UnknownCommand):
+            self.run_command('solid.not_a_command', {})
+
+    def test_through_all_extrude_needs_no_distance(self):
+        self.run_command('sketch.create', {'plane': 'XY'})
+        self.run_command('sketch.circle.center', {'center': [0, 0], 'diameter': 5})
+        self.run_command('sketch.finish', {})
+        result = self.run_command('solid.extrude', {'through_all': True, 'operation': 'cut'})
+        self.assertEqual(result['through_all'], True)
+        self.assertEqual(result['operation'], 'cut')
+
+    def test_fillet_and_chamfer_use_world_points(self):
+        self.run_command('solid.fillet', {'edges': [[20, 15, 20]], 'radius': 5})
+        self.run_command('solid.chamfer', {'edges': [[20, 15, 20]], 'distance': 1})
+        fillet = [call for call in self.modeller.calls if call[0] == 'fillet'][0]
+        chamfer = [call for call in self.modeller.calls if call[0] == 'chamfer'][0]
+        self.assertEqual(fillet[2], 5.0)
+        self.assertEqual(chamfer[2], 1.0)
+
+
+# ---------------------------------------------------------------------------
+# MCP server tests
+# ---------------------------------------------------------------------------
+
+
+class FakeMarkedDocument(RecordingModeller):
+    """Document double for the MCP server with feature-count rollback."""
+
+    def __init__(self, fail=True):
+        super().__init__()
+        self.feature_total = 0
+        self.rollback_to = []
+        self.fail = fail
+
+    def feature_count(self):
+        return self.feature_total
+
+    def rollback(self, count):
+        self.rollback_to.append(count)
+        self.feature_total = count
+
+    def measure(self, summary=False):
+        return {
+            'kernel': 'solidworks',
+            'total': {'volume_mm3': 24000.0, 'body_count': 1},
+            'bodies': [{'name': 'Body1', 'volume_mm3': 24000.0, 'closed': True}],
+            'surfaces': [],
+            'closed': True,
+            'whats_wrong': 0,
+        }
+
+    def inspect(self, measure=True):
+        return {'kernel': 'solidworks', 'features': [], 'bodies': [], 'surfaces': []}
+
+    def body_topology(self, body=None, faces='all'):
+        return {'bodies': []}
+
+
+class FakeSession:
+    def __init__(self, doc):
+        self.doc = doc
+        self.closed = False
+
+    def new_part(self, template=None):
+        return self.doc
+
+    def open_part(self, path):
+        return self.doc
+
+    def close_document(self):
+        self.closed = True
+
+    def exit(self):
+        self.closed = True
+
+
+class McpServerTests(unittest.TestCase):
+    def make_server(self, fail=True):
+        doc = FakeMarkedDocument(fail=fail)
+        return server.SolidWorksServer(session=FakeSession(doc)), doc
+
+    def test_initialize_and_tools_list(self):
+        srv, _ = self.make_server()
+        response = srv.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
+                               'params': {'protocolVersion': '2024-11-05'}})
+        self.assertEqual(response['result']['serverInfo']['name'], 'solidworks-mcp')
+        tools = srv.handle({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'})['result']['tools']
+        names = {tool['name'] for tool in tools}
+        for required in ('batch', 'measure', 'inspect_design', 'body_topology',
+                         'new_design', 'open', 'save', 'export'):
+            self.assertIn(required, names)
+
+    def test_batch_rolls_back_on_unsupported_step(self):
+        srv, doc = self.make_server()
+        srv.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                    'params': {'name': 'new_design', 'arguments': {}}})
+        result = srv.handle({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
+                             'params': {'name': 'batch', 'arguments': {'commands': [
+                                 {'command': 'parameters.add',
+                                  'params': {'name': 'L', 'expression': '80 mm'}},
+                                 {'command': 'solid.loft', 'params': {}},
+                             ]}}})['result']
+        self.assertTrue(result['isError'])
+        payload = json.loads(result['content'][0]['text'])
+        self.assertFalse(payload['ok'])
+        self.assertEqual(payload['failed']['index'], 1)
+        self.assertTrue(payload['failed']['review_required'])
+        self.assertTrue(payload['rolled_back'])
+        self.assertEqual(doc.rollback_to, [0])
+
+    def test_measure_tool_returns_closed_solid(self):
+        srv, _ = self.make_server()
+        srv.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                    'params': {'name': 'new_design', 'arguments': {}}})
+        result = srv.handle({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
+                             'params': {'name': 'measure', 'arguments': {}}})['result']
+        self.assertFalse(result.get('isError', False))
+        payload = json.loads(result['content'][0]['text'])
+        self.assertTrue(payload['closed'])
+        self.assertAlmostEqual(payload['total']['volume_mm3'], 24000.0)
+
+    def test_model_tool_requires_a_design(self):
+        srv, _ = self.make_server()
+        result = srv.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                             'params': {'name': 'measure', 'arguments': {}}})['result']
+        self.assertTrue(result['isError'])
+        self.assertIn('no design is open', result['content'][0]['text'])
+
+    def test_export_rejects_unsupported_format(self):
+        srv, _ = self.make_server()
+        srv.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                    'params': {'name': 'new_design', 'arguments': {}}})
+        result = srv.handle({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
+                             'params': {'name': 'export',
+                                        'arguments': {'path': 'model.stl'}}})['result']
+        self.assertTrue(result['isError'])
+        payload = json.loads(result['content'][0]['text'])
+        self.assertTrue(payload['review_required'])
+
+    def test_skill_reference_names_supported_commands(self):
+        srv, _ = self.make_server()
+        result = srv.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                             'params': {'name': 'skill_reference',
+                                        'arguments': {'skill': 'solidworks-modeling'}}})['result']
+        payload = json.loads(result['content'][0]['text'])
+        self.assertEqual(payload['kernel'], 'solidworks')
+        self.assertIn('solid.extrude', payload['supported_commands'])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,680 @@
+"""Command registry and SolidCraft-to-SolidWorks translator.
+
+The translator is deliberately COM-free.  It validates and evaluates every
+command against the SolidCraft vocabulary, then calls the millimetre-facing
+methods of :class:`solidworks_api.SolidWorksDocument`.  Keeping the two layers
+apart means the command contract and the unit/expression rules are testable on
+a machine without SolidWorks.
+
+Only the W1/W2 subset implemented by the adapter is listed as supported.
+Everything else fails with an explicit ``... is not supported by the
+SolidWorks backend`` error and is marked ``review_required``; nothing is
+silently approximated.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from solidworks_api import (
+    ExpressionError,
+    SolidWorksError,
+    UnsupportedGeometry,
+    evaluate_expression,
+)
+
+KERNEL = "solidworks"
+
+
+class CommandError(SolidWorksError):
+    """A command was rejected before or during translation."""
+
+    review_required = False
+
+    def __init__(self, message: str, *, review_required: bool = False) -> None:
+        super().__init__(message)
+        self.review_required = bool(review_required)
+
+
+class UnsupportedCommand(CommandError):
+    """The command exists in SolidCraft but has no SolidWorks translation yet."""
+
+    review_required = True
+
+
+class UnknownCommand(CommandError):
+    """No such command id is registered."""
+
+
+@dataclass
+class Parameter:
+    name: str
+    expression: str
+    value: float
+    kind: str = "length"        # length | angle | number
+    unit: str = "mm"
+
+
+def _parameter_kind(unit: Optional[str], expression: str) -> str:
+    token = str(unit or "").strip().lower()
+    if token in {"", "1", "none", "unitless"}:
+        if token:
+            return "number"
+        match = str(expression).strip().lower()
+        if match.endswith("deg") or match.endswith("rad"):
+            return "angle"
+        if match.endswith("mm") or match.endswith("cm") or match.endswith(" in") or match.endswith("in"):
+            return "length"
+        return "number"
+    if token in {"deg", "rad", "degree", "degrees"}:
+        return "angle"
+    return "length"
+
+
+class ParameterStore:
+    """Named expressions evaluated to canonical mm/deg/number values."""
+
+    def __init__(self) -> None:
+        self._values: Dict[str, Parameter] = {}
+
+    def __contains__(self, name: str) -> bool:
+        return str(name) in self._values
+
+    def values(self) -> Dict[str, float]:
+        return {name: parameter.value for name, parameter in self._values.items()}
+
+    def list(self) -> List[Dict[str, Any]]:
+        return [
+            {
+                "name": parameter.name,
+                "expression": parameter.expression,
+                "value": parameter.value,
+                "kind": parameter.kind,
+                "unit": parameter.unit,
+            }
+            for parameter in self._values.values()
+        ]
+
+    def add(self, name: str, expression: str, unit: Optional[str] = None) -> Parameter:
+        name = str(name or "").strip()
+        if not name:
+            raise CommandError("a parameter needs a name")
+        if name in self._values:
+            raise CommandError(f"parameter {name!r} already exists; use parameters.change")
+        kind = _parameter_kind(unit, str(expression))
+        value = self.evaluate(expression, kind)
+        parameter = Parameter(name, str(expression), value, kind, str(unit or ("mm" if kind == "length" else "")))
+        self._values[name] = parameter
+        return parameter
+
+    def change(self, name: str, value: Any = None, expression: Optional[str] = None) -> Parameter:
+        name = str(name or "").strip()
+        parameter = self._values.get(name)
+        if parameter is None:
+            raise CommandError(f"unknown parameter {name!r}")
+        if expression is None:
+            if value is None:
+                raise CommandError(f"parameters.change needs a value or expression for {name!r}")
+            expression = str(value)
+        candidate = self.evaluate(expression, parameter.kind, exclude=name)
+        parameter.expression = str(expression)
+        parameter.value = candidate
+        return parameter
+
+    def evaluate(self, expression: Any, kind: str, exclude: Optional[str] = None) -> float:
+        names = {name: parameter.value for name, parameter in self._values.items() if name != exclude}
+        try:
+            return evaluate_expression(expression, names, kind=kind if kind != "number" else "length")
+        except ExpressionError as exc:
+            raise CommandError(str(exc)) from exc
+
+
+@dataclass
+class DimensionBinding:
+    label: str
+    expression: str
+    kind: str
+
+
+@dataclass
+class CommandSpec:
+    id: str
+    tier: str
+    description: str
+    handler: Callable[["CommandContext", Dict[str, Any]], Dict[str, Any]]
+
+
+class CommandContext:
+    """State shared by the commands of one part build."""
+
+    def __init__(self, modeller: Any) -> None:
+        self.modeller = modeller
+        self.parameters = ParameterStore()
+        self.dimensions: Dict[str, DimensionBinding] = {}
+        self.sketches: Dict[str, Dict[str, Any]] = {}
+        self.active_sketch: Optional[str] = None
+        self.feature_counts: Dict[str, int] = {}
+        self.created_bodies: List[str] = []
+        self._dimension_counter = 0
+
+    # -- expressions -------------------------------------------------------
+    def length(self, value: Any, what: str = "value") -> float:
+        try:
+            return self.parameters.evaluate(value, "length")
+        except CommandError as exc:
+            raise CommandError(f"{what}: {exc}") from exc
+
+    def angle(self, value: Any, what: str = "value") -> float:
+        try:
+            return self.parameters.evaluate(value, "angle")
+        except CommandError as exc:
+            raise CommandError(f"{what}: {exc}") from exc
+
+    def number(self, value: Any, what: str = "count") -> float:
+        try:
+            return self.parameters.evaluate(value, "number")
+        except CommandError as exc:
+            raise CommandError(f"{what}: {exc}") from exc
+
+    # -- names -------------------------------------------------------------
+    def feature_name(self, requested: Any, prefix: str) -> str:
+        name = str(requested or "").strip()
+        if name:
+            return name
+        count = self.feature_counts.get(prefix, 0) + 1
+        self.feature_counts[prefix] = count
+        return f"{prefix}{count}"
+
+    def dimension_label(self, requested: Any = None) -> str:
+        if requested:
+            return str(requested)
+        self._dimension_counter += 1
+        return f"D{self._dimension_counter}"
+
+    # -- dimensions --------------------------------------------------------
+    def bind_dimension(self, label: str, expression: Any, kind: str) -> str:
+        label = str(label)
+        self.dimensions[label] = DimensionBinding(label, str(expression), kind)
+        return label
+
+    def apply_parameters(self) -> int:
+        changed = 0
+        for binding in self.dimensions.values():
+            value = (self.angle if binding.kind == "angle" else self.length)(binding.expression)
+            self.modeller.set_dimension(binding.label, value)
+            changed += 1
+        return changed
+
+    # -- sketch bookkeeping ------------------------------------------------
+    def remember_sketch(self, name: str, payload: Dict[str, Any]) -> None:
+        self.sketches[name] = {
+            "name": name,
+            "plane": payload.get("plane"),
+            "offset_mm": payload.get("offset_mm", 0.0),
+            "entities": [],
+        }
+        self.active_sketch = name
+
+    def remember_entities(self, created: Dict[str, Any]) -> None:
+        if not self.active_sketch:
+            return
+        record = self.sketches.setdefault(self.active_sketch, {"name": self.active_sketch, "entities": []})
+        for key in ("line", "lines", "circle", "point", "points", "curves"):
+            value = created.get(key)
+            if value is None:
+                continue
+            values = value if isinstance(value, list) else [value]
+            for entity in values:
+                if entity and entity not in record["entities"]:
+                    record["entities"].append(entity)
+
+    def finish_active_sketch(self, payload: Dict[str, Any]) -> None:
+        if self.active_sketch and self.active_sketch in self.sketches:
+            self.sketches[self.active_sketch].update(payload)
+        self.active_sketch = None
+
+
+# ---------------------------------------------------------------------------
+# Registry
+# ---------------------------------------------------------------------------
+
+_SPECS: Dict[str, CommandSpec] = {}
+
+
+def command(command_id: str, tier: str, description: str) -> Callable[[Callable], Callable]:
+    def register(handler: Callable[[CommandContext, Dict[str, Any]], Dict[str, Any]]) -> Callable:
+        _SPECS[command_id] = CommandSpec(command_id, tier, description, handler)
+        return handler
+
+    return register
+
+
+#: Commands known to SolidCraft that this adapter intentionally refuses for now.
+_UNSUPPORTED: Dict[str, str] = {
+    "solid.revolve": "revolved features are scheduled for W2",
+    "solid.hole": "the Hole Wizard translation is scheduled for W2",
+    "solid.shell": "shelling is scheduled for W2",
+    "solid.pattern.rectangular": "feature patterns are scheduled for W2",
+    "solid.pattern.circular": "feature patterns are scheduled for W2",
+    "solid.mirror": "mirroring is scheduled for W2",
+    "solid.draft": "draft is scheduled for W2",
+    "solid.rib": "ribs are scheduled for W2",
+    "solid.loft": "lofted features are scheduled for W3",
+    "solid.sweep": "swept features are scheduled for W3",
+    "solid.boundary_fill": "boundary features are scheduled for W3",
+    "solid.emboss": "wrap/emboss is an E-tier feature and is not enabled",
+    "solid.combine": "combine is scheduled for W2",
+    "solid.remove": "delete-face is scheduled for W2",
+    "solid.replace_face": "replace-face is scheduled for W2",
+    "solid.box": "primitive boxes are not translated yet; draw a rectangle and extrude",
+    "solid.cylinder": "primitive cylinders are not translated yet; draw a circle and extrude",
+    "form.surface": "freeform is not supported by the SolidWorks backend",
+    "sketch.project": "projected/offset sketch entities are scheduled for W2",
+    "sketch.offset": "projected/offset sketch entities are scheduled for W2",
+    "sketch.mirror": "sketch mirroring is scheduled for W2",
+    "sketch.pattern.rectangular": "sketch patterns are scheduled for W2",
+    "sketch.trim": "sketch trimming is scheduled for W2",
+    "sketch.move": "sketch moves are scheduled for W2",
+    "sketch.constraint.*": "sketch constraints are scheduled for W2",
+    "sketch.auto_constrain": "sketch constraints are scheduled for W2",
+    "sketch.repair_link": "sketch repair is scheduled for W2",
+    "sketch.spline.*": "splines are scheduled for W3",
+    "sketch.arc.*": "arcs are scheduled for W2",
+    "sketch.slot.*": "slots are scheduled for W2",
+    "sketch.polygon.*": "polygons are scheduled for W2",
+    "construct.plane.*": "reference geometry is scheduled for W2",
+    "construct.axis.*": "reference geometry is scheduled for W2",
+    "construct.point.*": "reference geometry is scheduled for W2",
+    "surface.extrude": "surfaces are gated on D11/D12 and scheduled for M3.5",
+    "surface.revolve": "surfaces are gated on D11/D12 and scheduled for M3.5",
+    "surface.sweep": "surfaces are gated on D11/D12 and scheduled for M3.5",
+    "surface.loft": "surfaces are gated on D11/D12 and scheduled for M3.5",
+    "surface.boundary": "surfaces are gated on D11/D12 and scheduled for M3.5",
+    "surface.patch": "surfaces are gated on D11/D12 and scheduled for M3.5",
+    "surface.offset": "surfaces are gated on D11/D12 and scheduled for M3.5",
+    "surface.extend": "surfaces are gated on D11/D12 and scheduled for M3.5",
+    "surface.trim": "surfaces are gated on D11/D12 and scheduled for M3.5",
+    "surface.untrim": "surfaces are gated on D11/D12 and scheduled for M3.5",
+    "surface.ruled": "surfaces are gated on D11/D12 and scheduled for M3.5",
+    "surface.fillet": "surfaces are gated on D11/D12 and scheduled for M3.5",
+    "surface.stitch": "surfaces are gated on D11/D12 and scheduled for M3.5",
+    "surface.thicken": "surfaces are gated on D11/D12 and scheduled for M3.5",
+    "form.prototype.*": "freeform is not supported by the SolidWorks backend",
+}
+
+
+def _unsupported_reason(command_id: str) -> Optional[str]:
+    if command_id in _UNSUPPORTED:
+        return _UNSUPPORTED[command_id]
+    for pattern, reason in _UNSUPPORTED.items():
+        if pattern.endswith(".*") and command_id.startswith(pattern[:-1]):
+            return reason
+    if command_id.startswith(("surface.", "form.")):
+        return "surfaces/freeform are gated on D11/D12"
+    return None
+
+
+def list_commands(filter_text: Optional[str] = None) -> List[Dict[str, Any]]:
+    needle = str(filter_text or "").strip().lower()
+    items = [
+        {"id": spec.id, "tier": spec.tier, "description": spec.description,
+         "kernel": KERNEL, "supported": True}
+        for spec in _SPECS.values()
+    ]
+    for command_id, reason in _UNSUPPORTED.items():
+        if command_id.endswith(".*"):
+            continue
+        items.append({"id": command_id, "tier": "-", "description": reason,
+                      "kernel": KERNEL, "supported": False, "review_required": True})
+    if needle:
+        items = [item for item in items if needle in item["id"].lower()
+                 or needle in item["description"].lower()]
+    return sorted(items, key=lambda item: item["id"])
+
+
+def describe_command(command_id: str) -> Dict[str, Any]:
+    spec = _SPECS.get(command_id)
+    if spec:
+        return {"id": spec.id, "tier": spec.tier, "description": spec.description,
+                "kernel": KERNEL, "supported": True}
+    reason = _unsupported_reason(command_id)
+    if reason:
+        return {"id": command_id, "kernel": KERNEL, "supported": False,
+                "review_required": True, "description": reason}
+    raise UnknownCommand(f"unknown command {command_id!r}")
+
+
+def supported_command_ids() -> List[str]:
+    return sorted(_SPECS)
+
+
+def execute_step(context: CommandContext, command_id: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    command_id = str(command_id or "").strip()
+    spec = _SPECS.get(command_id)
+    if spec is None:
+        reason = _unsupported_reason(command_id)
+        if reason:
+            raise UnsupportedCommand(
+                f"{command_id} is not supported by the SolidWorks backend: {reason}",
+                review_required=True,
+            )
+        raise UnknownCommand(f"unknown command {command_id!r}")
+    try:
+        result = spec.handler(context, dict(params or {}))
+    except UnsupportedGeometry as exc:
+        raise UnsupportedCommand(
+            f"{command_id} is not supported by the SolidWorks backend: {exc}",
+            review_required=True,
+        ) from exc
+    except ExpressionError as exc:
+        raise CommandError(str(exc)) from exc
+    payload = {"command": command_id, "ok": True}
+    payload.update(result or {})
+    return payload
+
+
+# ---------------------------------------------------------------------------
+# Handlers: parameters
+# ---------------------------------------------------------------------------
+
+
+def _required(params: Dict[str, Any], key: str) -> Any:
+    if key not in params or params[key] is None:
+        raise CommandError(f"missing required parameter {key!r}")
+    return params[key]
+
+
+@command("parameters.add", "C", "Add a named parameter (mm, deg or unitless).")
+def _parameters_add(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    name = str(_required(params, "name"))
+    expression = params.get("expression", params.get("value"))
+    if expression is None:
+        raise CommandError("parameters.add needs an expression")
+    parameter = context.parameters.add(name, str(expression), params.get("unit"))
+    return {
+        "name": parameter.name,
+        "expression": parameter.expression,
+        "value": parameter.value,
+        "unit": parameter.unit,
+        "kind": parameter.kind,
+    }
+
+
+@command("parameters.change", "C", "Change a parameter and re-drive bound dimensions.")
+def _parameters_change(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    name = str(_required(params, "name"))
+    value = params.get("value")
+    expression = params.get("expression")
+    if value is None and expression is None:
+        raise CommandError("parameters.change needs a value or expression")
+    parameter = context.parameters.change(name, value, expression)
+    recomputed = context.apply_parameters()
+    return {
+        "name": parameter.name,
+        "expression": parameter.expression,
+        "value": parameter.value,
+        "recomputed": recomputed,
+    }
+
+
+@command("set_parameter", "C", "Alias for parameters.change.")
+def _set_parameter(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    return _parameters_change(context, params)
+
+
+@command("parameters.list", "C", "List the parameters of the part.")
+def _parameters_list(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    filter_text = str(params.get("filter") or "").strip().lower()
+    items = context.parameters.list()
+    if filter_text and filter_text not in {"all", "parameter", "parameters"}:
+        items = [item for item in items if filter_text in item["name"].lower()]
+    return {"parameters": items, "count": len(items)}
+
+
+# ---------------------------------------------------------------------------
+# Handlers: sketches
+# ---------------------------------------------------------------------------
+
+
+def _plane_name(value: Any) -> str:
+    if isinstance(value, str):
+        return value.strip().upper()
+    if isinstance(value, dict):
+        plane = value.get("plane")
+        if isinstance(plane, str):
+            return plane.strip().upper()
+        if any(key in value for key in ("origin", "x_dir", "y_dir")):
+            raise UnsupportedGeometry(
+                "custom sketch frames are not supported by the SolidWorks backend; "
+                "use XY, XZ or YZ"
+            )
+    raise CommandError("plane must be XY, XZ or YZ")
+
+
+@command("sketch.create", "C", "Open a sketch on XY, XZ or YZ at an optional offset.")
+def _sketch_create(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    plane = _plane_name(_required(params, "plane"))
+    offset = context.length(params.get("offset", 0.0), "sketch offset")
+    name = context.feature_name(params.get("name"), "Sketch")
+    result = context.modeller.create_sketch(plane, offset, name)
+    context.remember_sketch(name, result)
+    return {"sketch": name, "plane": plane, "offset_mm": offset}
+
+
+@command("sketch.line", "C", "Draw a line in the open sketch (2D sketch millimetres).")
+def _sketch_line(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    p0 = params.get("p0") or params.get("start")
+    p1 = params.get("p1") or params.get("end")
+    if (p0 is None or p1 is None) and isinstance(params.get("points"), list):
+        points = params["points"]
+        if len(points) == 2:
+            p0, p1 = points[0], points[1]
+    if p0 is None or p1 is None:
+        raise CommandError("sketch.line needs p0 and p1")
+    result = context.modeller.sketch_line(p0, p1, bool(params.get("construction", False)))
+    created = {"curves": [result["line"]], "points": result["points"]}
+    context.remember_entities({"line": result["line"], "points": result["points"]})
+    return {"created": created}
+
+
+@command("sketch.circle.center", "C", "Draw a circle from its centre and radius/diameter.")
+def _sketch_circle(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    center = _required(params, "center")
+    if params.get("diameter") is not None:
+        radius = context.length(params["diameter"], "diameter") / 2.0
+    elif params.get("radius") is not None:
+        radius = context.length(params["radius"], "radius")
+    else:
+        raise CommandError("sketch.circle.center needs radius or diameter")
+    result = context.modeller.sketch_circle(center, radius)
+    context.remember_entities({"circle": result["circle"]})
+    return {"created": {"curves": [result["circle"]], "points": [result["center"]]}}
+
+
+@command("sketch.rectangle.two_point", "C", "Draw a rectangle between two corners.")
+def _sketch_rectangle_two_point(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    p0 = params.get("p0") or params.get("corner1")
+    p1 = params.get("p1") or params.get("corner2")
+    if p0 is None or p1 is None:
+        raise CommandError("sketch.rectangle.two_point needs p0 and p1")
+    result = context.modeller.sketch_rectangle(p0, p1, centered=False)
+    context.remember_entities({"lines": result["lines"], "points": result["points"]})
+    return {
+        "created": {"curves": result["lines"], "points": result["points"]},
+        "sides": result["sides"],
+        "corners": result["corners"],
+    }
+
+
+@command("sketch.rectangle.center", "C", "Draw a rectangle from its centre and a corner.")
+def _sketch_rectangle_center(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    center = _required(params, "center")
+    corner = _required(params, "corner")
+    result = context.modeller.sketch_rectangle(center, corner, centered=True)
+    created = {"curves": result["lines"], "points": result["points"]}
+    if result.get("center"):
+        created["points"].append(result["center"])
+    context.remember_entities({"lines": result["lines"], "points": created["points"]})
+    return {
+        "created": created,
+        "sides": result["sides"],
+        "corners": result["corners"],
+        "center": result.get("center"),
+    }
+
+
+@command("sketch.point", "C", "Create a sketch point.")
+def _sketch_point(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    point = _required(params, "point")
+    result = context.modeller.sketch_point(point)
+    context.remember_entities({"points": [result["point"]]})
+    return {"created": {"points": [result["point"]]}}
+
+
+@command("sketch.dimension", "C", "Add and drive a sketch dimension.")
+def _sketch_dimension(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    entities = params.get("entities")
+    if not entities:
+        raise CommandError("sketch.dimension needs entities")
+    if isinstance(entities, str):
+        entities = [entities]
+    kind = str(params.get("type") or "length").lower()
+    value = _required(params, "value")
+    resolved = context.angle(value, "dimension") if kind == "angle" else context.length(value, "dimension")
+    label = context.dimension_label(params.get("name"))
+    result = context.modeller.add_dimension(entities, kind, resolved, label)
+    context.bind_dimension(label, value, "angle" if kind == "angle" else "length")
+    return {"dimension": label, "type": kind, "value": resolved, "created": {"dimensions": [label]}}
+
+
+@command("sketch.draw.dimensioned", "C", "Create a shape and its driving dimensions in one step.")
+def _sketch_draw_dimensioned(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    inner = params.get("command")
+    if not inner:
+        raise CommandError("sketch.draw.dimensioned needs an inner command")
+    inner_params = dict(params.get("params") or {})
+    result = execute_step(context, str(inner), inner_params)
+    dimensions = params.get("dimensions") or {}
+    applied: List[str] = []
+    created = result.get("created") or {}
+    if str(inner).startswith("sketch.rectangle"):
+        sides = result.get("sides") or {}
+        roles = {
+            "width": [sides.get("right"), sides.get("left")],
+            "height": [sides.get("bottom"), sides.get("top")],
+        }
+        for role, expression in dimensions.items():
+            ids = roles.get(str(role))
+            if not ids or any(entity is None for entity in ids):
+                raise UnsupportedGeometry(f"the rectangle has no {role!r} dimension role")
+            value = context.length(expression, role)
+            label = context.dimension_label()
+            context.modeller.add_dimension(ids, "distance", value, label)
+            context.bind_dimension(label, expression, "length")
+            applied.append(label)
+    elif str(inner).startswith("sketch.circle"):
+        circle = (created.get("curves") or [None])[0]
+        if circle is None:
+            raise CommandError("the circle command created no curve")
+        for role, expression in dimensions.items():
+            if str(role) not in {"diameter", "radius"}:
+                raise UnsupportedGeometry(f"the circle has no {role!r} dimension role")
+            if str(role) == "radius":
+                raise UnsupportedGeometry(
+                    "the SolidWorks backend supports diameter dimensions; use 'diameter'"
+                )
+            value = context.length(expression, "diameter")
+            label = context.dimension_label()
+            context.modeller.add_dimension([circle], "diameter", value, label)
+            context.bind_dimension(label, expression, "length")
+            applied.append(label)
+    elif str(inner) == "sketch.line":
+        line = (created.get("curves") or [None])[0]
+        if line is None:
+            raise CommandError("the line command created no curve")
+        for role, expression in dimensions.items():
+            if str(role) != "length":
+                raise UnsupportedGeometry(f"the line has no {role!r} dimension role")
+            value = context.length(expression, "length")
+            label = context.dimension_label()
+            context.modeller.add_dimension([line], "length", value, label)
+            context.bind_dimension(label, expression, "length")
+            applied.append(label)
+    elif dimensions:
+        raise UnsupportedGeometry(
+            f"sketch.draw.dimensioned does not translate {inner!r} yet"
+        )
+    result["dimensions"] = applied
+    return result
+
+
+@command("sketch.finish", "C", "Close the open sketch.")
+def _sketch_finish(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    result = context.modeller.finish_sketch()
+    context.finish_active_sketch(result)
+    return result
+
+
+@command("sketch.solve", "C", "Report the constraint state of the open sketch.")
+def _sketch_solve(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    return context.modeller.sketch_status()
+
+
+@command("sketch.inspect", "C", "List the entities created in a sketch.")
+def _sketch_inspect(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    name = str(params.get("sketch") or context.active_sketch or "")
+    record = context.sketches.get(name)
+    if record is None:
+        raise CommandError(f"unknown sketch {name!r}")
+    return {"sketch": name, "entities": list(record.get("entities") or []),
+            "count": len(record.get("entities") or [])}
+
+
+# ---------------------------------------------------------------------------
+# Handlers: features
+# ---------------------------------------------------------------------------
+
+
+@command("solid.extrude", "M2", "Extrude the last sketch as a boss or a cut.")
+def _solid_extrude(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    through_all = bool(params.get("through_all", False))
+    distance = 0.0
+    if params.get("distance") is not None:
+        distance = context.length(params["distance"], "extrude distance")
+    elif not through_all:
+        raise CommandError("solid.extrude needs distance (or through_all: true)")
+    if distance <= 0 and not through_all:
+        raise CommandError("extrude distance must be greater than zero")
+    operation = str(params.get("operation") or "new").lower()
+    direction = str(params.get("direction") or "positive").lower()
+    name = context.feature_name(params.get("name"), "Extrude")
+    result = context.modeller.extrude(distance, operation, direction, through_all, name)
+    result.setdefault("through_all", bool(through_all))
+    result.setdefault("distance_mm", distance)
+    return result
+
+
+@command("solid.fillet", "C", "Round one or more edges selected by point.")
+def _solid_fillet(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    edges = params.get("edges")
+    if not edges:
+        raise CommandError("solid.fillet needs edges")
+    radius = context.length(_required(params, "radius"), "fillet radius")
+    if radius <= 0:
+        raise CommandError("fillet radius must be greater than zero")
+    name = context.feature_name(params.get("name"), "Fillet")
+    return context.modeller.fillet(edges, radius, name)
+
+
+@command("solid.chamfer", "C", "Chamfer one or more edges selected by point.")
+def _solid_chamfer(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    edges = params.get("edges")
+    if not edges:
+        raise CommandError("solid.chamfer needs edges")
+    distance = context.length(_required(params, "distance"), "chamfer distance")
+    if distance <= 0:
+        raise CommandError("chamfer distance must be greater than zero")
+    name = context.feature_name(params.get("name"), "Chamfer")
+    return context.modeller.chamfer(edges, distance, name)
+

@@ -796,12 +796,14 @@ class SolidWorksDocument:
         u0, v0 = float(p0[0]), float(p0[1])
         u1, v1 = float(p1[0]), float(p1[1])
         if centered:
-            uc, vc = (u0 + u1) / 2, (v0 + v1) / 2
-            corner = self._uv(u0, v0)
+            uc, vc = u0, v0
+            corner = self._uv(u1, v1)
             rectangle = self.sm.CreateCenterRectangle(
                 mm_to_m(uc), mm_to_m(vc), 0.0,
                 mm_to_m(corner[0]), mm_to_m(corner[1]), 0.0,
             )
+            left, right = sorted((uc, u1))
+            bottom, top = sorted((vc, v1))
         else:
             a = self._uv(u0, v0)
             b = self._uv(u1, v1)
@@ -809,13 +811,13 @@ class SolidWorksDocument:
                 mm_to_m(a[0]), mm_to_m(a[1]), 0.0,
                 mm_to_m(b[0]), mm_to_m(b[1]), 0.0,
             )
+            left, right = sorted((u0, u1))
+            bottom, top = sorted((v0, v1))
         segments = list(rectangle or ())
         if len(segments) < 4:
             raise SolidWorksError(
                 f"SolidWorks returned {len(segments)} rectangle segments; expected 4"
             )
-        left, right = min(u0, u1), max(u0, u1)
-        bottom, top = min(v0, v1), max(v0, v1)
         corners = [(left, bottom), (right, bottom), (right, top), (left, top)]
         line_ids = [self._next_id("l") for _ in range(4)]
         point_ids = []
@@ -829,12 +831,12 @@ class SolidWorksDocument:
         center_id = None
         if centered:
             center_id = self._register(_SketchEntity(self._next_id("p"), "point", None, u0, v0))
-            first = self._sketch_segment(left, bottom, right, top, True)
-            second = self._sketch_segment(left, top, right, bottom, True)
-            self._register(_SketchEntity(self._next_id("l"), "line", first, 0.0, 0.0,
-                                         {"construction": True}))
-            self._register(_SketchEntity(self._next_id("l"), "line", second, 0.0, 0.0,
-                                         {"construction": True}))
+            # CreateCenterRectangle already returns the edges plus two construction
+            # diagonals; map them to the documented l5/l6 ids instead of adding more.
+            for offset in (4, 5):
+                if len(segments) > offset:
+                    self._register(_SketchEntity(self._next_id("l"), "line", segments[offset],
+                                                 0.0, 0.0, {"construction": True}))
         result: Dict[str, Any] = {
             "lines": line_ids,
             "points": point_ids,
@@ -1008,6 +1010,28 @@ class SolidWorksDocument:
             "fully_constrained": status == SW_CONSTRAINED_FULL,
             "constrained_status": status,
             "dof": 0 if status == SW_CONSTRAINED_FULL else None,
+        }
+
+    def sketch_status(self) -> Dict[str, Any]:
+        """Report constraint state without closing the open sketch."""
+        sketch = self._require_sketch()
+        status = None
+        try:
+            status = int(sketch.GetConstrainedStatus())
+        except Exception:
+            status = None
+        segments = 0
+        try:
+            segments = len(list(sketch.GetSketchSegments() or ()))
+        except Exception:
+            pass
+        return {
+            "sketch": self._sketch_name,
+            "fully_constrained": status == SW_CONSTRAINED_FULL,
+            "constrained_status": status,
+            "dof": 0 if status == SW_CONSTRAINED_FULL else None,
+            "segments": segments,
+            "errors": [],
         }
 
     # -- features ----------------------------------------------------------
@@ -1267,7 +1291,7 @@ class SolidWorksDocument:
             result["error"] = f"SolidWorks reports {whatswrong} feature error(s)"
         return result
 
-    def inspect(self) -> Dict[str, Any]:
+    def inspect(self, measure: bool = True) -> Dict[str, Any]:
         features: List[Dict[str, Any]] = []
         try:
             current = self.doc.FirstFeature()
@@ -1295,7 +1319,9 @@ class SolidWorksDocument:
                 current = current.GetNextFeature()
             except Exception:
                 break
-        measured = self.measure(summary=True)
+        measured = self.measure(summary=True) if measure else {
+            "bodies": [], "surfaces": [], "whats_wrong": self._whats_wrong()
+        }
         return {
             "kernel": KERNEL,
             "title": self.title,

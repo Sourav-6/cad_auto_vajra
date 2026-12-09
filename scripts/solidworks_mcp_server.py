@@ -1,0 +1,450 @@
+"""MCP stdio server for the SolidWorks CAD kernel.
+
+The server speaks the same JSON-RPC 2.0 protocol, tool names and result shapes
+as the SolidCraft MCP server, so the existing bridges, SSE stream, checkpoints
+and resume logic keep working.  It owns the document lifecycle (``new_design``,
+``open``, ``save``, ``export``) and exposes the modeling/verification subset
+implemented in :mod:`solidworks_commands`.
+
+Errors use the shared ``ERROR:`` convention.  An unsupported command is
+reported as an MCP tool error with ``review_required: true``; geometry is never
+approximated.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import traceback
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Optional
+
+from solidworks_api import (
+    ADAPTER_VERSION,
+    KERNEL,
+    SolidWorksDocument,
+    SolidWorksError,
+    SolidWorksSession,
+    SolidWorksUnavailable,
+)
+from solidworks_commands import (
+    CommandContext,
+    CommandError,
+    UnsupportedCommand,
+    UnknownCommand,
+    describe_command,
+    execute_step,
+    list_commands,
+    supported_command_ids,
+)
+
+SERVER_NAME = "solidworks-mcp"
+PROTOCOL_VERSION = "2024-11-05"
+
+_SKILL = """# SolidWorks modeling (SolidFlow adapter)
+
+You are driving SolidWorks 2026 through the SolidWorks kernel.  SolidCraft
+remains the default kernel; use this backend only when it was selected.
+
+Units and coordinates
+- Every length is millimetres, every angle is degrees, Z is up.
+- Sketch planes: XY (sketch x=+X, y=+Y), XZ (sketch x=+X, y=-Z), YZ
+  (sketch x=+Y, y=+Z).  `offset` moves along the plane normal.
+- Expressions may name parameters and use units: `"L/2 - inset"`, `"2 in"`.
+
+Supported commands (W1/W2 subset)
+- `parameters.add`, `parameters.change`, `set_parameter`, `parameters.list`
+- `sketch.create`, `sketch.line`, `sketch.circle.center`,
+  `sketch.rectangle.two_point`, `sketch.rectangle.center`, `sketch.point`,
+  `sketch.dimension`, `sketch.draw.dimensioned`, `sketch.finish`,
+  `sketch.solve`, `sketch.inspect`
+- `solid.extrude` (new/join/cut/auto; positive/negative/symmetric; through_all)
+- `solid.fillet`, `solid.chamfer`
+
+Anything else (loft, sweep, hole wizard, shell, patterns, surfaces, freeform)
+fails with `not supported by the SolidWorks backend` and is marked
+`review_required`.  Do not replace an unsupported feature with a rough box.
+
+Workflow
+1. `new_design` or `open`, then `inspect_design`.
+2. Add parameters, create one sketch, dimension it (`sketch.solve` should report
+   `fully_constrained: true`), finish it, then extrude.
+3. Run `measure {}` after every feature.  A cut that leaves the volume unchanged
+   has missed, even when the feature reported success.
+4. Fillets and chamfers select edges by world point; use `body_topology` when a
+   pick is not obvious.
+5. `save` writes `.sldprt`; `export` writes `.step` (the only export enabled in
+   this scaffold).
+
+Verification
+- `measure` returns `{total: {volume_mm3}, bodies: [{volume_mm3, closed, bbox}],
+  surfaces: [], closed, whats_wrong}`.
+- Surface bodies are listed separately and are never reported as closed solids.
+"""
+
+
+def _json_text(payload: Any) -> str:
+    return json.dumps(payload, ensure_ascii=False, default=str, separators=(",", ":"))
+
+
+class SolidWorksServer:
+    """Protocol-independent MCP server core (easy to unit test)."""
+
+    def __init__(self, session: Any = None,
+                 session_factory: Optional[Callable[[], Any]] = None) -> None:
+        self._session = session
+        self._session_factory = session_factory
+        self._doc: Optional[Any] = None
+        self._context: Optional[CommandContext] = None
+        self._stopped = False
+
+    # -- session/document --------------------------------------------------
+    def _get_session(self) -> Any:
+        if self._session is None:
+            factory = self._session_factory or SolidWorksSession
+            self._session = factory()
+        return self._session
+
+    def _new_context(self) -> CommandContext:
+        if self._doc is None:
+            raise SolidWorksError("no design is open; call new_design or open first")
+        self._context = CommandContext(self._doc)
+        return self._context
+
+    def _context_or_new(self) -> CommandContext:
+        if self._context is None:
+            return self._new_context()
+        return self._context
+
+    @property
+    def document(self) -> Any:
+        return self._doc
+
+    # -- tools -------------------------------------------------------------
+    def tool_specs(self) -> List[Dict[str, Any]]:
+        def schema(properties: Optional[Dict[str, Any]] = None,
+                   required: Optional[Iterable[str]] = None) -> Dict[str, Any]:
+            item: Dict[str, Any] = {"type": "object", "properties": properties or {}}
+            if required:
+                item["required"] = list(required)
+            return item
+
+        return [
+            {"name": "new_design", "description": "Create a new SolidWorks part.",
+             "inputSchema": schema({"template": {"type": "string"}})},
+            {"name": "open", "description": "Open an existing SolidWorks part.",
+             "inputSchema": schema({"path": {"type": "string"}}, ["path"])},
+            {"name": "save", "description": "Save the open part as .sldprt.",
+             "inputSchema": schema({"path": {"type": "string"}}, ["path"])},
+            {"name": "export", "description": "Export the open part as STEP.",
+             "inputSchema": schema({"path": {"type": "string"}}, ["path"])},
+            {"name": "close_design", "description": "Close the adapter-owned part.",
+             "inputSchema": schema()},
+            {"name": "batch", "description": "Run SolidCraft commands in order, all-or-nothing.",
+             "inputSchema": schema({
+                 "commands": {"type": "array", "items": {"type": "object"}},
+                 "verbose": {"type": "boolean"},
+                 "rollback": {"type": "boolean"},
+             }, ["commands"])},
+            {"name": "execute", "description": "Run one command step.",
+             "inputSchema": schema({"command": {"type": "string"},
+                                    "params": {"type": "object"}}, ["command"])},
+            {"name": "measure", "description": "Measure bodies, volume, bbox and closed state.",
+             "inputSchema": schema({"summary": {"type": "boolean"}})},
+            {"name": "inspect_design", "description": "Inspect features, bodies and surfaces.",
+             "inputSchema": schema({"measure": {"type": "boolean"},
+                                    "sketches": {"type": "boolean"}})},
+            {"name": "body_topology", "description": "List bodies and faces; cylinders carry axis data.",
+             "inputSchema": schema({"body": {"type": "string"},
+                                    "faces": {"type": "string"}})},
+            {"name": "list_commands", "description": "List translated commands.",
+             "inputSchema": schema({"filter": {"type": "string"}})},
+            {"name": "describe_command", "description": "Describe one command id.",
+             "inputSchema": schema({"id": {"type": "string"}}, ["id"])},
+            {"name": "skill_reference", "description": "Return the SolidWorks modeling guide.",
+             "inputSchema": schema({"skill": {"type": "string"}})},
+            {"name": "validate", "description": "Check that a closed solid exists.",
+             "inputSchema": schema()},
+        ]
+
+    def call_tool(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        arguments = dict(arguments or {})
+        name = str(name)
+        try:
+            handler = getattr(self, f"_tool_{name}", None)
+            if handler is None:
+                raise UnknownCommand(f"unknown tool {name!r}")
+            payload = handler(arguments)
+            return {"content": [{"type": "text", "text": _json_text(payload)}]}
+        except _BatchFailure as exc:
+            return {"content": [{"type": "text", "text": _json_text(exc.payload)}], "isError": True}
+        except UnsupportedCommand as exc:
+            return self._error(str(exc), review_required=True)
+        except CommandError as exc:
+            return self._error(str(exc), review_required=exc.review_required)
+        except UnknownCommand as exc:
+            return self._error(str(exc))
+        except SolidWorksUnavailable as exc:
+            return self._error(f"SolidWorks unavailable: {exc}")
+        except SolidWorksError as exc:
+            return self._error(str(exc))
+        except Exception as exc:  # pragma: no cover - defensive
+            print(f"[solidworks-mcp] {exc}\n{traceback.format_exc()}", file=sys.stderr)
+            return self._error(f"internal adapter error: {exc}")
+
+    @staticmethod
+    def _error(message: str, review_required: bool = False) -> Dict[str, Any]:
+        payload = {"ok": False, "error": message}
+        if review_required:
+            payload["review_required"] = True
+        return {"content": [{"type": "text", "text": _json_text(payload)}], "isError": True}
+
+    # -- lifecycle tools ---------------------------------------------------
+    def _tool_new_design(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        session = self._get_session()
+        template = arguments.get("template")
+        self._doc = session.new_part(template) if template else session.new_part()
+        self._context = CommandContext(self._doc)
+        return {"ok": True, "document": getattr(self._doc, "title", ""), "kernel": KERNEL}
+
+    def _tool_open(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        path = str(arguments.get("path") or "").strip()
+        if not path:
+            raise CommandError("open needs a path")
+        session = self._get_session()
+        self._doc = session.open_part(path)
+        self._context = CommandContext(self._doc)
+        return {"ok": True, "document": getattr(self._doc, "title", ""), "path": path}
+
+    def _tool_save(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        self._require_document()
+        path = str(arguments.get("path") or "").strip()
+        if not path:
+            raise CommandError("save needs a path")
+        saved = self._doc.save(path)
+        return {"ok": True, "path": saved}
+
+    def _tool_export(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        self._require_document()
+        path = str(arguments.get("path") or "").strip()
+        if not path:
+            raise CommandError("export needs a path")
+        suffix = Path(path).suffix.lower()
+        if suffix not in {".step", ".stp"}:
+            raise UnsupportedCommand(
+                f"export {suffix or '(no extension)'} is not supported by the SolidWorks "
+                "backend yet; use .step"
+            )
+        exported = self._doc.export(path)
+        return {"ok": True, "path": exported}
+
+    def _tool_close_design(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        session = self._get_session()
+        session.close_document()
+        self._doc = None
+        self._context = None
+        return {"ok": True, "closed": True}
+
+    # -- modeling tools ----------------------------------------------------
+    def _tool_batch(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        commands = arguments.get("commands")
+        if not isinstance(commands, list) or not commands:
+            raise CommandError("batch needs a non-empty commands array")
+        verbose = bool(arguments.get("verbose", True))
+        rollback = bool(arguments.get("rollback", True))
+        context = self._context_or_new()
+        snapshot = self._doc.feature_count()
+        steps: List[Dict[str, Any]] = []
+        for index, step in enumerate(commands):
+            if not isinstance(step, dict):
+                raise CommandError(f"batch step {index} is not an object")
+            command_id = str(step.get("command") or "").strip()
+            if not command_id:
+                raise CommandError(f"batch step {index} has no command")
+            try:
+                result = execute_step(context, command_id, step.get("params"))
+            except CommandError as exc:
+                rolled_back = False
+                if rollback:
+                    try:
+                        self._doc.rollback(snapshot)
+                        rolled_back = True
+                    except SolidWorksError as rollback_error:
+                        rolled_back = False
+                        if verbose:
+                            steps.append({"index": index, "command": command_id,
+                                          "rollback_error": str(rollback_error)})
+                payload = {
+                    "ok": False,
+                    "failed": {
+                        "index": index,
+                        "command": command_id,
+                        "error": str(exc),
+                        "review_required": bool(exc.review_required),
+                    },
+                    "rolled_back": rolled_back,
+                }
+                if verbose:
+                    payload["steps"] = steps
+                raise _BatchFailure(str(exc), payload) from exc
+            steps.append(result if verbose else {"command": command_id, "ok": True})
+        if verbose:
+            return {"ok": True, "steps": steps, "count": len(steps)}
+        return {"ok": True, "count": len(steps)}
+
+    def _tool_execute(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        command_id = str(arguments.get("command") or "").strip()
+        if not command_id:
+            raise CommandError("execute needs a command")
+        params = arguments.get("params")
+        if params is None and isinstance(arguments.get("arguments"), dict):
+            params = arguments.get("arguments")
+        context = self._context_or_new()
+        snapshot = self._doc.feature_count()
+        try:
+            return execute_step(context, command_id, params)
+        except CommandError:
+            try:
+                self._doc.rollback(snapshot)
+            except SolidWorksError:
+                pass
+            raise
+
+    def _tool_measure(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        self._require_document()
+        return self._doc.measure(summary=bool(arguments.get("summary", False)))
+
+    def _tool_inspect_design(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        self._require_document()
+        return self._doc.inspect(measure=bool(arguments.get("measure", True)))
+
+    def _tool_body_topology(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        self._require_document()
+        return self._doc.body_topology(arguments.get("body"), str(arguments.get("faces") or "all"))
+
+    def _tool_list_commands(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return {"commands": list_commands(arguments.get("filter"))}
+
+    def _tool_describe_command(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return describe_command(str(arguments.get("id") or ""))
+
+    def _tool_skill_reference(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return {"skill": "solidworks-modeling",
+                "kernel": KERNEL,
+                "supported_commands": supported_command_ids(),
+                "text": _SKILL}
+
+    def _tool_validate(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        self._require_document()
+        measured = self._doc.measure(summary=True)
+        ok = bool(measured.get("closed")) and bool(measured.get("bodies"))
+        return {"ok": ok, "closed": bool(measured.get("closed")),
+                "bodies": len(measured.get("bodies") or []),
+                "surfaces": len(measured.get("surfaces") or []),
+                "volume_mm3": (measured.get("total") or {}).get("volume_mm3"),
+                "whats_wrong": measured.get("whats_wrong", 0),
+                "review_required": not ok}
+
+    # -- helpers -----------------------------------------------------------
+    def _require_document(self) -> None:
+        if self._doc is None:
+            raise SolidWorksError("no design is open; call new_design or open first")
+
+    # -- JSON-RPC ----------------------------------------------------------
+    def handle(self, message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if not isinstance(message, dict):
+            return _rpc_error(None, -32600, "invalid request")
+        method = str(message.get("method") or "")
+        request_id = message.get("id")
+        if message.get("jsonrpc") != "2.0" or not method:
+            return _rpc_error(request_id, -32600, "invalid JSON-RPC request")
+        if request_id is None and method.startswith("notifications/"):
+            return None
+        try:
+            if method == "initialize":
+                params = message.get("params") or {}
+                return _rpc_result(request_id, {
+                    "protocolVersion": params.get("protocolVersion") or PROTOCOL_VERSION,
+                    "capabilities": {"tools": {"listChanged": False}},
+                    "serverInfo": {"name": SERVER_NAME, "version": ADAPTER_VERSION},
+                })
+            if method == "ping":
+                return _rpc_result(request_id, {})
+            if method == "tools/list":
+                return _rpc_result(request_id, {"tools": self.tool_specs()})
+            if method == "tools/call":
+                params = message.get("params") or {}
+                name = str(params.get("name") or "")
+                result = self.call_tool(name, params.get("arguments") or {})
+                return _rpc_result(request_id, result)
+            return _rpc_error(request_id, -32601, f"method not found: {method}")
+        except Exception as exc:  # pragma: no cover - defensive
+            print(f"[solidworks-mcp] {exc}\n{traceback.format_exc()}", file=sys.stderr)
+            return _rpc_error(request_id, -32603, f"internal error: {exc}")
+
+
+class _BatchFailure(CommandError):
+    """A batch step failed; carries the full batch reply for the MCP result."""
+
+    def __init__(self, message: str, payload: Dict[str, Any]) -> None:
+        super().__init__(message, review_required=bool((payload.get("failed") or {}).get("review_required")))
+        self.payload = payload
+
+
+def _rpc_result(request_id: Any, result: Any) -> Dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": request_id, "result": result}
+
+
+def _rpc_error(request_id: Any, code: int, message: str) -> Dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
+
+
+def _main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="SolidWorks MCP stdio server")
+    parser.add_argument("--stdio", action="store_true",
+                        help="use stdio JSON-RPC (the only transport; accepted for bridge compatibility)")
+    parser.add_argument("--template", help="path to the .prtdot part template")
+    parser.add_argument("--hidden", action="store_true", help="start SolidWorks hidden")
+    parser.add_argument("--timeout", type=float, default=120.0,
+                        help="per-COM-call timeout in seconds")
+    args = parser.parse_args(argv)
+
+    def factory() -> SolidWorksSession:
+        return SolidWorksSession(template=args.template, visible=not args.hidden,
+                                 timeout_s=args.timeout)
+
+    server = SolidWorksServer(session_factory=factory)
+    print(f"[solidworks-mcp] ready (adapter {ADAPTER_VERSION})", file=sys.stderr, flush=True)
+    try:
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                message = json.loads(line)
+            except Exception as exc:
+                print(_json_text(_rpc_error(None, -32700, f"parse error: {exc}")), flush=True)
+                continue
+            if isinstance(message, list):
+                responses = [server.handle(item) for item in message]
+                responses = [item for item in responses if item is not None]
+                if responses:
+                    print(_json_text(responses), flush=True)
+                continue
+            response = server.handle(message)
+            if response is not None:
+                print(_json_text(response), flush=True)
+    finally:
+        session = server._session
+        if session is not None:
+            try:
+                session.exit()
+            except Exception:
+                pass
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover - process entry point
+    raise SystemExit(_main())
