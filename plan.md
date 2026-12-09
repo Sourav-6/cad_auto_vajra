@@ -372,11 +372,12 @@ when its benchmark part builds and measures within 2%.
 - [ ] Confirm D2, D3, D5, D9, D10, D11, D12.
 - [x] Designer intake received: SolidWorks 2026 tool list, mapped in section 7.1.
 - [ ] Frequency weighting: which listed tools are needed per drawing vs manual repair.
-- [ ] Record baseline: `381e4e2` / `eec1584`, 45 tests passing, API + SolidCraft E2E =
-      box 24,000 mm3.
+- [x] Record baseline: `eec1584` (M1 kernel plumbing), 45 tests passing; API + SolidCraft E2E
+      baseline = 40×30×20 box, 24,000 mm3, 1 closed body (`381e4e2` evidence).
 - [ ] Confirm SolidWorks 2026 version string and template paths (MMGS part template).
-- [ ] Confirm `pywin32` installs and `Dispatch("SldWorks.Application")` works under the
-      interactive desktop session; note any modal dialog that can block the STA worker.
+- [x] Probe this machine (2026-12-09): `python` 3.14.7 present; `pywin32`/`win32com` **not
+      installed** (`pip install pywin32` needed); no SolidWorks install/registry detected.
+      COM attach and real-SW smoke must run on a SolidWorks desktop machine.
 - [ ] Select 5–10 benchmark parts from `PracticeSolids` (section 8.6) with reference model,
       expected volume, bbox and mass.
 
@@ -404,6 +405,11 @@ Acceptance: default requests are unchanged; all existing tests pass; selecting
 - [ ] `solidworks_mcp_server.py`: protocol, tool schemas, dispatch, error convention.
 - [ ] Bridges: backend-aware skill doc, logs, disable SolidCraft CLI measure fallback.
 - [ ] Fake COM model + translator/MCP tests.
+
+Scaffolding note (2026-12-09): start with contract/registry/fake-COM layer so tests run
+without SolidWorks or `pywin32`. Real COM attach/smoke is blocked on a SolidWorks desktop
+machine (see M0 probe). Reference for API signatures/patterns: Nilove2018/solidworks-api-skill
+(`swlib.py`, GPL-3.0) — use as reference only, do not copy GPL code into this repo.
 
 Acceptance: API + SolidWorks builds two models:
 1. a 40 x 30 x 20 mm box — `.sldprt` + `.step` exist, `measure` = 24,000 mm3, 1 closed body,
@@ -471,7 +477,7 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 
 | Milestone | State | Last update | Evidence |
 |---|---|---|---|
-| M0 Baseline | In progress | 2026-12-09 | D1/D4/D6 accepted; designer list mapped (section 7.1); D2/D3/D5/D11/D12 and benchmarks pending |
+| M0 Baseline | In progress | 2026-12-09 | D1/D4/D6 accepted; designer list mapped (7.1); baseline 45 tests pass; machine probe: pywin32/SolidWorks not installed here; D2/D3/D5/D11/D12+benchmarks pending |
 | M1 Kernel plumbing | Done | 2026-12-09 | `376cf64`; 45 tests pass; solidworks-without-adapter verified clear error |
 | M2 Adapter core | Not started | — | — |
 | M3 W1–W3 / Codex | Not started | — | — |
@@ -575,3 +581,6 @@ Regression:
   to W1–W3; M3.5 surface wave added; freeform declared unsupported; benchmark source set to
   `PracticeSolids` (section 8.6).
 - 2026-12-09 — Plan moved to branch `feat/solidworks` (from `feat/api` at `eec1584`).
+- 2026-12-09 — Machine probe (this workspace): Python 3.14.7, `pywin32`/`win32com` not
+  installed, no SolidWorks install/registry detected. M2 scaffolding will be fake-COM-first so
+  tests run without SolidWorks; real COM attach/smoke requires a SolidWorks desktop machine.
