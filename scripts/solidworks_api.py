@@ -1,0 +1,1401 @@
+"""SolidWorks COM adapter primitives for the SolidFlow CAD workspace.
+
+This module is the only place that talks to the SolidWorks COM API.  The
+command translator (:mod:`solidworks_commands`) and the MCP server
+(:mod:`solidworks_mcp_server`) stay COM-free and call the high-level methods
+here.
+
+Design rules
+------------
+* Units are millimetres and degrees in the public API.  Values are converted
+  to metres/radians only immediately before a COM call, and every value that
+  comes back is converted to millimetres before it is returned.
+* All COM calls run on one STA worker thread (SolidWorks requires it).  Each
+  call has a timeout; a hung dialog therefore raises instead of blocking the
+  bridge forever.
+* The public result shapes mirror SolidCraft: ``measure`` returns
+  ``{total: {volume_mm3}, bodies: [{volume_mm3, closed, ...}], surfaces: []}``.
+* Nothing is approximated.  A command that cannot be verified fails with a
+  specific error; this module never guesses geometry.
+
+``win32com`` is imported lazily, so this module can be imported (and tested
+with a fake COM layer) on machines without pywin32 or SolidWorks.
+"""
+
+from __future__ import annotations
+
+import ast
+import math
+import os
+import queue
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+ADAPTER_VERSION = "0.1.0"
+KERNEL = "solidworks"
+
+# SolidWorks enumerations used by this adapter (values from swconst).
+SW_DOC_PART = 1
+SW_DOC_ASSEMBLY = 2
+SW_END_COND_BLIND = 0
+SW_END_COND_THROUGH_ALL = 1
+SW_REF_PLANE_DISTANCE = 8
+SW_REF_PLANE_OPTION_FLIP = 256
+SW_SAVE_SILENT = 1
+SW_SAVE_COPY = 2
+SW_OPEN_SILENT = 1
+SW_SOLID_BODY = 0
+SW_SHEET_BODY = 1
+SW_SEL_EDGES = 1
+SW_SEL_FACES = 2
+SW_CONSTRAINED_FULL = 3
+SW_DEFAULT_TEMPLATE_PART = 8
+
+MM = 0.001                      # metres per millimetre
+M3_TO_MM3 = 1_000_000_000.0     # mm^3 per m^3
+M2_TO_MM2 = 1_000_000.0         # mm^2 per m^2
+
+#: Default placeholders in a sketch that can be resolved without a pick.
+SKETCH_PLANE_NAMES = {
+    "XY": ("Front Plane", "Front"),
+    "XZ": ("Top Plane", "Top"),
+    "YZ": ("Right Plane", "Right"),
+}
+
+
+class SolidWorksError(RuntimeError):
+    """A SolidWorks operation failed or returned an unusable result."""
+
+
+class SolidWorksUnavailable(SolidWorksError):
+    """SolidWorks, the COM bridge, or the part template is not available."""
+
+
+class SolidWorksTimeout(SolidWorksError):
+    """A COM call did not return before its timeout."""
+
+
+class UnsupportedGeometry(SolidWorksError):
+    """The requested geometry has no deterministic SolidWorks translation."""
+
+
+# ---------------------------------------------------------------------------
+# Units and expressions
+# ---------------------------------------------------------------------------
+
+_LENGTH_UNITS = {"mm": 1.0, "cm": 10.0, "m": 1000.0, "in": 25.4}
+_ANGLE_UNITS = {"deg": 1.0, "rad": 180.0 / math.pi}
+
+_FUNCTIONS: Dict[str, Callable[..., float]] = {
+    "abs": abs,
+    "ceil": math.ceil,
+    "cos": math.cos,
+    "floor": math.floor,
+    "max": max,
+    "min": min,
+    "radians": math.radians,
+    "sin": math.sin,
+    "sqrt": math.sqrt,
+    "tan": math.tan,
+}
+
+_ALLOWED_NODES = (
+    ast.Expression,
+    ast.BinOp,
+    ast.UnaryOp,
+    ast.Constant,
+    ast.Name,
+    ast.Load,
+    ast.Call,
+    ast.Add,
+    ast.Sub,
+    ast.Mult,
+    ast.Div,
+    ast.Pow,
+    ast.USub,
+    ast.UAdd,
+    ast.Mod,
+)
+
+
+class ExpressionError(ValueError):
+    """An expression is malformed or names an unknown parameter."""
+
+
+def _format_number(value: float) -> str:
+    return repr(float(value))
+
+
+def _convert_literal(text: str, kind: str) -> str:
+    """Convert a ``<number> <unit>`` literal inside an expression to canonical units."""
+    import re
+
+    units = _LENGTH_UNITS if kind == "length" else _ANGLE_UNITS
+    pattern = re.compile(
+        r"(?<![\w.])(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*(" + "|".join(units) + r")\b"
+    )
+
+    def replace(match: "re.Match[str]") -> str:
+        number = float(match.group(1))
+        factor = units[match.group(2).lower()]
+        return f"({_format_number(number * factor)})"
+
+    return pattern.sub(replace, str(text))
+
+
+def evaluate_expression(
+    expression: Any,
+    parameters: Optional[Dict[str, float]] = None,
+    kind: str = "length",
+) -> float:
+    """Evaluate a SolidCraft-style expression and return mm (or degrees).
+
+    ``parameters`` maps names to canonical values (mm for lengths, degrees for
+    angles, plain numbers otherwise).  Supported units are ``mm``, ``cm``,
+    ``m``, ``in`` for lengths and ``deg``, ``rad`` for angles.  Functions are
+    limited to the whitelist above; no attributes or calls outside it are
+    allowed.
+    """
+    if isinstance(expression, bool):
+        raise ExpressionError("a boolean is not a number")
+    if isinstance(expression, (int, float)):
+        return float(expression)
+    if expression is None:
+        raise ExpressionError("an expression is required")
+    text = str(expression).strip()
+    if not text:
+        raise ExpressionError("an expression is empty")
+    text = _convert_literal(text, kind)
+    names = dict(parameters or {})
+    try:
+        tree = ast.parse(text, mode="eval")
+    except SyntaxError as exc:
+        raise ExpressionError(f"cannot parse expression {expression!r}: {exc.msg}") from exc
+    for node in ast.walk(tree):
+        if not isinstance(node, _ALLOWED_NODES):
+            raise ExpressionError(
+                f"expression {expression!r} uses unsupported syntax: {type(node).__name__}"
+            )
+        if isinstance(node, ast.Name):
+            if node.id == "pi":
+                continue
+            if node.id not in names:
+                raise ExpressionError(
+                    f"expression {expression!r} names unknown parameter {node.id!r}"
+                )
+        if isinstance(node, ast.Call):
+            if not isinstance(node.func, ast.Name) or node.func.id not in _FUNCTIONS:
+                raise ExpressionError(
+                    f"expression {expression!r} uses an unsupported function"
+                )
+        if isinstance(node, ast.Constant) and not isinstance(node.value, (int, float)):
+            raise ExpressionError(f"expression {expression!r} contains a non-numeric literal")
+
+    environment = {name: float(value) for name, value in names.items()}
+    environment.update(_FUNCTIONS)
+    environment["pi"] = math.pi
+    try:
+        result = eval(compile(tree, "<expression>", "eval"), {"__builtins__": {}}, environment)
+    except ZeroDivisionError as exc:
+        raise ExpressionError(f"expression {expression!r} divides by zero") from exc
+    except Exception as exc:  # pragma: no cover - defensive
+        raise ExpressionError(f"cannot evaluate expression {expression!r}: {exc}") from exc
+    if not isinstance(result, (int, float)) or not math.isfinite(float(result)):
+        raise ExpressionError(f"expression {expression!r} is not a finite number")
+    return float(result)
+
+
+def mm_to_m(value: Any) -> float:
+    """Millimetres to metres, for COM calls."""
+    return float(value) * MM
+
+
+def m_to_mm(value: Any) -> float:
+    """Metres to millimetres, for values returned by COM."""
+    return float(value) / MM
+
+
+def mm3_to_m3(value: Any) -> float:
+    return float(value) / M3_TO_MM3
+
+
+def m3_to_mm3(value: Any) -> float:
+    return float(value) * M3_TO_MM3
+
+
+def deg_to_rad(value: Any) -> float:
+    return math.radians(float(value))
+
+
+def rad_to_deg(value: Any) -> float:
+    return math.degrees(float(value))
+
+
+# ---------------------------------------------------------------------------
+# STA worker
+# ---------------------------------------------------------------------------
+
+
+class _StaWorker:
+    """Run every COM call on one dedicated thread with COM initialised."""
+
+    def __init__(self) -> None:
+        self._queue: "queue.Queue[Optional[Tuple[Callable[[], Any], Dict[str, Any]]]]" = queue.Queue()
+        self._thread = threading.Thread(target=self._run, name="solidworks-sta", daemon=True)
+        self._closed = False
+        self._thread.start()
+
+    def _run(self) -> None:
+        pythoncom = None
+        try:  # pragma: no cover - only exercised on a real Windows/SolidWorks box
+            import pythoncom  # type: ignore
+
+            pythoncom.CoInitialize()
+        except Exception:
+            pythoncom = None
+        try:
+            while True:
+                item = self._queue.get()
+                if item is None:
+                    break
+                function, box = item
+                try:
+                    box["value"] = function()
+                except BaseException as exc:  # propagate to the caller
+                    box["error"] = exc
+                finally:
+                    box["event"].set()
+        finally:
+            if pythoncom is not None:  # pragma: no cover
+                try:
+                    pythoncom.CoUninitialize()
+                except Exception:
+                    pass
+
+    def call(self, function: Callable[[], Any], timeout_s: float) -> Any:
+        if self._closed:
+            raise SolidWorksError("the SolidWorks COM worker is no longer usable after a timeout")
+        box: Dict[str, Any] = {"event": threading.Event()}
+        self._queue.put((function, box))
+        if not box["event"].wait(max(1.0, float(timeout_s))):
+            self._closed = True
+            self._queue.put(None)
+            raise SolidWorksTimeout(
+                f"SolidWorks COM call did not return within {timeout_s:.0f}s; "
+                "a dialog may be open on the desktop"
+            )
+        if "error" in box:
+            error = box["error"]
+            if isinstance(error, SolidWorksError):
+                raise error
+            raise SolidWorksError(str(error)) from error
+        return box.get("value")
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._queue.put(None)
+
+
+# ---------------------------------------------------------------------------
+# COM helpers
+# ---------------------------------------------------------------------------
+
+
+def _load_com() -> Any:
+    """Import pywin32's COM client, with an actionable error when it is absent."""
+    try:  # pragma: no cover - depends on the machine
+        import win32com.client as win32_client  # type: ignore
+    except Exception as exc:  # pragma: no cover
+        raise SolidWorksUnavailable(
+            "pywin32 is not installed in this Python; run `pip install pywin32` "
+            "and use a 64-bit Python that matches SolidWorks."
+        ) from exc
+    return win32_client
+
+
+def _variant_array(values: Sequence[Any]) -> Any:
+    """Build a SAFEARRAY variant for SolidWorks when pywin32 is available."""
+    try:  # pragma: no cover - depends on the machine
+        import pythoncom  # type: ignore
+        from win32com.client import VARIANT  # type: ignore
+
+        return VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, [float(v) for v in values])
+    except Exception:
+        return [float(v) for v in values]
+
+
+def _safe_get(obj: Any, name: str, default: Any = None) -> Any:
+    try:
+        return getattr(obj, name)
+    except Exception:
+        try:
+            method = getattr(obj, name)
+            return method() if callable(method) else method
+        except Exception:
+            return default
+
+
+def _first(result: Any) -> Any:
+    """Return the first element of a COM array-like result, or the result itself."""
+    if isinstance(result, (list, tuple)):
+        return result[0] if result else None
+    try:
+        return result[0]
+    except Exception:
+        return result
+
+
+# ---------------------------------------------------------------------------
+# Session
+# ---------------------------------------------------------------------------
+
+
+class SolidWorksSession:
+    """Own the SolidWorks application and run every COM call on one STA thread."""
+
+    def __init__(
+        self,
+        com: Any = None,
+        template: Optional[str] = None,
+        visible: bool = True,
+        timeout_s: float = 120.0,
+    ) -> None:
+        self._com = com if com is not None else _load_com()
+        self.template = template or os.environ.get("SOLIDWORKS_PART_TEMPLATE") or None
+        self.visible = bool(visible)
+        self.timeout_s = float(timeout_s)
+        self._worker = _StaWorker()
+        self._app: Any = None
+        self._version = ""
+        self._doc: Optional["SolidWorksDocument"] = None
+
+    # -- low level ---------------------------------------------------------
+    def call(self, function: Callable[[], Any], timeout_s: Optional[float] = None) -> Any:
+        return self._worker.call(function, timeout_s if timeout_s is not None else self.timeout_s)
+
+    @property
+    def app(self) -> Any:
+        if self._app is None:
+            self.connect()
+        return self._app
+
+    @property
+    def version(self) -> str:
+        return self._version
+
+    @property
+    def document(self) -> Optional["SolidWorksDocument"]:
+        return self._doc
+
+    def connect(self) -> "SolidWorksSession":
+        """Attach to a running SolidWorks, or start one through COM."""
+        if self._app is not None:
+            return self
+
+        def attach() -> Any:
+            app = None
+            get_active = getattr(self._com, "GetActiveObject", None)
+            if callable(get_active):
+                try:
+                    app = get_active("SldWorks.Application")
+                except Exception:
+                    app = None
+            if app is None:
+                try:
+                    app = self._com.Dispatch("SldWorks.Application")
+                except Exception as exc:
+                    raise SolidWorksUnavailable(
+                        "SolidWorks could not be started or attached through COM: "
+                        f"{exc}.  SolidWorks must be installed and a desktop session "
+                        "must be available."
+                    ) from exc
+            try:
+                app.Visible = self.visible
+            except Exception:
+                pass
+            return app
+
+        self._app = self.call(attach, timeout_s=max(30.0, self.timeout_s))
+        self._version = str(_safe_get(self._app, "RevisionNumber", "") or "")
+        return self
+
+    # -- lifecycle ---------------------------------------------------------
+    def new_part(self, template: Optional[str] = None) -> "SolidWorksDocument":
+        self.connect()
+
+        def create() -> Any:
+            selected = template or self.template
+            if not selected:
+                try:
+                    selected = self._app.GetUserPreferenceStringValue(SW_DEFAULT_TEMPLATE_PART)
+                except Exception:
+                    selected = None
+            if not selected:
+                raise SolidWorksUnavailable(
+                    "no part template is configured; set SOLIDWORKS_PART_TEMPLATE or "
+                    "make a default part template in SolidWorks"
+                )
+            doc = self._app.NewDocument(str(selected), 0, 0, 0)
+            if doc is None:
+                raise SolidWorksError(
+                    f"SolidWorks could not create a part from template {selected!r}; "
+                    "check that the template exists and the MMGS units are set"
+                )
+            return doc
+
+        doc = self.call(create)
+        self._doc = SolidWorksDocument(self, doc)
+        return self._doc
+
+    def open_part(self, path: os.PathLike[str] | str) -> "SolidWorksDocument":
+        self.connect()
+        target = str(Path(path))
+
+        def open_doc() -> Any:
+            doc = self._app.OpenDoc6(target, SW_DOC_PART, SW_OPEN_SILENT, "", 0, 0)
+            if doc is None:
+                raise SolidWorksError(f"SolidWorks could not open {target!r}")
+            return doc
+
+        self._doc = SolidWorksDocument(self, self.call(open_doc))
+        return self._doc
+
+    def close_document(self) -> None:
+        """Close the adapter-owned document without saving it."""
+        doc = self._doc
+        self._doc = None
+        if doc is None:
+            return
+        title = doc.title
+
+        def close() -> None:
+            try:
+                self._app.CloseDoc(title)
+            except Exception:
+                pass
+
+        try:
+            self.call(close)
+        except SolidWorksError:
+            pass
+
+    def exit(self) -> None:
+        """Close the adapter-owned document; never force-quit the user's SolidWorks."""
+        self.close_document()
+        self._worker.close()
+
+    def __enter__(self) -> "SolidWorksSession":
+        return self.connect()
+
+    def __exit__(self, *_: Any) -> None:
+        self.exit()
+
+
+# ---------------------------------------------------------------------------
+# Document
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _SketchEntity:
+    id: str
+    kind: str                 # line | circle | point
+    obj: Any
+    u: float
+    v: float
+    extra: Dict[str, Any] = field(default_factory=dict)
+
+
+class SolidWorksDocument:
+    """High-level, millimetre-facing wrapper around one SolidWorks part."""
+
+    def __init__(self, session: SolidWorksSession, doc: Any) -> None:
+        self.session = session
+        self.doc = doc
+        self.ext = _safe_get(doc, "Extension")
+        self.sm = _safe_get(doc, "SketchManager")
+        self.fm = _safe_get(doc, "FeatureManager")
+        self.title = str(_safe_get(doc, "GetTitle", "") or "")
+        self._sketch: Any = None
+        self._sketch_name = ""
+        self._sketch_transform: Any = None
+        self._sketch_plane = "XY"
+        self._sketch_offset = 0.0
+        self._entities: Dict[str, _SketchEntity] = {}
+        self._last_sketch_name = ""
+        self._counters = {"l": 0, "c": 0, "a": 0, "p": 0}
+        self._dimensions: Dict[str, Any] = {}
+        self._features: List[str] = []
+
+    # -- low level ---------------------------------------------------------
+    def call(self, function: Callable[[], Any], timeout_s: Optional[float] = None) -> Any:
+        return self.session.call(function, timeout_s=timeout_s)
+
+    def clear_selection(self) -> None:
+        self.doc.ClearSelection2(True)
+
+    def _whats_wrong(self) -> int:
+        try:
+            return int(self.ext.GetWhatsWrongCount())
+        except Exception:
+            return 0
+
+    def rebuild(self, force: bool = False) -> None:
+        try:
+            if force:
+                self.doc.ForceRebuild3(False)
+            else:
+                self.doc.EditRebuild3()
+        except Exception as exc:
+            raise SolidWorksError(f"rebuild failed: {exc}") from exc
+
+    # -- lifecycle ---------------------------------------------------------
+    def save(self, path: os.PathLike[str] | str) -> str:
+        target = str(Path(path))
+        Path(target).parent.mkdir(parents=True, exist_ok=True)
+
+        def save_doc() -> Any:
+            return self.ext.SaveAs3(target, 0, SW_SAVE_SILENT, None, None, 0, 0)
+
+        result = self.call(save_doc)
+        ok = _first(result)
+        if ok is False or ok == 0:
+            raise SolidWorksError(f"SolidWorks could not save {target!r}: {result!r}")
+        self.title = str(_safe_get(self.doc, "GetTitle", self.title) or self.title)
+        return target
+
+    def export(self, path: os.PathLike[str] | str) -> str:
+        target = str(Path(path))
+        Path(target).parent.mkdir(parents=True, exist_ok=True)
+
+        def export_doc() -> Any:
+            return self.ext.SaveAs3(
+                target, 0, SW_SAVE_SILENT | SW_SAVE_COPY, None, None, 0, 0
+            )
+
+        result = self.call(export_doc)
+        ok = _first(result)
+        if ok is False or ok == 0:
+            raise SolidWorksError(f"SolidWorks could not export {target!r}: {result!r}")
+        return target
+
+    # -- reference planes and sketches ------------------------------------
+    def _base_plane_feature(self, plane: str) -> Any:
+        names = SKETCH_PLANE_NAMES.get(plane, (plane,))
+        feature = None
+        for name in names:
+            try:
+                feature = self.doc.FeatureByName(name)
+            except Exception:
+                feature = None
+            if feature is not None:
+                return feature
+        # Fall back to a case-insensitive scan of the feature tree.
+        wanted = {name.lower() for name in names}
+        try:
+            current = self.doc.FirstFeature()
+        except Exception:
+            current = None
+        while current is not None:
+            name = str(_safe_get(current, "Name", "") or "")
+            if name.lower() in wanted:
+                return current
+            try:
+                current = current.GetNextFeature()
+            except Exception:
+                break
+        return None
+
+    def _offset_plane(self, base: Any, plane: str, offset_mm: float, name: str) -> Any:
+        axis = {"XY": 2, "XZ": 1, "YZ": 0}[plane]
+        flags = SW_REF_PLANE_DISTANCE
+        for attempt in range(2):
+            self.clear_selection()
+            try:
+                base.Select2(False, 0)
+            except Exception as exc:
+                raise SolidWorksError(f"could not select the base plane: {exc}") from exc
+            if self.fm.InsertRefPlane(flags, abs(mm_to_m(offset_mm)), 0, 0, 0, 0) is None:
+                raise SolidWorksError("SolidWorks could not create the offset reference plane")
+            feature = self.doc.FeatureByPositionReverse(0)
+            origin = self._plane_origin(feature)
+            if abs(origin[axis] - offset_mm) <= 1e-6:
+                try:
+                    feature.Name = name
+                except Exception:
+                    pass
+                return feature
+            # The side SolidWorks picks is not guaranteed: delete and retry flipped.
+            self.clear_selection()
+            try:
+                feature.Select2(False, 0)
+                self.ext.DeleteSelection2(0)
+            except Exception:
+                pass
+            flags ^= SW_REF_PLANE_OPTION_FLIP
+        raise SolidWorksError(
+            f"SolidWorks could not place the offset plane at {offset_mm:g} mm "
+            "on the requested side"
+        )
+
+    @staticmethod
+    def _plane_origin(feature: Any) -> Tuple[float, float, float]:
+        try:
+            specific = feature.GetSpecificFeature2()
+            array = specific.Transform.ArrayData
+            return (m_to_mm(array[9]), m_to_mm(array[10]), m_to_mm(array[11]))
+        except Exception as exc:
+            raise SolidWorksError(f"could not read the reference plane origin: {exc}") from exc
+
+    def create_sketch(self, plane: str, offset_mm: float = 0.0, name: str = "Sketch") -> Dict[str, Any]:
+        """Open a sketch on ``XY``/``XZ``/``YZ`` at an offset along its normal."""
+        plane = str(plane).upper()
+        if plane not in SKETCH_PLANE_NAMES:
+            raise UnsupportedGeometry(
+                f"sketch plane {plane!r} is not supported by the SolidWorks backend "
+                "(use XY, XZ or YZ)"
+            )
+        if self._sketch is not None:
+            raise SolidWorksError(
+                f"a sketch ({self._sketch_name}) is already open; call sketch.finish first"
+            )
+        base = self._base_plane_feature(plane)
+        if base is None:
+            raise SolidWorksError(
+                f"SolidWorks could not find the standard {plane} plane; "
+                "English plane names are assumed for this scaffold"
+            )
+        feature = base
+        if abs(float(offset_mm)) > 1e-9:
+            feature = self._offset_plane(base, plane, float(offset_mm), f"{name}_Plane")
+        self.clear_selection()
+        try:
+            feature.Select2(False, 0)
+        except Exception as exc:
+            raise SolidWorksError(f"could not select the sketch plane: {exc}") from exc
+        if not self.sm.InsertSketch(True):
+            raise SolidWorksError("SolidWorks did not open a sketch on the selected plane")
+        sketch = self.sm.ActiveSketch
+        if sketch is None:
+            raise SolidWorksError("SolidWorks reported no active sketch after InsertSketch")
+        self._sketch = sketch
+        self._sketch_name = str(name)
+        self._sketch_plane = plane
+        self._sketch_offset = float(offset_mm)
+        self._sketch_feature = None
+        try:
+            self._sketch_feature = sketch.GetFeature()
+        except Exception:
+            try:
+                self.sm.ActiveSketch.GetFeature()
+            except Exception:
+                self._sketch_feature = None
+        try:
+            array = sketch.ModelToSketchTransform.ArrayData
+            self._sketch_transform = [float(value) for value in array]
+            if sketch.GetFeature() is not None:
+                sketch.GetFeature().Name = name
+        except Exception as exc:
+            raise SolidWorksError(f"could not read the sketch transform: {exc}") from exc
+        self._entities = {}
+        self._counters = {"l": 0, "c": 0, "a": 0, "p": 0}
+        return {"sketch": name, "plane": plane, "offset_mm": float(offset_mm)}
+
+    def _sketch_uv(self, x_mm: float, y_mm: float, z_mm: float) -> Tuple[float, float]:
+        a = self._sketch_transform
+        if not a:
+            raise SolidWorksError("no active sketch transform")
+        point = (mm_to_m(x_mm), mm_to_m(y_mm), mm_to_m(z_mm))
+        u = a[12] * sum(point[i] * a[3 * i + 0] for i in range(3)) + a[9]
+        v = a[12] * sum(point[i] * a[3 * i + 1] for i in range(3)) + a[10]
+        return m_to_mm(u), m_to_mm(v)
+
+    def _model_xyz(self, u_mm: float, v_mm: float) -> Tuple[float, float, float]:
+        plane, offset = self._sketch_plane, self._sketch_offset
+        if plane == "XY":
+            return (u_mm, v_mm, offset)
+        if plane == "XZ":
+            return (u_mm, offset, -v_mm)
+        return (offset, u_mm, v_mm)
+
+    def _uv(self, u_mm: float, v_mm: float) -> Tuple[float, float]:
+        x, y, z = self._model_xyz(float(u_mm), float(v_mm))
+        return self._sketch_uv(x, y, z)
+
+    def _sketch_normal(self) -> Tuple[float, float, float]:
+        a = self._sketch_transform
+        if not a:
+            return (0.0, 0.0, 1.0)
+        normal = (a[2], a[5], a[8])
+        length = math.sqrt(sum(value * value for value in normal)) or 1.0
+        return tuple(value / length for value in normal)  # type: ignore[return-value]
+
+    def _require_sketch(self) -> Any:
+        if self._sketch is None:
+            raise SolidWorksError("no sketch is being edited")
+        return self._sketch
+
+    def _next_id(self, kind: str) -> str:
+        self._counters[kind] += 1
+        return f"{kind}{self._counters[kind]}"
+
+    def _register(self, entity: _SketchEntity) -> str:
+        self._entities[entity.id] = entity
+        return entity.id
+
+    def _sketch_segment(self, u1: float, v1: float, u2: float, v2: float,
+                        construction: bool = False) -> Any:
+        a = self._uv(u1, v1)
+        b = self._uv(u2, v2)
+        segment = self.sm.CreateLine(mm_to_m(a[0]), mm_to_m(a[1]), 0.0,
+                                     mm_to_m(b[0]), mm_to_m(b[1]), 0.0)
+        if segment is None:
+            raise SolidWorksError("SolidWorks CreateLine returned nothing")
+        if construction:
+            try:
+                segment.ConstructionGeometry = True
+            except Exception as exc:
+                raise SolidWorksError(f"could not mark construction geometry: {exc}") from exc
+        return segment
+
+    # -- sketch entities ---------------------------------------------------
+    def sketch_line(self, p0: Sequence[float], p1: Sequence[float],
+                    construction: bool = False) -> Dict[str, Any]:
+        self._require_sketch()
+        u1, v1 = float(p0[0]), float(p0[1])
+        u2, v2 = float(p1[0]), float(p1[1])
+        segment = self._sketch_segment(u1, v1, u2, v2, construction)
+        line_id = self._next_id("l")
+        start_id = self._register(_SketchEntity(f"{line_id}.start", "point", None, u1, v1))
+        end_id = self._register(_SketchEntity(f"{line_id}.end", "point", None, u2, v2))
+        self._register(_SketchEntity(line_id, "line", segment, (u1 + u2) / 2, (v1 + v2) / 2,
+                                     {"start": start_id, "end": end_id, "construction": construction}))
+        return {"line": line_id, "points": [start_id, end_id]}
+
+    def sketch_circle(self, center: Sequence[float], radius_mm: float) -> Dict[str, Any]:
+        self._require_sketch()
+        uc, vc = float(center[0]), float(center[1])
+        u, v = self._uv(uc, vc)
+        arc = self.sm.CreateCircleByRadius(mm_to_m(u), mm_to_m(v), 0.0, mm_to_m(radius_mm))
+        if arc is None:
+            raise SolidWorksError("SolidWorks CreateCircleByRadius returned nothing")
+        circle_id = self._next_id("c")
+        center_id = self._register(_SketchEntity(f"{circle_id}.center", "point", None, uc, vc))
+        self._register(_SketchEntity(circle_id, "circle", arc, uc, vc,
+                                     {"radius": float(radius_mm), "center": center_id}))
+        return {"circle": circle_id, "center": center_id}
+
+    def sketch_rectangle(self, p0: Sequence[float], p1: Sequence[float],
+                         centered: bool = False) -> Dict[str, Any]:
+        self._require_sketch()
+        u0, v0 = float(p0[0]), float(p0[1])
+        u1, v1 = float(p1[0]), float(p1[1])
+        if centered:
+            uc, vc = (u0 + u1) / 2, (v0 + v1) / 2
+            corner = self._uv(u0, v0)
+            rectangle = self.sm.CreateCenterRectangle(
+                mm_to_m(uc), mm_to_m(vc), 0.0,
+                mm_to_m(corner[0]), mm_to_m(corner[1]), 0.0,
+            )
+        else:
+            a = self._uv(u0, v0)
+            b = self._uv(u1, v1)
+            rectangle = self.sm.CreateCornerRectangle(
+                mm_to_m(a[0]), mm_to_m(a[1]), 0.0,
+                mm_to_m(b[0]), mm_to_m(b[1]), 0.0,
+            )
+        segments = list(rectangle or ())
+        if len(segments) < 4:
+            raise SolidWorksError(
+                f"SolidWorks returned {len(segments)} rectangle segments; expected 4"
+            )
+        left, right = min(u0, u1), max(u0, u1)
+        bottom, top = min(v0, v1), max(v0, v1)
+        corners = [(left, bottom), (right, bottom), (right, top), (left, top)]
+        line_ids = [self._next_id("l") for _ in range(4)]
+        point_ids = []
+        for u, v in corners:
+            point_ids.append(self._register(_SketchEntity(self._next_id("p"), "point", None, u, v)))
+        for index, line_id in enumerate(line_ids):
+            a, b = corners[index], corners[(index + 1) % 4]
+            self._register(_SketchEntity(line_id, "line", segments[index],
+                                         (a[0] + b[0]) / 2, (a[1] + b[1]) / 2,
+                                         {"construction": False, "index": index}))
+        center_id = None
+        if centered:
+            center_id = self._register(_SketchEntity(self._next_id("p"), "point", None, u0, v0))
+            first = self._sketch_segment(left, bottom, right, top, True)
+            second = self._sketch_segment(left, top, right, bottom, True)
+            self._register(_SketchEntity(self._next_id("l"), "line", first, 0.0, 0.0,
+                                         {"construction": True}))
+            self._register(_SketchEntity(self._next_id("l"), "line", second, 0.0, 0.0,
+                                         {"construction": True}))
+        result: Dict[str, Any] = {
+            "lines": line_ids,
+            "points": point_ids,
+            "sides": {"bottom": line_ids[0], "right": line_ids[1],
+                      "top": line_ids[2], "left": line_ids[3]},
+            "corners": {"bottom_left": point_ids[0], "bottom_right": point_ids[1],
+                        "top_right": point_ids[2], "top_left": point_ids[3]},
+        }
+        if center_id:
+            result["center"] = center_id
+        return result
+
+    def sketch_point(self, point: Sequence[float]) -> Dict[str, Any]:
+        self._require_sketch()
+        u, v = float(point[0]), float(point[1])
+        sketch_point = None
+        try:
+            s = self._uv(u, v)
+            sketch_point = self.sm.CreatePoint(mm_to_m(s[0]), mm_to_m(s[1]), 0.0)
+        except Exception:
+            sketch_point = None
+        point_id = self._register(
+            _SketchEntity(self._next_id("p"), "point", sketch_point, u, v)
+        )
+        return {"point": point_id}
+
+    # -- dimensions --------------------------------------------------------
+    def _entity(self, entity_id: str) -> _SketchEntity:
+        key = str(entity_id)
+        if key == "origin":
+            return _SketchEntity("origin", "point", self._origin_point(), 0.0, 0.0)
+        entity = self._entities.get(key)
+        if entity is None:
+            raise SolidWorksError(f"unknown sketch entity {entity_id!r}")
+        return entity
+
+    def _origin_point(self) -> Any:
+        sketch = self._require_sketch()
+        for getter in ("GetSketchPoints2", "GetSketchPoints"):
+            try:
+                points = getattr(sketch, getter)()
+            except Exception:
+                continue
+            for point in points or ():
+                try:
+                    x, y, z = point.X, point.Y, point.Z
+                except Exception:
+                    continue
+                if abs(x) < 1e-9 and abs(y) < 1e-9:
+                    return point
+        raise UnsupportedGeometry(
+            "the SolidWorks backend cannot resolve the sketch origin for a dimension"
+        )
+
+    @staticmethod
+    def _select_entity_object(obj: Any, append: bool) -> None:
+        if obj is None:
+            raise SolidWorksError("cannot select an entity that has no SolidWorks object")
+        try:
+            obj.Select4(append, None)
+            return
+        except Exception:
+            pass
+        try:
+            obj.Select(append)
+            return
+        except Exception as exc:
+            raise SolidWorksError(f"could not select a sketch entity: {exc}") from exc
+
+    def add_dimension(self, entity_ids: Sequence[str], kind: str, value: float,
+                      label: str = "") -> Dict[str, Any]:
+        """Add and drive a sketch dimension.  ``value`` is mm (or degrees)."""
+        sketch = self._require_sketch()
+        kind = str(kind or "length").lower()
+        if kind == "radius":
+            raise UnsupportedGeometry(
+                "the SolidWorks backend supports diameter dimensions; use type 'diameter'"
+            )
+        if kind not in {"length", "diameter", "horizontal", "vertical", "distance"}:
+            raise UnsupportedGeometry(f"dimension type {kind!r} is not supported")
+        entities = [self._entity(entity_id) for entity_id in entity_ids]
+        if not entities:
+            raise SolidWorksError("a dimension needs at least one entity")
+        if kind in {"length", "diameter"} and len(entities) != 1:
+            raise SolidWorksError(f"a {kind} dimension takes exactly one entity")
+        if kind in {"horizontal", "vertical"} and len(entities) == 1:
+            entities = [entities[0], self._entity("origin")]
+        if kind in {"horizontal", "vertical", "distance"} and len(entities) != 2:
+            raise SolidWorksError(f"a {kind} dimension takes two entities")
+        self.clear_selection()
+        for index, entity in enumerate(entities):
+            self._select_entity_object(entity.obj, index > 0)
+        u = sum(entity.u for entity in entities) / len(entities)
+        v = sum(entity.v for entity in entities) / len(entities)
+        if kind == "horizontal":
+            u = u / 2.0
+            v = v + 5.0
+        elif kind == "vertical":
+            u = u + 5.0
+            v = v / 2.0
+        else:
+            v = v + 5.0
+        display = sketch.AddDimension2(mm_to_m(u), mm_to_m(v), 0.0)
+        if display is None:
+            raise SolidWorksError(
+                "SolidWorks could not add the sketch dimension; the entities may "
+                "already be fully constrained"
+            )
+        dimension = None
+        for getter in ("GetDimension2", "GetDimension"):
+            try:
+                dimension = getattr(display, getter)(0)
+                if dimension is not None:
+                    break
+            except Exception:
+                continue
+        if dimension is None:
+            try:
+                dimension = display.Dimension
+            except Exception:
+                dimension = None
+        if dimension is None:
+            raise SolidWorksError("SolidWorks added a display dimension but no driving dimension")
+        self._set_dimension_value(dimension, value)
+        if label:
+            self._dimensions[str(label)] = dimension
+        return {"dimension": str(label or kind), "type": kind, "value": float(value)}
+
+    @staticmethod
+    def _set_dimension_value(dimension: Any, value: float) -> None:
+        try:
+            status = dimension.SetSystemValue3(mm_to_m(value), 2, None)
+            if status in (0, None):
+                return
+        except Exception:
+            pass
+        try:
+            dimension.SystemValue = mm_to_m(value)
+            return
+        except Exception as exc:
+            raise SolidWorksError(f"could not set the dimension value: {exc}") from exc
+
+    def set_dimension(self, label: str, value: float) -> Dict[str, Any]:
+        dimension = self._dimensions.get(str(label))
+        if dimension is None:
+            raise SolidWorksError(f"unknown driving dimension {label!r}")
+        self._set_dimension_value(dimension, value)
+        self.rebuild()
+        return {"dimension": str(label), "value": float(value)}
+
+    def finish_sketch(self) -> Dict[str, Any]:
+        sketch = self._require_sketch()
+        self.clear_selection()
+        if not self.sm.InsertSketch(True):
+            raise SolidWorksError("SolidWorks could not close the sketch")
+        status = None
+        try:
+            status = int(sketch.GetConstrainedStatus())
+        except Exception:
+            status = None
+        self._last_sketch_feature = None
+        try:
+            self._last_sketch_feature = sketch.GetFeature()
+        except Exception:
+            self._last_sketch_feature = getattr(self, "_sketch_feature", None)
+        name = self._sketch_name
+        self._sketch = None
+        self._sketch_transform = None
+        return {
+            "sketch": name,
+            "fully_constrained": status == SW_CONSTRAINED_FULL,
+            "constrained_status": status,
+            "dof": 0 if status == SW_CONSTRAINED_FULL else None,
+        }
+
+    # -- features ----------------------------------------------------------
+    def _select_last_sketch(self) -> None:
+        if self._sketch is not None:
+            raise SolidWorksError("finish the active sketch before creating a feature")
+        feature = self._last_sketch_feature
+        if feature is None:
+            raise SolidWorksError("no finished sketch is available for this feature")
+        self.clear_selection()
+        try:
+            feature.Select2(False, 0)
+        except Exception as exc:
+            raise SolidWorksError(f"could not select the sketch profile: {exc}") from exc
+
+    def extrude(
+        self,
+        distance_mm: float,
+        operation: str = "new",
+        direction: str = "positive",
+        through_all: bool = False,
+        name: str = "Extrude",
+    ) -> Dict[str, Any]:
+        self._select_last_sketch()
+        operation = str(operation or "new").lower()
+        if operation not in {"new", "join", "cut", "auto"}:
+            raise UnsupportedGeometry(f"extrude operation {operation!r} is not supported")
+        direction = str(direction or "positive").lower()
+        if direction not in {"positive", "negative", "symmetric"}:
+            raise UnsupportedGeometry(f"extrude direction {direction!r} is not supported")
+        end_condition = SW_END_COND_THROUGH_ALL if through_all else SW_END_COND_BLIND
+        depth = 0.0 if through_all else mm_to_m(float(distance_mm))
+        single_direction = direction != "symmetric"
+        reverse = direction == "negative"
+        merge = operation != "new"
+        if operation in {"cut", "auto"}:
+            feature = self.fm.FeatureCut4(
+                single_direction, False, reverse, end_condition,
+                end_condition if not single_direction else 0,
+                depth, depth if not single_direction else 0,
+                False, False, False, False, 0, 0,
+                False, False, False, False, False,
+                True, True, False, False, False, 0, 0, False, False,
+            )
+        else:
+            feature = self.fm.FeatureExtrusion3(
+                single_direction, False, reverse, end_condition,
+                end_condition if not single_direction else 0,
+                depth, depth if not single_direction else 0,
+                False, False, False, False, 0, 0,
+                False, False, False, False,
+                merge, True, True, 0, 0, False,
+            )
+        if feature is None:
+            raise SolidWorksError(
+                f"SolidWorks could not create the {operation} extrude; "
+                "check that the sketch forms a closed profile"
+            )
+        try:
+            feature.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {
+            "feature": str(name),
+            "operation": operation,
+            "direction": direction,
+            "through_all": bool(through_all),
+            "distance_mm": float(distance_mm),
+        }
+
+    def _select_edges(self, points: Iterable[Sequence[float]]) -> int:
+        self.clear_selection()
+        count = 0
+        for index, point in enumerate(points):
+            if len(point) != 3:
+                raise SolidWorksError("an edge pick must be [x, y, z] in millimetres")
+            x, y, z = (mm_to_m(value) for value in point)
+            ok = self.ext.SelectByID2("", "EDGE", x, y, z, index > 0, 0, None, 0)
+            if not ok:
+                raise SolidWorksError(
+                    f"no edge was found at [{point[0]:g}, {point[1]:g}, {point[2]:g}] mm"
+                )
+            count += 1
+        if count == 0:
+            raise SolidWorksError("at least one edge pick is required")
+        return count
+
+    def fillet(self, points: Iterable[Sequence[float]], radius_mm: float,
+               name: str = "Fillet") -> Dict[str, Any]:
+        count = self._select_edges(points)
+        feature = self.fm.FeatureFillet3(
+            195, mm_to_m(radius_mm), 0, 0, 0, 0, 0,
+            None, None, None, None, None, None, None,
+        )
+        if feature is None:
+            raise SolidWorksError("SolidWorks could not create the fillet")
+        try:
+            feature.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "radius_mm": float(radius_mm), "edges": count}
+
+    def chamfer(self, points: Iterable[Sequence[float]], distance_mm: float,
+                name: str = "Chamfer") -> Dict[str, Any]:
+        count = self._select_edges(points)
+        feature = self.fm.InsertFeatureChamfer(
+            4, 1, mm_to_m(distance_mm), deg_to_rad(45), 0, 0, 0, 0,
+        )
+        if feature is None:
+            raise SolidWorksError("SolidWorks could not create the chamfer")
+        try:
+            feature.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "distance_mm": float(distance_mm), "edges": count}
+
+    # -- verification ------------------------------------------------------
+    def _solid_bodies(self) -> List[Any]:
+        try:
+            bodies = self.doc.GetBodies2(SW_SOLID_BODY, True)
+        except Exception:
+            try:
+                bodies = self.doc.GetBodies2(SW_SOLID_BODY, False)
+            except Exception:
+                bodies = None
+        return list(bodies or ())
+
+    def _surface_bodies(self) -> List[Any]:
+        try:
+            return list(self.doc.GetBodies2(SW_SHEET_BODY, True) or ())
+        except Exception:
+            return []
+
+    @staticmethod
+    def _body_box(body: Any) -> Optional[Dict[str, List[float]]]:
+        try:
+            values = [m_to_mm(value) for value in body.GetBodyBox()]
+            return {"min": values[0:3], "max": values[3:6]}
+        except Exception:
+            return None
+
+    @staticmethod
+    def _body_area(body: Any) -> Optional[float]:
+        try:
+            total = 0.0
+            for face in body.GetFaces() or ():
+                total += float(face.GetArea())
+            return total * M2_TO_MM2
+        except Exception:
+            return None
+
+    def _body_volume(self, body: Any) -> Optional[float]:
+        try:
+            mass = self.ext.CreateMassProperty()
+        except Exception:
+            return None
+        try:
+            mass.AddBodies([body])
+            return float(mass.Volume) * M3_TO_MM3
+        except Exception:
+            return None
+
+    def measure(self, summary: bool = False) -> Dict[str, Any]:
+        """Return a SolidCraft-shaped measurement for the current part."""
+        whatswrong = self._whats_wrong()
+        solids = self._solid_bodies()
+        total_volume: Optional[float] = None
+        total_area: Optional[float] = None
+        center: Optional[List[float]] = None
+        mass_g: Optional[float] = None
+        try:
+            mass = self.ext.CreateMassProperty()
+            total_volume = float(mass.Volume) * M3_TO_MM3
+            try:
+                total_area = float(mass.SurfaceArea) * M2_TO_MM2
+            except Exception:
+                total_area = None
+            try:
+                center = [m_to_mm(value) for value in mass.CenterOfMass]
+            except Exception:
+                center = None
+            try:
+                density = float(getattr(mass, "Density", 0.0) or 0.0)
+                mass_g = float(mass.Mass) * 1000.0 if density else None
+            except Exception:
+                mass_g = None
+        except Exception:
+            total_volume = None
+        if total_volume is None:
+            volumes = [self._body_volume(body) for body in solids]
+            known = [value for value in volumes if value is not None]
+            total_volume = sum(known) if known else None
+
+        bodies: List[Dict[str, Any]] = []
+        for index, body in enumerate(solids):
+            volume = self._body_volume(body)
+            if volume is None and len(solids) == 1:
+                volume = total_volume
+            entry: Dict[str, Any] = {
+                "name": str(_safe_get(body, "Name", f"Body{index + 1}") or f"Body{index + 1}"),
+                "type": "solid",
+                "closed": whatswrong == 0,
+            }
+            if volume is not None:
+                entry["volume_mm3"] = volume
+            bbox = self._body_box(body)
+            if bbox:
+                entry["bbox"] = bbox
+            area = self._body_area(body)
+            if area is not None:
+                entry["area_mm2"] = area
+            if not summary:
+                try:
+                    entry["face_count"] = len(list(body.GetFaces() or ()))
+                except Exception:
+                    pass
+            bodies.append(entry)
+
+        surfaces: List[Dict[str, Any]] = []
+        for index, body in enumerate(self._surface_bodies()):
+            entry = {
+                "name": str(_safe_get(body, "Name", f"Surface{index + 1}") or f"Surface{index + 1}"),
+                "type": "surface",
+                "closed": False,
+            }
+            area = self._body_area(body)
+            if area is not None:
+                entry["area_mm2"] = area
+            bbox = self._body_box(body)
+            if bbox:
+                entry["bbox"] = bbox
+            surfaces.append(entry)
+
+        result: Dict[str, Any] = {
+            "kernel": KERNEL,
+            "units": "mm",
+            "total": {
+                "volume_mm3": total_volume,
+                "area_mm2": total_area,
+                "mass_g": mass_g,
+                "body_count": len(bodies),
+                "surface_count": len(surfaces),
+            },
+            "bodies": bodies,
+            "surfaces": surfaces,
+            "closed": bool(bodies) and whatswrong == 0 and (total_volume or 0.0) > 0.0,
+            "whats_wrong": whatswrong,
+        }
+        if center:
+            result["total"]["center_of_mass_mm"] = center
+        if not bodies:
+            result["error"] = "no closed solid body in the part"
+        elif whatswrong:
+            result["error"] = f"SolidWorks reports {whatswrong} feature error(s)"
+        return result
+
+    def inspect(self) -> Dict[str, Any]:
+        features: List[Dict[str, Any]] = []
+        try:
+            current = self.doc.FirstFeature()
+        except Exception:
+            current = None
+        while current is not None and len(features) < 500:
+            name = str(_safe_get(current, "Name", "") or "")
+            kind = str(_safe_get(current, "GetTypeName2", "") or "")
+            error = 0
+            for getter in ("GetErrorCode2", "GetErrorCode"):
+                try:
+                    value = getattr(current, getter)()
+                    if isinstance(value, (list, tuple)):
+                        error = int(value[0] or 0)
+                    else:
+                        error = int(value or 0)
+                    break
+                except Exception:
+                    continue
+            entry: Dict[str, Any] = {"name": name, "type": kind}
+            if error:
+                entry["error"] = error
+            features.append(entry)
+            try:
+                current = current.GetNextFeature()
+            except Exception:
+                break
+        measured = self.measure(summary=True)
+        return {
+            "kernel": KERNEL,
+            "title": self.title,
+            "features": features,
+            "bodies": measured.get("bodies", []),
+            "surfaces": measured.get("surfaces", []),
+            "whats_wrong": measured.get("whats_wrong", 0),
+            "errors": [],
+            "warnings": [],
+        }
+
+    def body_topology(self, body_name: Optional[str] = None,
+                      faces_filter: str = "all") -> Dict[str, Any]:
+        """List solid bodies and their faces; cylinders carry origin/axis/radius."""
+        solids = self._solid_bodies()
+        bodies: List[Dict[str, Any]] = []
+        for index, body in enumerate(solids):
+            name = str(_safe_get(body, "Name", f"Body{index + 1}") or f"Body{index + 1}")
+            if body_name and name != body_name:
+                continue
+            entry: Dict[str, Any] = {"name": name, "faces": []}
+            if faces_filter == "cylinders":
+                pass
+            for face_index, face in enumerate(_safe_get(body, "GetFaces", []) or ()):
+                surface = None
+                try:
+                    surface = face.GetSurface()
+                except Exception:
+                    surface = None
+                face_type = "other"
+                extra: Dict[str, Any] = {}
+                if surface is not None:
+                    try:
+                        if surface.IsPlane():
+                            face_type = "plane"
+                        elif surface.IsCylinder():
+                            face_type = "cylinder"
+                            params = list(surface.CylinderParams())
+                            extra = {
+                                "origin": [m_to_mm(value) for value in params[0:3]],
+                                "axis": list(params[3:6]),
+                                "radius": m_to_mm(params[6]),
+                            }
+                        elif surface.IsCone():
+                            face_type = "cone"
+                        elif surface.IsSphere():
+                            face_type = "sphere"
+                        elif surface.IsTorus():
+                            face_type = "torus"
+                    except Exception:
+                        pass
+                if faces_filter == "cylinders" and face_type != "cylinder":
+                    continue
+                face_entry: Dict[str, Any] = {
+                    "name": f"F{face_index + 1}",
+                    "type": face_type,
+                }
+                try:
+                    face_entry["area_mm2"] = float(face.GetArea()) * M2_TO_MM2
+                except Exception:
+                    pass
+                face_entry.update(extra)
+                entry["faces"].append(face_entry)
+            bodies.append(entry)
+        return {"bodies": bodies}
+
+    # -- batch rollback ----------------------------------------------------
+    def feature_count(self) -> int:
+        count = 0
+        try:
+            current = self.doc.FirstFeature()
+        except Exception:
+            return 0
+        while current is not None and count < 5000:
+            count += 1
+            try:
+                current = current.GetNextFeature()
+            except Exception:
+                break
+        return count
+
+    def rollback(self, count: int) -> None:
+        """Delete features added after ``count`` (used by an all-or-nothing batch)."""
+        guard = 0
+        while self.feature_count() > max(0, int(count)) and guard < 500:
+            guard += 1
+            try:
+                feature = self.doc.FeatureByPositionReverse(0)
+            except Exception as exc:
+                raise SolidWorksError(f"could not read the last feature for rollback: {exc}") from exc
+            if feature is None:
+                raise SolidWorksError("rollback could not find the last feature")
+            self.clear_selection()
+            try:
+                feature.Select2(False, 0)
+                self.ext.DeleteSelection2(0)
+            except Exception as exc:
+                raise SolidWorksError(f"rollback could not delete a feature: {exc}") from exc
+        if self.feature_count() > max(0, int(count)):
+            raise SolidWorksError("rollback did not reach the requested feature count")
+
+
+
