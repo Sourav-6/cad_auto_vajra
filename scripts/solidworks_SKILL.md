@@ -11,7 +11,8 @@ the run was started with the SolidWorks backend.
   - `XY` (Front): x = +X, y = +Y, normal = +Z.
   - `XZ` (Top): x = +X, y = -Z, normal = +Y.
   - `YZ` (Right): x = +Y, y = +Z, normal = +X.
-- `sketch.create.offset` moves the sketch along its normal in millimetres.
+- `sketch.create` takes `plane` (`XY`/`XZ`/`YZ`) and an optional `offset` in
+  millimetres along that plane's normal.
 - Feature values, sketch coordinates and `edges`/`faces` picks are always mm.
   The adapter converts to metres inside the COM boundary; never pass metres.
 

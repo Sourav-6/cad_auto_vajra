@@ -8,6 +8,7 @@ driven against that same fake document.
 import json
 import math
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -790,9 +791,14 @@ class EndToEndFakeComTests(unittest.TestCase):
 
     def setUp(self):
         self.com = FakeCom()
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
         self.session = api.SolidWorksSession(
             com=self.com, template='C:/templates/part.prtdot', timeout_s=5)
         self.srv = server.SolidWorksServer(session=self.session)
+
+    def tearDown(self):
+        self._tmp.cleanup()
 
     def call(self, tool, arguments=None):
         response = self.srv.handle({
@@ -804,6 +810,32 @@ class EndToEndFakeComTests(unittest.TestCase):
         if result.get('isError'):
             payload['_is_error'] = True
         return payload
+
+    def test_acceptance_box_through_mcp(self):
+        self.assertTrue(self.call('new_design', {})['ok'])
+        batch = self.call('batch', {'commands': [
+            {'command': 'sketch.create', 'params': {'plane': 'XY', 'name': 'BoxSketch'}},
+            {'command': 'sketch.rectangle.center', 'params': {'center': [0, 0], 'corner': [20, 15]}},
+            {'command': 'sketch.solve', 'params': {}},
+            {'command': 'sketch.finish', 'params': {}},
+            {'command': 'solid.extrude', 'params': {'distance': 20, 'operation': 'new',
+                                                   'name': 'Box'}},
+        ]})
+        self.assertTrue(batch['ok'], batch)
+        extrusion = self.com.log.args_for('FeatureExtrusion3')[0]
+        self.assertAlmostEqual(extrusion[5], 0.02)  # 20 mm -> 0.02 m
+
+        measured = self.call('measure', {})
+        self.assertTrue(measured['closed'])
+        self.assertAlmostEqual(measured['total']['volume_mm3'], 24000.0)
+        self.assertEqual(measured['total']['body_count'], 1)
+
+        saved = self.call('save', {'path': str(self.root / 'box.sldprt')})
+        self.assertTrue(saved['ok'], saved)
+        self.assertTrue(saved['path'].endswith('box.sldprt'))
+        exported = self.call('export', {'path': str(self.root / 'box.step')})
+        self.assertTrue(exported['ok'], exported)
+        self.assertTrue(exported['path'].endswith('box.step'))
 
     def test_parametric_plate_batch_over_mcp(self):
         self.assertTrue(self.call('new_design', {})['ok'])

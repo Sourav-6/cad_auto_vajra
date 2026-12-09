@@ -406,6 +406,8 @@ Acceptance: default requests are unchanged; all existing tests pass; selecting
 - [x] Bridges: backend-aware skill doc, logs, disable SolidCraft CLI measure fallback.
   Codex ACP + SolidWorks is blocked with an explicit M3 message until its prompt is ported.
 - [x] Fake COM model + translator/MCP tests.
+- [x] Acceptance case 1 exercised through the fake COM stack: 40 × 30 × 20 box → 24,000 mm³,
+  1 closed body, `.sldprt` and `.step` paths returned.
 - [ ] Real COM smoke on a SolidWorks machine (blocked on hardware).
 
 Scaffolding note (2026-12-09): start with contract/registry/fake-COM layer so tests run
@@ -481,7 +483,7 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 |---|---|---|---|
 | M0 Baseline | In progress | 2026-12-09 | D1/D4/D6 accepted; designer list mapped (7.1); baseline 45 tests pass; machine probe: pywin32/SolidWorks not installed here; D2/D3/D5/D11/D12+benchmarks pending |
 | M1 Kernel plumbing | Done | 2026-12-09 | `376cf64`; 45 tests pass; solidworks-without-adapter verified clear error |
-| M2 Adapter core | In progress | 2026-12-09 | `ea57918`, `495ca51`, `cfb4bb8`: adapter, translator, MCP server, backend-aware bridge/UI, fake-COM tests (80 pass); real COM smoke pending SolidWorks machine |
+| M2 Adapter core | In progress | 2026-12-09 | `ea57918`, `495ca51`, `cfb4bb8`: adapter, translator, MCP server, backend-aware bridge/UI, fake-COM tests (81 pass, box acceptance case included); real COM smoke pending SolidWorks machine |
 | M3 W1–W3 / Codex | Not started | — | — |
 | M3.5 Surface wave | Not started | — | Gated by D11/D12 |
 | M4 Assemblies / editing | Not started | — | Gated by D3 |
@@ -600,3 +602,7 @@ Regression:
   Codex ACP and Blueprint for the SolidWorks kernel. Bridge tests assert `.sldprt` artifacts and
   `backend` in the checkpoint. 80 tests pass (measure/batch metric compatibility
   included). Real COM smoke still pending a SolidWorks machine.
+- 2026-12-09 — M2 acceptance case 1 replayed without SolidWorks: 40 × 30 × 20 box over the MCP
+  interface measures 24,000 mm³ as one closed body and returns `.sldprt`/`.step` targets; the
+  skill doc's sketch-offset wording now matches the registered `sketch.create` argument. 81
+  tests pass. Case 2 (dimensioned plate with holes and a fillet) still needs real COM.
