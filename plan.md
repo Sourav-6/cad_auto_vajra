@@ -1,7 +1,8 @@
 # Plan — SolidWorks CAD backend for CAD Studio (Approach B)
 
-Status: Planning / awaiting implementation approval
+Status: Design approved; M2 not started
 Created: 2026-12-08
+Branch: `feat/solidworks` (from `feat/api` at `eec1584`)
 Baseline commit: `381e4e2` (merge of `sfeatures` into `feat/api`)
 Plan file: `plan.md` (repository root)
 
@@ -39,7 +40,7 @@ In scope:
 - Backend (kernel) selection: `solidcraft` | `solidworks`, per build and per session.
 - A new MCP stdio server that drives SolidWorks through its COM API.
 - Phase-1 modeling subset: primitives, sketch-based extrude/revolve/cut, holes, fillet,
-  chamfer, parameters, measure, save/export.
+  chamfer, parameters, measure, save/export; M3 adds the designer waves in section 7.
 - Verification with the existing `measure` contract (`volume_mm3`, `bodies[].closed`).
 - A command registry that makes post-Phase-1 feature expansion additive (section 8).
 - Status reporting, tests, docs, and a smoke runbook.
@@ -48,8 +49,9 @@ Out of scope (for v1):
 
 - Rewriting the existing SolidCraft engine or the Blueprint synthesizer.
 - Running SolidWorks headless / as a service (SolidWorks requires an interactive desktop).
-- Full SolidWorks feature coverage (e.g. lofts, sweeps, sheet metal, surfacing) — unsupported
-  commands must fail explicitly and surface as `review_required`.
+- Full SolidWorks feature coverage (sheet metal, weldments, 2D drawings, freeform) —
+  unsupported commands must fail explicitly and surface as `review_required`. Sweeps, lofts,
+  ribs and surfacing land in M3/M3.5 (section 7), not v1.
 - Cloud / 3DEXPERIENCE / PDM integration.
 
 ---
@@ -84,6 +86,8 @@ Invariants:
 3. The bridge (not the model) owns `new_design`, `open`, `save`, `export`.
 4. Unsupported geometry reports an error; it is never silently approximated.
 5. The API key and any credentials never reach checkpoints, logs, or the browser.
+6. Surface bodies are never counted as closed solid bodies (D11); freeform is unsupported
+   by design (section 7.3).
 
 ---
 
@@ -94,13 +98,15 @@ Invariants:
 | D1 | Blueprint + SolidWorks support | Defer to M4; grey out the combination in the UI until then | Accepted |
 | D2 | Native artifacts | Save `.sldprt` and also export `.step` | Open |
 | D3 | Assemblies | M4, not v1 | Open |
-| D4 | Target SolidWorks version | One primary version, detected and logged; other versions best-effort | Open (user will confirm) |
+| D4 | Target SolidWorks version | SolidWorks 2026; detected and logged, other versions best-effort | Accepted (2026-12-09) |
 | D5 | Picking style | Coordinate picks via `SelectByRay` first; persistent IDs later | Open |
 | D6 | Kernel default | `CAD_BACKEND=solidcraft` env default; per-session override from the UI | Accepted |
 | D7 | Adapter transport | MCP stdio server (reuses `_MCPProcess` and both bridges) | Proposed |
 | D8 | Units boundary | mm/deg in the system; m/rad only inside `solidworks_api.py` | Proposed |
 | D9 | Capability manifest | Adapter version + SolidWorks version + command tiers recorded in `session.json`, checkpoint, and `/api/status` | Proposed |
 | D10 | Post-Phase-1 expansion | Command registry + designer-intake priority; cheap/medium tiers in M3–M4, expensive tiers opt-in | Proposed |
+| D11 | Surface verification | Surface bodies reported separately (`surfaces:[{kind, area_mm2}]`, never `closed`); at least one closed solid required for acceptance | Proposed (user) |
+| D12 | Surfacing intent | Decide whether surfacing is agent modeling from drawings or manual repair of imported STEP; gates M3.5 | Open (user) |
 
 Mark a decision as `Accepted` or `Rejected` when confirmed; do not implement against an
 undecided item.
@@ -157,27 +163,102 @@ Model-facing:
 Error convention: `{content:[{type:"text", text:"ERROR: <reason>"}], isError:true}`.
 
 `measure` must match the SolidCraft JSON shape exactly so `_scan_measure_metrics`,
-metrics SSE events, and `validation.json` need no changes.
+metrics SSE events, and `validation.json` need no changes. Solid bodies stay in `bodies`
+with `closed`; surface bodies, when D11 enables them, appear in a separate
+`surfaces:[{kind, area_mm2}]` list and are never reported as closed.
 
 ---
 
-## 7. Phase-1 command subset
+## 7. Designer intake and command waves
 
-| Command | SolidWorks mapping |
-|---|---|
-| `solid.box` | plane select → `CreateCornerRectangle` → `FeatureExtrusion3` (`operation: cut` → `FeatureCut4`) |
-| `solid.cylinder` | `CreateCircleByRadius` + extrude/cut |
-| `sketch.create/line/circle/rectangle/finish` | `SketchManager.InsertSketch`, `CreateLine`, `CreateCircleByRadius`, `CreateCornerRectangle` |
-| `solid.extrude` / `solid.revolve` | `FeatureExtrusion3` / `FeatureRevolve2` |
-| `solid.hole` | Hole Wizard or circle sketch + `FeatureCut4` |
-| `solid.fillet` / `solid.chamfer` | `FeatureFillet3` / `InsertFeatureChamfer` after `SelectByRay` |
-| `parameters.add` / `parameters.change` | equation manager / `SetSystemValue3` |
-| `measure` | mass property, part box, `GetBodies2`, body type |
+The designer's SolidWorks 2026 tool list (received 2026-12-09) is a UI-menu inventory, not a
+frequency ranking: surface tools first, then sketch tools, then features. It settles D4 and
+sets command priority, but not the benchmark set or how often each tool is used.
+
+The list maps almost entirely onto command ids that SolidCraft already exposes: 1,026 commands
+are reported by `engine.commands`, including 44 `solid.*`, 24 `surface.*`, 162 `sketch.*` and
+25 `construct.*`. The SolidWorks adapter therefore **translates existing command ids**; it does
+not introduce a new command language or MCP tool. That keeps the contract in section 6 and the
+registry model in section 8 intact.
+
+### 7.1 Designer tool → command mapping
+
+Sketch tools:
+
+| Designer tool | Command id | Tier | Verified by |
+|---|---|---|---|
+| Sketch | `sketch.create` / `sketch.finish` | C | dof 0, `sketch.inspect` |
+| Smart Dimension | `sketch.draw.dimensioned`, `sketch.dimension` | C | dof 0 |
+| Line / Circle / Spline | `sketch.line`, `sketch.circle.center`, `sketch.spline.*` | C / C / M | dof 0 |
+| Convert / Offset / Mirror Entities | `sketch.project`, `sketch.offset`, `sketch.mirror` | C | region count |
+| Linear Sketch Pattern | `sketch.pattern.rectangular` | C | region count |
+| Trim / Move Entities | `sketch.trim`, `sketch.move` | C | `sketch.inspect` |
+| Relations, Quick Snaps, Rapid Sketch | `sketch.constraint.*`, `sketch.auto_constrain` | C | dof 0, `errors: []` |
+| Repair Sketch | `sketch.solve`, `sketch.repair_link` | M | dof 0 |
+| Instant2D, Shaded Sketch Contours | no command (UI behavior) | — | outcome only |
+
+Features:
+
+| Designer tool | Command id | Tier | Verified by |
+|---|---|---|---|
+| Extruded Boss/Base | `solid.extrude` | M2 | volume delta |
+| Extruded Cut | `solid.extrude {operation:"cut"}` | M2 | volume delta |
+| Revolved Boss/Cut | `solid.revolve` (join/cut) | C | volume delta |
+| Hole Wizard | `solid.hole` (simple/counterbore/countersink/clearance) | M | volume delta + cylinder axis |
+| Fillet / Chamfer | `solid.fillet`, `solid.chamfer` | C | face count delta |
+| Linear Pattern | `solid.pattern.rectangular` | C | body/face count |
+| Mirror | `solid.mirror` | C | body count |
+| Draft | `solid.draft` | C | volume delta, draft angle |
+| Shell | `solid.shell` | C | volume delta |
+| Rib | `solid.rib` | M | volume delta |
+| Wrap | `solid.emboss` | E | area + face count (fragile) |
+| Intersect | `solid.combine {operation:"intersect"}` | C | body count |
+| Reference Geometry | `construct.plane.*`, `construct.axis.*`, `construct.point.*` | C | feature tree |
+| Curves | `sketch.project`, `sketch.equation_curve`, `solid.coil` | M | feature tree |
+| Swept Boss/Cut | `solid.sweep` | M | volume delta |
+| Lofted Boss/Cut | `solid.loft` | E | volume delta |
+| Boundary Boss/Cut | `solid.boundary_fill` | E | volume delta |
+| Instant3D | no command (direct-edit UI) | — | via `timeline.edit` / parameters |
+
+Surface tools:
+
+| Designer tool | Command id | Tier | Verified by |
+|---|---|---|---|
+| Extruded / Revolved Surface | `surface.extrude`, `surface.revolve` | M | area + face count |
+| Swept / Lofted / Boundary / Filled Surface | `surface.sweep`, `surface.loft`, `surface.boundary`, `surface.patch` | E | area + face count |
+| Planar Surface | `surface.patch` on a closed loop | M | area |
+| Offset / Extend / Trim / Untrim / Ruled Surface | `surface.offset`, `surface.extend`, `surface.trim`, `surface.untrim`, `surface.ruled` | M–E | area + face count |
+| Fillet (surface) | `surface.fillet` | M | face count |
+| Delete Face / Replace Face | `solid.remove`, `solid.replace_face` | M | face count |
+| Knit Surface | `surface.stitch` (+ `surface.thicken`) | C | closed check → volume |
+| Reference Geometry / Curves | `construct.*`, `sketch.*` (as above) | C–M | feature tree |
+| Freeform | `form.surface`, `form.prototype.*` | W5 | not deterministically verifiable |
+
+### 7.2 Build order (designer priority, cheap first)
+
+- **W1 Sketch** (used by every part): lines, circles, rectangles, arcs, points, dimensions,
+  relations, auto-constrain, dof-0 solve. Without a solid sketch layer nothing above it is
+  reliable.
+- **W2 Prismatic** (M2 exit): extrude join/cut/through-all, revolve, holes, fillet, chamfer,
+  shell, rectangular/circular pattern, mirror, draft, combine intersect, reference geometry.
+- **W3 Medium** (M3): sweep, loft, rib, emboss, offset/replace/split face, thread/coil, curves,
+  splines.
+- **W4 Surfacing** (M3.5, gated by D11 and D12): knit/stitch and thicken first, then
+  extrude/revolve surface, planar, offset, extend, trim, fillet, delete/replace face; lofted,
+  boundary and filled last.
+- **W5 Freeform**: unsupported by design (section 7.3).
+
+### 7.3 Unsupported and no-command entries
+
+- **Freeform** (`form.surface`, `form.prototype.*`) is a push-pull cage with no deterministic
+  description and no volume check. The adapter returns
+  `ERROR: freeform is not supported by the SolidWorks backend` and the job surfaces as
+  `review_required`. It is never approximated, now or later.
+- **UI mechanics** need no command: Instant2D, Shaded Sketch Contours, Quick Snaps and Rapid
+  Sketch (auto-constrain), Display/Delete Relations (constraint + inspect), Instant3D
+  (parameters / `timeline.edit`). The adapter implements the outcome, not the UI tool.
 
 Anything else → explicit `ERROR: command ... is not supported by the SolidWorks backend`.
-
-The subset is deliberately small; section 8 defines how it grows after Phase 1 without
-touching the MCP contract, the server, or the UI.
 
 ---
 
@@ -230,9 +311,10 @@ def fillet(sw, params):
 
 | Tier | Commands | Effort | Gate |
 |---|---|---|---|
-| Cheap | extrude cut/join variants, chamfer, shell, linear/circular pattern, mirror, parameters/equations, sketch relations | Low — same sketch/extrude/selection mechanics | Designer intake says it is frequent; fake-COM test + real-SW smoke |
-| Medium | Hole Wizard, revolved cut, swept cut with a supplied path, configurations, materials/custom properties | Medium — feature data objects, selection marks | Sample part exists; measure delta verified |
-| Expensive | loft, boundary, sheet metal, weldments, surfacing, 2D drawings, mates | High — new document types, version-specific APIs, weak automated verification | Explicit decision + a benchmark part that cannot be built without it |
+| Cheap | W1 sketch suite, cut/join extrude variants, revolve, chamfer, shell, patterns, mirror, draft, combine intersect, reference geometry, sketch relations | Low — same sketch/extrude/selection mechanics | Designer intake says it is frequent; fake-COM test + real-SW smoke |
+| Medium | Hole Wizard, swept cut/boss, rib, offset/replace/split face, curves/splines, emboss, configurations, materials/custom properties | Medium — feature data objects, selection marks | Sample part exists; measure delta verified |
+| Expensive | loft, boundary, surfacing (W4), sheet metal, weldments, 2D drawings, mates | High — new document types, version-specific APIs, weak automated verification | Explicit decision + a benchmark part that cannot be built without it |
+| Unsupported | freeform (W5) | — | No deterministic description or verification; always `review_required` |
 
 Expansion order comes from the designer intake (frequency × value ÷ API effort), not from
 API convenience. See section 9 (M3/M4) for when the waves land.
@@ -253,6 +335,8 @@ API convenience. See section 9 (M3/M4) for when the waves land.
 
 - Never add a command that cannot be verified by `measure`, a topology check, or a
   feature-tree inspection.
+- Surfaces are verified by area, face count and a knit-to-closed-solid check; a surface-only
+  body never counts as a closed body (D11).
 - Prefer several verified cheap commands over one unverifiable expensive one.
 - Keep expensive tiers opt-in per backend config, so a pilot does not silently depend on
   half-supported sheet metal or lofts.
@@ -260,20 +344,44 @@ API convenience. See section 9 (M3/M4) for when the waves land.
 - Existing commands keep their names, params, and result shapes; breaking one requires a
   manifest version bump and a checkpoint-compatibility note.
 
+### 8.6 Benchmark set
+
+`PracticeSolids/PracticeProblems_ALL` is already a tiered ladder aligned with the designer
+list, so it is the M0 benchmark source rather than a new set of parts:
+
+| Level | Covers | Used by |
+|---|---|---|
+| 01–03 | basic sketch, end conditions, global variables, sketch patterns | W1 |
+| 04 | extrude cut, fillet, chamfer | M2 exit |
+| 05–07 | reference geometry, revolve, feature patterns | W2 |
+| 08, 11–14 | sweep, Hole Wizard, draft, shell, rib | W2–W3 |
+| 09, 17 | assemblies and mates | M4 |
+| 10, 18 | CSWA / CSWP exam level | M3 acceptance |
+
+For each chosen benchmark, record the source PDF, a reference model (`.sldprt`, or an approved
+STEP from `output/`), expected volume, bounding box and mass. A command is "supported" only
+when its benchmark part builds and measures within 2%.
+
 ---
 
 ## 9. Milestones and acceptance criteria
 
 ### M0 — Baseline and decisions
 
-- [ ] Confirm D1–D6, D9, D10.
-- [ ] Record baseline: `381e4e2`, 27 tests passing, API + SolidCraft E2E = box 24,000 mm3.
-- [ ] Confirm target SolidWorks version and template paths on the build machine.
-- [ ] Confirm `pywin32` installs and `Dispatch("SldWorks.Application")` works.
-- [ ] Designer intake: top features by frequency/value, 5–10 benchmark parts + reference models.
-- [ ] Store the benchmark set (drawings + expected volume/bbox) for M2–M4 acceptance.
+- [x] Confirm D1, D4, D6.
+- [ ] Confirm D2, D3, D5, D9, D10, D11, D12.
+- [x] Designer intake received: SolidWorks 2026 tool list, mapped in section 7.1.
+- [ ] Frequency weighting: which listed tools are needed per drawing vs manual repair.
+- [ ] Record baseline: `381e4e2` / `eec1584`, 45 tests passing, API + SolidCraft E2E =
+      box 24,000 mm3.
+- [ ] Confirm SolidWorks 2026 version string and template paths (MMGS part template).
+- [ ] Confirm `pywin32` installs and `Dispatch("SldWorks.Application")` works under the
+      interactive desktop session; note any modal dialog that can block the STA worker.
+- [ ] Select 5–10 benchmark parts from `PracticeSolids` (section 8.6) with reference model,
+      expected volume, bbox and mass.
 
-Acceptance: decisions table filled in; a minimal COM attach script runs on the target machine.
+Acceptance: decisions table filled in; a minimal COM attach script runs on the target machine;
+the benchmark set is recorded.
 
 ### M1 — Kernel plumbing (no SolidWorks geometry yet)
 
@@ -292,29 +400,53 @@ Acceptance: default requests are unchanged; all existing tests pass; selecting
 
 - [ ] `solidworks_api.py`: STA worker, attach/launch, templates, unit conversion, selection,
   measure, save/export, exit; per-call timeouts.
-- [ ] `solidworks_commands.py`: phase-1 subset translation.
+- [ ] `solidworks_commands.py`: W1/W2 subset translation (sections 7.1–7.2).
 - [ ] `solidworks_mcp_server.py`: protocol, tool schemas, dispatch, error convention.
 - [ ] Bridges: backend-aware skill doc, logs, disable SolidCraft CLI measure fallback.
 - [ ] Fake COM model + translator/MCP tests.
 
-Acceptance: API + SolidWorks builds a 40 x 30 x 20 mm box:
-`.sldprt` + `.step` exist, `measure` = 24,000 mm3, 1 closed body, SSE metrics/usage,
-stop works, checkpoint resumes, checkpoint contains no key.
+Acceptance: API + SolidWorks builds two models:
+1. a 40 x 30 x 20 mm box — `.sldprt` + `.step` exist, `measure` = 24,000 mm3, 1 closed body,
+   SSE metrics/usage, stop works, checkpoint resumes, checkpoint contains no key;
+2. a dimensioned plate with 4 holes and a fillet — sketch dimensions/relations solve at dof 0,
+   and the cut and fillet each change the measured volume/face count as computed.
 
-### M3 — Feature depth and Codex
+The box proves the protocol; the plate proves sketch → extrude → cut → fillet.
 
-- [ ] Arc/rounded rectangle sketches, cut/join extrude, revolve, holes, fillet, chamfer.
+### M3 — Designer waves W1–W3 and Codex
+
+- [ ] W1 sketch suite (section 7.2): lines, circles, rectangles, arcs, dimensions, relations,
+      auto-constrain, dof-0 solve.
+- [ ] W2 prismatic suite: revolve, hole types (Hole Wizard), chamfer, shell, patterns, mirror,
+      draft, combine intersect, reference geometry.
+- [ ] W3 medium suite: sweep, loft, rib, emboss, offset/replace/split face, curves, splines.
 - [ ] Command registry + capability manifest implemented (section 8); `list_commands` generated.
-- [ ] First expansion wave ordered by the designer intake (cheap tier).
 - [ ] `inspect_design`, `body_topology`, `list_commands`, `describe_command`, `skill_reference`.
 - [ ] `modeling_SKILL_SOLIDWORKS.md`.
 - [ ] Codex ACP + SolidWorks path.
-- [ ] Unsupported feature → `review_required` with a specific finding.
+- [ ] Unsupported feature → `review_required` with a specific finding; freeform always.
 
-Acceptance: a bracket/plate drawing builds with labeled dimensions; volume compared to
-expected within 2%; review-required path exercised.
+Acceptance: benchmark parts from `PracticeSolids` (section 8.6) build with labeled dimensions;
+volume within 2% of the reference; review-required path exercised (freeform).
+
+### M3.5 — Surface wave (gated)
+
+- [ ] Resolve D11 (surface verification) and D12 (surfacing intent) before starting.
+- [ ] `surface.stitch` + `surface.thicken` first: a knit-and-thicken path that ends in a closed
+      solid with a measurable volume.
+- [ ] `surface.extrude` / `surface.revolve`, planar (`surface.patch`), offset, extend, trim,
+      fillet, delete/replace face.
+- [ ] `surface.sweep` / `surface.loft` / `surface.boundary`, `surface.untrim` / `surface.ruled`
+      last.
+- [ ] Surface bodies reported separately (D11), never counted as closed.
+- [ ] If D12 says surfacing is repair work: open `.step`, heal, knit, thicken.
+
+Acceptance: a benchmark surface part knits to a closed solid and measures within 2% of the
+reference; a surface-only body reports area, not volume, and validation passes with it flagged.
 
 ### M4 — Assemblies and editing
+
+Gate: D3 (assemblies are needed) and D2 (`.sldasm` artifact) confirmed.
 
 - [ ] Assembly template, `AddComponent5`, mates, `.sldasm` save/export.
 - [ ] `parameters.change` / `timeline.edit` rebuild without topology loss.
@@ -339,11 +471,12 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 
 | Milestone | State | Last update | Evidence |
 |---|---|---|---|
-| M0 Baseline | In progress | 2026-12-09 | D1/D6 accepted; designer intake pending |
+| M0 Baseline | In progress | 2026-12-09 | D1/D4/D6 accepted; designer list mapped (section 7.1); D2/D3/D5/D11/D12 and benchmarks pending |
 | M1 Kernel plumbing | Done | 2026-12-09 | `376cf64`; 45 tests pass; solidworks-without-adapter verified clear error |
 | M2 Adapter core | Not started | — | — |
-| M3 Feature depth / Codex | Not started | — | — |
-| M4 Assemblies / editing | Not started | — | — |
+| M3 W1–W3 / Codex | Not started | — | — |
+| M3.5 Surface wave | Not started | — | Gated by D11/D12 |
+| M4 Assemblies / editing | Not started | — | Gated by D3 |
 | M5 Hardening / docs | Not started | — | — |
 
 State values: `Not started`, `In progress`, `Blocked`, `Done`.
@@ -353,9 +486,10 @@ Evidence: commit hash, test output, E2E artifact path.
 
 | Tier | Planned commands | State | Evidence |
 |---|---|---|---|
-| Cheap | cut/join extrude variants, chamfer, shell, patterns, mirror, equations, sketch relations | Not started | — |
-| Medium | Hole Wizard, revolved/swept cut, configurations, materials/custom properties | Not started | — |
-| Expensive | loft, boundary, sheet metal, weldments, surfacing, drawings, mates | Not started | — |
+| Cheap (W1–W2) | sketch suite, cut/join extrude variants, revolve, chamfer, shell, patterns, mirror, draft, combine intersect, reference geometry, sketch relations | Not started | — |
+| Medium (W3) | Hole Wizard, sweep, rib, emboss, offset/replace/split face, curves, configurations, materials/custom properties | Not started | — |
+| Expensive (W4) | loft, boundary, surfacing, sheet metal, weldments, drawings, mates | Not started | Gated by D11/D12 |
+| Unsupported | freeform | Closed by design | Section 7.3 |
 
 Each command is only marked supported when its definition of done (section 8.4) is complete.
 
@@ -367,12 +501,14 @@ Unit (no SolidWorks):
 
 - Translator: command order, unit conversion, operation join/cut, unsupported commands.
 - MCP server: tool list, dispatch, `measure` contract, save/export, error convention.
+- Surface contract (D11): `surfaces` reported separately, never counted as `closed`.
 - Fake COM object injected in place of `solidworks_api.SolidWorksApp`.
 - Server: kernel args, session persistence, SSE query parsing, status shape.
 
 Integration (machine with SolidWorks):
 
-- `scripts/smoke_solidworks.py`: create box, measure, save, reopen.
+- `scripts/smoke_solidworks.py`: create box, measure, save, reopen; build the M2 plate and
+  check the volume/face-count deltas.
 - API engine + SolidWorks E2E with a local fake OpenAI endpoint (same pattern as the existing
   `tests/test_api_agent_bridge.py` E2E).
 - Codex engine + SolidWorks E2E.
@@ -380,7 +516,7 @@ Integration (machine with SolidWorks):
 
 Regression:
 
-- `python -m unittest discover -s tests` must stay green (currently 27 tests).
+- `python -m unittest discover -s tests` must stay green (currently 45 tests).
 - SolidCraft E2E (API backend) must remain 24,000 mm3 / 1 closed body.
 
 ---
@@ -399,19 +535,26 @@ Regression:
 | Existing SolidCraft regressions | Kernel defaults to solidcraft; full regression suite before merge |
 | Expansion scope creep | Registry + tiers + per-command definition of done; only verified commands are marked supported |
 | Silent half-supported features | Expensive tiers opt-in; unsupported parameters return specific errors |
+| Designer tool list read as a build spec | Treated as a priority signal only; mapped to command ids (section 7.1); benchmarks decide support |
+| Surface bodies counted as solids | D11 separate `surfaces` list; validation requires at least one closed solid |
+| Freeform expected because it is on the list | Declared unsupported by design (section 7.3); returns `review_required` |
+| Sketch layer too thin for designer parts | W1 is the first wave; every later wave depends on dof-0 sketches |
 
 ---
 
 ## 13. Working rules for implementation
 
 1. Do not change SolidCraft behavior; all new behavior is behind `kernel=solidworks`.
-2. Keep the MCP tool names and `measure` shape identical between kernels.
+2. Keep the MCP tool names and `measure` shape identical between kernels; surface bodies go in
+   the D11 `surfaces` list, never in `bodies`.
 3. Every geometry step must be verified with `measure`; a cut that leaves volume unchanged
    has missed.
 4. Convert units only at the COM boundary (mm/deg in, m/rad out).
 5. Never store keys or secrets in checkpoints, sessions, or logs.
 6. Update the progress tracker and append to the change log after each milestone.
 7. Run `python -m unittest discover -s tests` and the relevant E2E before marking done.
+8. Freeform and any other unverifiable command is refused with a specific error; it is never
+   approximated or silently downgraded.
 
 ---
 
@@ -426,3 +569,9 @@ Regression:
   `solidworks` status probe, backend persistence in sessions/API checkpoints, kernel-aware
   stream/build handling, UI kernel control + status pill + labels, and
   `tests/test_solidworks_backend.py` (45 tests pass). D1 and D6 accepted.
+- 2026-12-09 — Designer intake received (SolidWorks 2026 tool list); D4 accepted. Section 7
+  replaced with the designer-to-command mapping and waves W1–W5; added D11 (surface
+  verification) and D12 (surfacing intent); M2 acceptance gained the plate model; M3 re-scoped
+  to W1–W3; M3.5 surface wave added; freeform declared unsupported; benchmark source set to
+  `PracticeSolids` (section 8.6).
+- 2026-12-09 — Plan moved to branch `feat/solidworks` (from `feat/api` at `eec1584`).
