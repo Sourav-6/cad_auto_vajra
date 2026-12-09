@@ -171,6 +171,20 @@ class ApiConfigTests(unittest.TestCase):
         self.assertIn('drawing', json.dumps(cleaned))
 
 
+    def test_system_prompt_switches_kernel_docs(self):
+        solidcraft = api_agent_bridge._system_prompt({'include_reference': True}, 'solidcraft')
+        self.assertIn('SOLIDCRAFT MODELING SKILL', solidcraft)
+        self.assertIn('SolidCraft through the provided MCP tools', solidcraft)
+        self.assertIn('`.sc`', solidcraft)
+
+        solidworks = api_agent_bridge._system_prompt({'include_reference': True}, 'solidworks')
+        self.assertIn('SOLIDWORKS MODELING SKILL', solidworks)
+        self.assertIn('SolidWorks 2026 through the provided MCP tools', solidworks)
+        self.assertIn('`.sldprt`', solidworks)
+        self.assertNotIn('SolidCraft through the provided MCP tools', solidworks)
+        self.assertNotIn('`screenshot`', solidworks)
+
+
 class ApiBuildTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -203,7 +217,7 @@ class ApiBuildTests(unittest.TestCase):
             'API_PARTIAL_SAVE': '0',
         }
 
-    def _build(self, cancel_event=None, on_event=None):
+    def _build(self, cancel_event=None, on_event=None, backend=''):
         return api_agent_bridge.build_with_api(
             prompt='Make a 100 mm cube',
             sc_path=self.root / 'part.sc',
@@ -214,6 +228,7 @@ class ApiBuildTests(unittest.TestCase):
             on_event=on_event,
             api_model='fake-model',
             cancel_event=cancel_event,
+            backend=backend,
         )
 
     def test_build_executes_tools_saves_and_validates(self):
@@ -243,6 +258,19 @@ class ApiBuildTests(unittest.TestCase):
 
         checkpoint_text = (self.root / 'job' / 'checkpoint.json').read_text(encoding='utf-8')
         self.assertNotIn('test-key', checkpoint_text)
+
+    def test_solidworks_backend_writes_sldprt_and_records_kernel(self):
+        with mock.patch.dict(os.environ, self._env(), clear=False), \
+                mock.patch.object(api_agent_bridge, 'drawing_evidence', None), \
+                mock.patch.object(api_agent_bridge, '_prepare_multi_drawing_context', None):
+            result = self._build(backend='solidworks')
+
+        self.assertTrue(result['ok'], result)
+        self.assertTrue((self.root / 'part.sldprt').is_file())
+        self.assertFalse((self.root / 'part.sc').is_file())
+        checkpoint = json.loads((self.root / 'job' / 'checkpoint.json').read_text(encoding='utf-8'))
+        self.assertEqual(checkpoint['backend'], 'solidworks')
+        self.assertTrue(str(checkpoint['sc_path']).endswith('.sldprt'))
 
     def test_cancel_returns_stopped_checkpoint(self):
         cancel_event = threading.Event()
