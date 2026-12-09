@@ -1950,7 +1950,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                         _write_session_name(job_dir, session_name)
                     _write_session_meta(job_dir, engine=engine, backend=kernel)
                 emit('started', {'build_id': build_id, 'engine': engine, 'backend': kernel, 'job_id': job_dir.name, 'resumed': bool(resume_job_dir)})
-                args, is_live, dest_desc = backend_args
+                args, is_live, dest_desc = backend_args, backend_live, backend_desc
                 emit('log', {'text': f'[API] Target {dest_desc} ({len(drawing_paths)} input file(s))', 'level': 'muted'})
 
                 res_api = api_agent_bridge.build_with_api(
@@ -2094,7 +2094,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                         _write_session_name(job_dir, session_name)
                     _write_session_meta(job_dir, engine=engine, backend=kernel)
                 emit('started', {'build_id': build_id, 'engine': engine, 'backend': kernel, 'job_id': job_dir.name, 'resumed': bool(resume_job_dir)})
-                args, is_live, dest_desc = backend_args
+                args, is_live, dest_desc = backend_args, backend_live, backend_desc
                 emit('log', {'text': f'[CODEX] Target {dest_desc} ({len(drawing_paths)} input file(s))', 'level': 'muted'})
 
                 codex_model = model if model and model.startswith('gpt-') else 'gpt-6.2-astra'
@@ -2311,7 +2311,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         emit('log', {'text': f'Compiled {len(feature_steps)} dynamic B-Rep operations into live stream', 'level': 'muted'})
         emit('stage', {'stage': 2, 'status': 'completed', 'label': f'{len(feature_steps)} Features Ready'})
 
-        args, is_live, dest_desc = backend_args
+        args, is_live, dest_desc = backend_args, backend_live, backend_desc
 
         emit('stage', {'stage': 3, 'status': 'in-progress', 'label': f'Streaming to {dest_desc}'})
         emit('log', {'text': f'Connecting live interaction stream to {dest_desc}...', 'level': 'cherry'})
