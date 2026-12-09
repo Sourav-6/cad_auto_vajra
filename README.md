@@ -14,7 +14,7 @@ It starts the updated server on the first free local port from 8080 to 8090 and 
 
 ```powershell
 $env:API_KEY = "your_api_key"
-$env:API_MODEL = "gpt-6.2-astra" # optional
+$env:API_MODEL = "gpt-4.1-mini" # optional; can also be selected/typed in the UI
 python frontend/server.py
 ```
 
@@ -41,12 +41,12 @@ The **Engine** selector offers three build modes:
 - **Codex ACP** — the `codex-acp` agent driving the SolidCraft MCP server.
 - **API** — any OpenAI-compatible Chat Completions endpoint driving the SolidCraft MCP server through tool calling. The agent reads the drawing evidence, builds with `batch`, verifies with `measure`, and streams logs, metrics, and usage over SSE exactly like the Codex engine.
 
-The API engine keeps its endpoint, key, and default model on the server; the browser only picks a model. Configure it through environment variables before starting the server:
+The API engine keeps its endpoint and key on the server; the model is user-selectable in the browser (and can also be prefilled via env). Configure it through environment variables before starting the server:
 
 ```powershell
 $env:API_BASE_URL = "https://openrouter.ai/api/v1"   # or Azure/vLLM/LM Studio, etc.
 $env:API_KEY      = "your_api_key"
-$env:API_MODEL    = "anthropic/claude-sonnet-4.5"   # default model shown in the UI
+$env:API_MODEL    = "google/gemini-2.5-pro"          # optional default/prefill
 python frontend/server.py
 ```
 
@@ -54,7 +54,7 @@ python frontend/server.py
 | --- | --- | --- |
 | `API_BASE_URL` (or `OPENAI_BASE_URL`) | `https://api.openai.com/v1` | Endpoint root; `/models` and `/chat/completions` are appended |
 | `API_KEY` (or `OPENAI_API_KEY`) | empty | Optional for local endpoints |
-| `API_MODEL` (or `OPENAI_CAD_MODEL`) | `gpt-6.2-astra` | Default model for the API engine |
+| `API_MODEL` (or `OPENAI_CAD_MODEL`) | empty | Optional default model (prefills UI); model can be typed/selected in the UI |
 | `API_CHAT_PATH` | `/chat/completions` | Override the chat path |
 | `API_KEY_HEADER` / `API_KEY_PREFIX` | `Authorization` / `Bearer ` | Auth header for non-Bearer gateways |
 | `API_EXTRA_HEADERS` | empty | JSON object of extra headers |

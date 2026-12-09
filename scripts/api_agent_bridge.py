@@ -29,7 +29,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = Path(__file__).resolve().parent
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
-DEFAULT_MODEL = "gpt-6.2-astra"
+DEFAULT_MODEL = ""  # User-selected; configure via API_MODEL/OPENAI_CAD_MODEL or pick in UI.
 
 try:  # Shared helpers already used by the Codex ACP engine.
     from codex_acp_bridge import (  # type: ignore
@@ -383,20 +383,28 @@ def _request_json(url: str, cfg: Dict[str, Any], timeout_s: float, payload: Opti
 
 
 _API_MODELS_CACHE: Optional[Dict[str, Any]] = None
+_API_MODELS_CACHE_KEY: Optional[str] = None
 
 
 def list_api_models(force_refresh: bool = False, timeout_s: float = 15) -> Dict[str, Any]:
     """List models from the configured OpenAI-compatible endpoint when possible."""
-    global _API_MODELS_CACHE
+    global _API_MODELS_CACHE, _API_MODELS_CACHE_KEY
     cfg = get_api_config()
-    if _API_MODELS_CACHE and not force_refresh:
+    cache_key = json.dumps({
+        "base_url": cfg.get("base_url"),
+        "chat_path": cfg.get("chat_path"),
+        "key_configured": bool(cfg.get("api_key")),
+        "default_model": cfg.get("model"),
+    }, sort_keys=True)
+    if _API_MODELS_CACHE and not force_refresh and _API_MODELS_CACHE_KEY == cache_key:
         return _API_MODELS_CACHE
+    _API_MODELS_CACHE_KEY = cache_key
     status = get_api_status()
     fallback = {
         **status,
         "ok": True,
-        "models": [{"value": cfg["model"], "name": cfg["model"]}],
-        "default_model": cfg["model"],
+        "models": ([{"value": cfg["model"], "name": cfg["model"]}] if cfg.get("model") else []),
+        "default_model": cfg.get("model") or "",
         "source": "default",
     }
     try:
@@ -412,11 +420,15 @@ def list_api_models(force_refresh: bool = False, timeout_s: float = 15) -> Dict[
                     models.append({"value": str(value), "name": str(value)})
         if models:
             models.sort(key=lambda item: item["value"].lower())
+            # Keep configured/default model (if any) but don't force a hardcoded one.
+            default_model = cfg.get("model") or ""
+            if default_model and not any(m["value"] == default_model for m in models):
+                default_model = ""
             result = {
                 **status,
                 "ok": True,
                 "models": models,
-                "default_model": cfg["model"],
+                "default_model": default_model,
                 "source": "live",
             }
             _API_MODELS_CACHE = result

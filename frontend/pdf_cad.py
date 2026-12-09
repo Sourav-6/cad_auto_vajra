@@ -20,7 +20,7 @@ MAX_AGENT_COMMANDS = 160
 MAX_AGENT_ATTEMPTS = 3
 JOBS = {}
 JOBS_LOCK = threading.Lock()
-MODEL = os.environ.get("API_MODEL") or os.environ.get("OPENAI_CAD_MODEL", "gpt-6.2-astra")
+MODEL = os.environ.get("API_MODEL") or os.environ.get("OPENAI_CAD_MODEL") or ""
 
 _number = {"type": ["number", "null"]}
 _point3 = {"type": ["array", "null"], "items": {"type": "number"}}
@@ -114,9 +114,12 @@ def request_plan(path, api_key=None, model=None):
     key = api_key or os.environ.get("API_KEY") or os.environ.get("OPENAI_API_KEY")
     if not key:
         raise RuntimeError("API_KEY is not configured for the web server.")
+    selected_model = (model or MODEL or "").strip()
+    if not selected_model:
+        raise RuntimeError("API model is not configured. Set API_MODEL or pass a model.")
     pdf_data = base64.b64encode(path.read_bytes()).decode("ascii")
     payload = {
-        "model": model or MODEL,
+        "model": selected_model,
         "instructions": INSTRUCTIONS,
         "input": [{"role": "user", "content": [
             {"type": "input_file", "filename": path.name,
@@ -385,7 +388,10 @@ def run_agent(pdf, job_dir, cli_path, update, api_post=_post_response):
                                             "overall_size_mm": {"type": ["array", "null"],
                                                                 "items": {"type": "number"}}},
                              "required": ["script_json", "overall_size_mm"]}}]
-    base = {"model": MODEL, "instructions": AGENT_INSTRUCTIONS,
+    selected_model = (MODEL or "").strip()
+    if not selected_model:
+        raise RuntimeError("API model is not configured. Set API_MODEL before using PDF conversion.")
+    base = {"model": selected_model, "instructions": AGENT_INSTRUCTIONS,
             "tools": tools, "parallel_tool_calls": False,
             "text": {"format": {"type": "json_schema", "name": "cad_agent_summary",
                                 "strict": True, "schema": FINAL_SCHEMA}}}

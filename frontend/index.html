@@ -1716,9 +1716,10 @@
 
             <div class="pace-group" id="apiModelGroup" style="display: none; flex-wrap: wrap; gap: 8px;">
               <span class="pace-caption">Model</span>
-              <select class="form-control input-mono" id="apiModelSelect" style="width: auto; padding: 4px 8px; font-size: 11.5px;">
-                <option value="">(server default)</option>
-              </select>
+              <input class="form-control input-mono" id="apiModelSelect" list="apiModelOptions"
+                placeholder="Type or select model id (e.g. gpt-4.1, google/gemini-2.5-pro)" spellcheck="false"
+                style="width: 260px; padding: 4px 8px; font-size: 11.5px;" />
+              <datalist id="apiModelOptions"></datalist>
 
               <button type="button" class="btn btn-sm" id="btnSyncApiOpts" onclick="loadApiOptions(true)" title="Sync models from the configured OpenAI-compatible endpoint">Sync</button>
               <span class="pace-caption" id="apiModelStatusText" style="font-size: 10.5px;">Checking API...</span>
@@ -2774,27 +2775,34 @@
           } else {
             statusText.innerText = 'API key missing';
           }
-          statusText.title = [data.base_url || '', data.model || ''].filter(Boolean).join(' · ');
+          statusText.title = [data.base_url || '', data.model || ''].filter(Boolean).join(' | ');
         }
-        if (data && data.ok && Array.isArray(data.models) && data.models.length > 0) {
+        if (data && data.ok) {
           apiCatalog = data;
-          const modelSel = document.getElementById('apiModelSelect');
-          if (modelSel) {
-            const prevModel = modelSel.value || data.default_model || '';
-            modelSel.innerHTML = '';
-            data.models.forEach(m => {
-              const opt = document.createElement('option');
-              opt.value = m.value;
-              opt.textContent = m.name || m.value;
-              if (m.description) opt.title = m.description;
-              modelSel.appendChild(opt);
-            });
-            modelSel.value = data.models.some(m => m.value === prevModel)
-              ? prevModel
-              : (data.default_model || data.models[0].value);
+          const modelInput = document.getElementById('apiModelSelect');
+          const modelList = document.getElementById('apiModelOptions');
+          if (modelInput) {
+            const prevModel = (modelInput.value || '').trim();
+            if (modelList) {
+              modelList.innerHTML = '';
+              (data.models || []).forEach(m => {
+                const opt = document.createElement('option');
+                opt.value = m.value;
+                opt.label = m.name || m.value;
+                modelList.appendChild(opt);
+              });
+            }
+            // Never overwrite a user-typed model; only prefill when empty and server provides a configured default.
+            if (!prevModel && data.default_model) {
+              modelInput.value = data.default_model;
+            }
           }
           if (forceRefresh) {
-            appendLog(`[API] Synced ${data.models.length} models from ${data.base_url || 'endpoint'} (${data.source || 'default'}).`, 'success');
+            const count = Array.isArray(data.models) ? data.models.length : 0;
+            const msg = count > 0
+              ? `[API] Synced ${count} models from ${data.base_url || 'endpoint'} (${data.source || 'live'}).`
+              : `[API] No model list returned by endpoint. Type a model id manually.${data.warning ? ' (' + data.warning + ')' : ''}`;
+            appendLog(msg, count > 0 ? 'success' : 'warning');
           }
         } else if (forceRefresh) {
           appendLog(`[API] ${(data && (data.error || data.warning)) || 'No models returned.'}`, 'warning');
@@ -3628,8 +3636,22 @@
       const activeModel = buildEngine === 'codex'
         ? (document.getElementById('codexModelSelect')?.value || 'gpt-6.2-astra')
         : buildEngine === 'api'
-          ? (document.getElementById('apiModelSelect')?.value || '')
+          ? ((document.getElementById('apiModelSelect')?.value || '').trim())
           : document.getElementById('modelSelect').value;
+      if (buildEngine === 'api' && !activeModel) {
+        showToast('Enter or select an API model first (then you can Sync to load options).', 'error');
+        appendLog('[API] No model selected. Type a model id (e.g. gpt-4.1, google/gemini-2.5-pro, gemini-2.5-pro).', 'warning');
+        const inp = document.getElementById('apiModelSelect');
+        if (inp) inp.focus();
+        btn.disabled = false;
+        btn.innerHTML = DEFAULT_BUILD_BTN_HTML;
+        if (stopBtn) {
+          stopBtn.style.display = 'none';
+          stopBtn.disabled = false;
+          stopBtn.innerHTML = DEFAULT_STOP_BTN_HTML;
+        }
+        return;
+      }
       const activeReasoning = buildEngine === 'codex'
         ? (document.getElementById('codexPowerSelect')?.value || 'high')
         : '';
@@ -3905,8 +3927,13 @@
       const activeModel = buildEngine === 'codex'
         ? (document.getElementById('codexModelSelect')?.value || 'gpt-6.2-astra')
         : buildEngine === 'api'
-          ? (document.getElementById('apiModelSelect')?.value || '')
+          ? ((document.getElementById('apiModelSelect')?.value || '').trim())
           : document.getElementById('modelSelect').value;
+      if (buildEngine === 'api' && !activeModel) {
+        showToast('Enter or select an API model first.', 'error');
+        appendLog('[API] No model selected. Type a model id before building.', 'warning');
+        return;
+      }
       const activeReasoning = buildEngine === 'codex'
         ? (document.getElementById('codexPowerSelect')?.value || 'high')
         : '';

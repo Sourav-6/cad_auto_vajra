@@ -14,6 +14,39 @@ import urllib.parse
 import urllib.request
 import uuid
 import threading
+
+
+def _load_dotenv_file(path):
+    """Load KEY=VALUE pairs from a .env file without overriding existing env vars."""
+    try:
+        env_path = Path(path)
+        if not env_path.is_file():
+            return False
+        for raw in env_path.read_text(encoding='utf-8').splitlines():
+            line = raw.strip()
+            if not line or line.startswith('#') or '=' not in line:
+                continue
+            name, value = line.split('=', 1)
+            name = name.strip()
+            if name.lower().startswith('export '):
+                name = name[7:].strip()
+            if not name:
+                continue
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+                value = value[1:-1]
+            if name not in os.environ:
+                os.environ[name] = value
+        return True
+    except Exception:
+        return False
+
+
+# Load workspace .env before importing modules that read env vars at import time.
+_SERVER_DIR = Path(__file__).resolve().parent
+for _dotenv_candidate in (_SERVER_DIR.parent / '.env', _SERVER_DIR / '.env'):
+    _load_dotenv_file(_dotenv_candidate)
+
 import pdf_cad
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -746,6 +779,9 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
     def handle_api_options(self, query=""):
         params = urllib.parse.parse_qs(query)
         force_refresh = params.get('refresh', ['0'])[0] in ('1', 'true', 'yes')
+        # Pick up .env edits even when the server is already running (does not override process env).
+        for _dotenv_candidate in (WORKSPACE_DIR / '.env', ROOT_DIR / '.env'):
+            _load_dotenv_file(_dotenv_candidate)
         if api_agent_bridge:
             import importlib
             importlib.reload(api_agent_bridge)
@@ -1086,7 +1122,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         filename = req.get('filename', '')
         selected_filenames = _parse_selected_filenames(filename, req.get('filenames'))
         custom_code = req.get('custom_code', '')
-        model = req.get('model', 'gpt-6.2-astra')
+        model = str(req.get('model', '') or '').strip()
         reasoning = req.get('reasoning', 'high')
         fast_mode = req.get('fast_mode', 'off')
         engine = str(req.get('engine', 'local')).strip().lower()
@@ -1109,6 +1145,16 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         try:
             t0 = time.time()
             if engine == 'api' and api_agent_bridge:
+                api_status = api_agent_bridge.get_api_status()
+                if not (api_status.get('available') or api_status.get('configured')):
+                    err = api_status.get('error') or 'API engine is not configured (set API_KEY or a custom API_BASE_URL)'
+                    self._json_response({'status': 'error', 'error': err, 'api': api_status}, 503)
+                    return
+                if not model:
+                    model = str(api_status.get('model') or '').strip()
+                if not model:
+                    self._json_response({'status': 'error', 'error': 'Select or type an API model before building.'}, 400)
+                    return
                 import importlib
                 importlib.reload(api_agent_bridge)
                 drawing_paths = [p for p in (_resolve_drawing_path(fn) for fn in selected_filenames) if p]
@@ -1484,7 +1530,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
     def handle_stream_build(self, query):
         params = urllib.parse.parse_qs(query)
         speed = float(params.get('speed', ['1.0'])[0])
-        model = params.get('model', ['gpt-6.2-astra'])[0]
+        model = str((params.get('model', [''])[0] or '')).strip()
         reasoning = params.get('reasoning', ['high'])[0]
         fast_mode = params.get('fast_mode', ['off'])[0]
         prompt = params.get('prompt', [''])[0]
@@ -1588,6 +1634,19 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 except ImportError:
                     pass
                 importlib.reload(api_agent_bridge)
+                api_status = api_agent_bridge.get_api_status()
+                if not (api_status.get('available') or api_status.get('configured')):
+                    err = api_status.get('error') or 'API engine is not configured (set API_KEY or a custom API_BASE_URL)'
+                    emit('error', {'error': err, 'api': api_status})
+                    emit('complete', {'ok': False, 'error': err})
+                    return
+                if not model:
+                    model = str(api_status.get('model') or '').strip()
+                if not model:
+                    err = 'Select or type an API model before building.'
+                    emit('error', {'error': err})
+                    emit('complete', {'ok': False, 'error': err})
+                    return
 
                 resume_job_dir = None
                 prev_cp = None
