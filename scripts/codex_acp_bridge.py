@@ -596,6 +596,7 @@ def build_with_codex_acp(
     cancel_event=None,
     on_process=None,
     resume_job_dir=None,
+    backend="",
 ):
     """Run Codex ACP (codex-acp CLI, stdio JSON-RPC) with solidflow_cad SolidCraft MCP."""
     def emit(event_type, data):

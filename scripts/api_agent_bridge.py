@@ -893,6 +893,7 @@ def build_with_api(
     cancel_event: Optional[threading.Event] = None,
     on_process: Optional[Callable[[Any], None]] = None,
     resume_job_dir=None,
+    backend: str = "",
 ) -> Dict[str, Any]:
     """Build a part by driving SolidCraft MCP with an OpenAI-compatible model."""
     cfg = get_api_config(api_model)
@@ -1011,6 +1012,7 @@ def build_with_api(
     def checkpoint_state(extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         state = {
             "engine": "api",
+            "backend": str(backend or "solidcraft").strip().lower() or "solidcraft",
             "status": status,
             "model": cfg["model"],
             "base_url": cfg["base_url"],

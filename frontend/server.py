@@ -4,6 +4,7 @@ import json
 import time
 import socket
 import base64
+import importlib.util
 import re
 import shutil
 import subprocess
@@ -312,14 +313,24 @@ def _session_slug(name):
     return re.sub(r'[^a-zA-Z0-9_-]', '_', str(name or 'session').lower()).strip('_')[:48] or 'session'
 
 
-def _create_session(name, engine='', jobs_root=None):
+def _create_session(name, engine='', jobs_root=None, backend=''):
     """Create a real job folder immediately so + New can show a tab."""
     clean = re.sub(r'\s+', ' ', str(name or '')).strip()[:80] or 'Untitled session'
     engine_name = str(engine or '').strip().lower()
     if engine_name not in ('api', 'codex', 'blueprint', 'local'):
         engine_name = ''
+    try:
+        kernel_name = normalize_kernel(backend)
+    except ValueError:
+        kernel_name = DEFAULT_KERNEL
     job_dir = _new_job_dir(f"session_{_session_slug(clean)}", jobs_root=jobs_root)
-    _write_session_meta(job_dir, name=clean, status='new', engine=engine_name or None)
+    _write_session_meta(
+        job_dir,
+        name=clean,
+        status='new',
+        engine=engine_name or None,
+        backend=kernel_name,
+    )
     return _session_summary(job_dir)
 
 
@@ -480,6 +491,10 @@ def _session_summary(job_dir, active_ids=frozenset()):
         else:
             engine = 'blueprint'
 
+    backend = str(meta.get('backend') or checkpoint.get('backend') or '').strip().lower()
+    if backend not in KERNELS:
+        backend = DEFAULT_KERNEL
+
     drawing_sizes = {
         Path(str(doc.get('name') or '')).name: int(doc.get('size_bytes') or 0)
         for doc in (evidence.get('documents') or [])
@@ -493,6 +508,7 @@ def _session_summary(job_dir, active_ids=frozenset()):
         'status': status,
         'active': active,
         'engine': engine,
+        'backend': backend,
         'model': str(checkpoint.get('model') or ''),
         'reasoning': str(checkpoint.get('reasoning') or ''),
         'part_name': str(meta.get('part_name') or checkpoint.get('part_name') or ''),
@@ -613,6 +629,200 @@ def get_solidcraft_args(host='127.0.0.1', port=27878):
         return args, True, f"SolidCraft Desktop Window ({host}:{port})"
     else:
         return [cli_path, 'mcp', '--headless', '--allow-any-path'], False, "SolidCraft Engine (Headless MCP)"
+
+
+# ---------------------------------------------------------------------------
+# CAD kernels (backends)
+# ---------------------------------------------------------------------------
+KERNEL_SOLIDCRAFT = 'solidcraft'
+KERNEL_SOLIDWORKS = 'solidworks'
+KERNELS = (KERNEL_SOLIDCRAFT, KERNEL_SOLIDWORKS)
+DEFAULT_KERNEL = str(os.environ.get('CAD_BACKEND') or KERNEL_SOLIDCRAFT).strip().lower()
+if DEFAULT_KERNEL not in KERNELS:
+    DEFAULT_KERNEL = KERNEL_SOLIDCRAFT
+
+_SOLIDWORKS_STATUS_CACHE = {'value': None, 'at': 0.0}
+_SOLIDWORKS_STATUS_TTL = 10.0
+
+
+class BackendUnavailable(RuntimeError):
+    """Raised when a requested CAD kernel cannot be used on this machine."""
+
+
+def normalize_kernel(value, default=None):
+    """Return a valid kernel name or raise ValueError for an unknown one."""
+    raw = str(value or '').strip().lower()
+    if not raw:
+        return default or DEFAULT_KERNEL
+    if raw in KERNELS:
+        return raw
+    raise ValueError(
+        f"Unknown CAD backend '{raw}'. Choose one of: {', '.join(KERNELS)}."
+    )
+
+
+def _solidworks_exe_path():
+    if os.name != 'nt':
+        return None
+    roots = []
+    for env_name in ('ProgramW6432', 'ProgramFiles', 'ProgramFiles(x86)'):
+        base = os.environ.get(env_name)
+        if base:
+            roots.append(Path(base))
+    for root in roots:
+        for pattern in ('SOLIDWORKS*/*/SLDWORKS.exe', 'SolidWorks*/SLDWORKS.exe'):
+            try:
+                for candidate in root.glob(pattern):
+                    if candidate.is_file():
+                        return candidate
+            except OSError:
+                continue
+    return None
+
+
+def _solidworks_registry_version():
+    if os.name != 'nt':
+        return ''
+    try:
+        import winreg
+    except ImportError:
+        return ''
+    for hive, path in (
+        (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\SolidWorks'),
+        (winreg.HKEY_CURRENT_USER, r'Software\SolidWorks'),
+    ):
+        try:
+            with winreg.OpenKey(hive, path) as key:
+                count = winreg.QueryInfoKey(key)[0]
+                names = [winreg.EnumKey(key, i) for i in range(count)]
+        except OSError:
+            continue
+        years = sorted(
+            (
+                int(match.group(1))
+                for name in names
+                for match in [re.search(r'(20\d{2})', name)]
+                if match
+            ),
+            reverse=True,
+        )
+        if years:
+            return str(years[0])
+    return ''
+
+
+def _solidworks_process_running():
+    if os.name != 'nt':
+        return False
+    try:
+        result = subprocess.run(
+            ['tasklist', '/FI', 'IMAGENAME eq SLDWORKS.exe', '/NH'],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        return 'sldworks.exe' in (result.stdout or '').lower()
+    except Exception:
+        return False
+
+
+def get_solidworks_status(refresh=False):
+    """Report whether the SolidWorks kernel is installed, runnable, and running."""
+    now = time.time()
+    cached = _SOLIDWORKS_STATUS_CACHE.get('value')
+    if (
+        not refresh
+        and cached is not None
+        and now - _SOLIDWORKS_STATUS_CACHE.get('at', 0.0) < _SOLIDWORKS_STATUS_TTL
+    ):
+        return dict(cached)
+
+    exe_path = _solidworks_exe_path()
+    installed = exe_path is not None
+    version = _solidworks_registry_version() if installed else ''
+    adapter_present = (SCRIPTS_DIR / 'solidworks_mcp_server.py').is_file()
+    com_ready = importlib.util.find_spec('win32com') is not None
+    running = _solidworks_process_running() if installed else False
+    available = bool(installed and adapter_present and com_ready)
+
+    if not installed:
+        reason = 'SolidWorks is not installed on this machine.'
+    elif not adapter_present:
+        reason = 'SolidWorks adapter is not installed (scripts/solidworks_mcp_server.py is missing).'
+    elif not com_ready:
+        reason = 'pywin32 is not installed; run: pip install pywin32'
+    else:
+        reason = ''
+
+    status = {
+        'available': available,
+        'installed': installed,
+        'adapter': adapter_present,
+        'com_ready': com_ready,
+        'version': version,
+        'running': running,
+        'exe': str(exe_path) if exe_path else '',
+        'reason': reason,
+        'status': 'ONLINE' if (available and running) else ('READY' if available else 'UNAVAILABLE'),
+        'description': (
+            'SolidWorks COM Adapter (running)'
+            if (available and running)
+            else ('SolidWorks COM Adapter (ready)' if available else reason)
+        ),
+    }
+    _SOLIDWORKS_STATUS_CACHE['value'] = dict(status)
+    _SOLIDWORKS_STATUS_CACHE['at'] = now
+    return dict(status)
+
+
+def _reset_solidworks_status_cache():
+    _SOLIDWORKS_STATUS_CACHE['value'] = None
+    _SOLIDWORKS_STATUS_CACHE['at'] = 0.0
+
+
+def get_solidworks_args(*_args, **_kwargs):
+    """Return the MCP launch command for the SolidWorks adapter."""
+    status = get_solidworks_status()
+    if not status.get('available'):
+        raise BackendUnavailable(f"SolidWorks backend unavailable: {status.get('reason') or 'not ready'}")
+    adapter = SCRIPTS_DIR / 'solidworks_mcp_server.py'
+    return (
+        [sys.executable, str(adapter), '--stdio'],
+        bool(status.get('running')),
+        f"SolidWorks COM Adapter ({status.get('version') or 'detected'})",
+    )
+
+
+def get_backend_args(kernel=None, host='127.0.0.1', port=27878):
+    """Resolve the MCP launch args for a kernel (SolidCraft stays the default)."""
+    kernel = normalize_kernel(kernel)
+    if kernel == KERNEL_SOLIDCRAFT:
+        return get_solidcraft_args(host, port)
+    return get_solidworks_args()
+
+
+def _kernel_combination_error(kernel, engine):
+    """Return a user-facing error for an unsupported kernel/engine pair, else ''."""
+    if kernel == KERNEL_SOLIDWORKS and str(engine or '').strip().lower() == 'local':
+        return (
+            'The Blueprint engine does not support the SolidWorks backend yet (deferred to M4). '
+            'Choose the Codex ACP or API engine.'
+        )
+    return ''
+
+
+def _kernel_unavailable_error(kernel):
+    if kernel != KERNEL_SOLIDWORKS:
+        return ''
+    status = get_solidworks_status()
+    if status.get('available'):
+        return ''
+    return (
+        'SolidWorks backend unavailable: '
+        + (status.get('reason') or 'SolidWorks adapter is not ready')
+        + ' Use the SolidCraft kernel for now.'
+    )
+
 
 class CADStudioHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
@@ -792,6 +1002,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
 
     def handle_status(self):
         _, solidcraft_live, _ = get_solidcraft_args()
+        solidworks_status = get_solidworks_status()
         opencode_live = self.check_socket('127.0.0.1', 4096)
         codex_status = {'available': False, 'status': 'UNAVAILABLE'}
         if codex_acp_bridge:
@@ -820,6 +1031,15 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 'host': '127.0.0.1',
                 'status': 'ONLINE' if solidcraft_live else 'READY (MCP Engine)',
                 'description': 'SolidCraft Desktop CAD Window' if solidcraft_live else 'SolidCraft Headless MCP Engine Active'
+            },
+            'solidworks': solidworks_status,
+            'kernels': {
+                'default': DEFAULT_KERNEL,
+                'options': list(KERNELS),
+                'available': [
+                    kernel for kernel in KERNELS
+                    if kernel == KERNEL_SOLIDCRAFT or solidworks_status.get('available')
+                ],
             },
             'opencode': {
                 'connected': opencode_live,
@@ -1126,6 +1346,19 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         reasoning = req.get('reasoning', 'high')
         fast_mode = req.get('fast_mode', 'off')
         engine = str(req.get('engine', 'local')).strip().lower()
+        try:
+            kernel = normalize_kernel(req.get('kernel') or req.get('backend'))
+        except ValueError as exc:
+            self.send_json({'ok': False, 'error': str(exc)}, 400)
+            return
+        combo_error = _kernel_combination_error(kernel, engine)
+        if combo_error:
+            self.send_json({'ok': False, 'error': combo_error, 'backend': kernel}, 400)
+            return
+        backend_error = _kernel_unavailable_error(kernel)
+        if backend_error:
+            self.send_json({'ok': False, 'error': backend_error, 'backend': kernel}, 503)
+            return
         session_name = re.sub(r'\s+', ' ', str(req.get('session_name') or '')).strip()[:80]
         session_id = str(req.get('session_id') or '').strip()
         requested_session_dir = _resolve_session_dir(session_id) if session_id else None
@@ -1166,8 +1399,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 job_dir = requested_session_dir or _new_job_dir(slug)
                 if session_name:
                     _write_session_name(job_dir, session_name)
-                _write_session_meta(job_dir, engine=engine)
-                args, is_live, _ = get_solidcraft_args()
+                _write_session_meta(job_dir, engine=engine, backend=kernel)
+                args, is_live, _ = get_backend_args(kernel)
                 res_api = api_agent_bridge.build_with_api(
                     file_paths=drawing_paths,
                     prompt=prompt,
@@ -1179,6 +1412,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     api_model=model,
                     reasoning_effort=reasoning,
                     fast_mode=fast_mode,
+                    backend=kernel,
                 )
                 elapsed = round(time.time() - t0, 2)
                 _copy_latest_outputs(sc_path, step_path)
@@ -1187,6 +1421,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                         job_dir,
                         status='completed' if res_api.get('ok') else 'failed',
                         engine=engine,
+                        backend=kernel,
                         part_name=res_api.get('part_name') or '',
                         volume_mm3=res_api.get('volume_mm3'),
                         features=res_api.get('features'),
@@ -1235,8 +1470,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 job_dir = requested_session_dir or _new_job_dir(slug)
                 if session_name:
                     _write_session_name(job_dir, session_name)
-                _write_session_meta(job_dir, engine=engine)
-                args, is_live, _ = get_solidcraft_args()
+                _write_session_meta(job_dir, engine=engine, backend=kernel)
+                args, is_live, _ = get_backend_args(kernel)
                 codex_model = model if model and model.startswith('gpt-') else 'gpt-6.2-astra'
                 res_codex = codex_acp_bridge.build_with_codex_acp(
                     file_paths=drawing_paths,
@@ -1249,6 +1484,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     codex_model=codex_model,
                     reasoning_effort=reasoning,
                     fast_mode=fast_mode,
+                    backend=kernel,
                 )
                 elapsed = round(time.time() - t0, 2)
                 _copy_latest_outputs(sc_path, step_path)
@@ -1257,6 +1493,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                         job_dir,
                         status='completed' if res_codex.get('ok') else 'failed',
                         engine=engine,
+                        backend=kernel,
                         part_name=res_codex.get('part_name') or '',
                         volume_mm3=res_codex.get('volume_mm3'),
                         features=res_codex.get('features'),
@@ -1322,14 +1559,14 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             if job_dir is not None:
                 if session_name:
                     _write_session_name(job_dir, session_name)
-                _write_session_meta(job_dir, engine=engine)
+                _write_session_meta(job_dir, engine=engine, backend=kernel)
 
             all_cmds = []
             for _, cmds in steps:
                 if cmds:
                     all_cmds.extend(cmds)
 
-            args, is_live, dest_desc = get_solidcraft_args()
+            args, is_live, dest_desc = get_backend_args(kernel)
 
             proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8')
             init_req = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2024-11-05', 'capabilities': {}, 'clientInfo': {'name': 'solidflow', 'version': '2.0'}}}) + '\n'
@@ -1428,7 +1665,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             data = self._read_json_body()
             name = str(data.get('name') or '').strip()
             engine = str(data.get('engine') or '').strip().lower()
-            session = _create_session(name, engine=engine)
+            backend = str(data.get('backend') or data.get('kernel') or '').strip().lower()
+            session = _create_session(name, engine=engine, backend=backend)
             self.send_json({'ok': True, 'session': session})
         except Exception as exc:
             self.send_json({'ok': False, 'error': str(exc)}, status=500)
@@ -1539,6 +1777,14 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         selected_filenames = _parse_selected_filenames(filename, filenames_raw)
         custom_code = params.get('custom_code', [''])[0]
         engine = params.get('engine', ['local'])[0].strip().lower()
+        try:
+            kernel = normalize_kernel(
+                params.get('kernel', [''])[0] or params.get('backend', [''])[0]
+            )
+            kernel_error = ''
+        except ValueError as exc:
+            kernel = DEFAULT_KERNEL
+            kernel_error = str(exc)
         resume_job = (params.get('resume_job', [''])[0] or '').strip()
         session_name = (params.get('session_name', [''])[0] or '').strip()[:80]
         session_id = (params.get('session_id', [''])[0] or '').strip()
@@ -1574,7 +1820,11 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 pass
 
         try:
-            emit('started', {'build_id': build_id, 'engine': engine})
+            emit('started', {'build_id': build_id, 'engine': engine, 'backend': kernel})
+            if kernel_error:
+                emit('log', {'text': f'[KERNEL] {kernel_error}', 'level': 'warning'})
+                emit('complete', {'ok': False, 'error': kernel_error, 'backend': kernel})
+                return
             self._run_stream_build(
                 speed=speed,
                 model=model,
@@ -1585,6 +1835,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 selected_filenames=selected_filenames,
                 custom_code=custom_code,
                 engine=engine,
+                kernel=kernel,
                 resume_job=resume_job,
                 session_name=session_name,
                 session_id=session_id,
@@ -1606,6 +1857,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         selected_filenames,
         custom_code,
         engine,
+        kernel,
         resume_job,
         session_name,
         session_id,
@@ -1620,6 +1872,27 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             emit('log', {'text': '[SESSION] That session is already building. Stop it before starting another build.', 'level': 'warning'})
             emit('complete', {'ok': False, 'error': 'Session already building', 'job_id': requested_session_dir.name})
             return
+
+        combo_error = _kernel_combination_error(kernel, engine)
+        if combo_error:
+            emit('log', {'text': f'[KERNEL] {combo_error}', 'level': 'warning'})
+            emit('complete', {'ok': False, 'error': combo_error, 'backend': kernel})
+            return
+        backend_error = _kernel_unavailable_error(kernel)
+        if backend_error:
+            emit('log', {'text': f'[KERNEL] {backend_error}', 'level': 'warning'})
+            emit('complete', {'ok': False, 'error': backend_error, 'backend': kernel})
+            return
+        try:
+            backend_args, backend_live, backend_desc = get_backend_args(kernel)
+        except BackendUnavailable as exc:
+            emit('log', {'text': f'[KERNEL] {exc}', 'level': 'warning'})
+            emit('complete', {'ok': False, 'error': str(exc), 'backend': kernel})
+            return
+        emit('log', {
+            'text': f'[KERNEL] {kernel} target: {backend_desc}',
+            'level': 'muted',
+        })
 
         if engine == 'api':
             if not api_agent_bridge:
@@ -1675,10 +1948,10 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 if not resume_job_dir:
                     if session_name:
                         _write_session_name(job_dir, session_name)
-                    _write_session_meta(job_dir, engine=engine)
-                emit('started', {'build_id': build_id, 'engine': engine, 'job_id': job_dir.name, 'resumed': bool(resume_job_dir)})
-                args, is_live, dest_desc = get_solidcraft_args()
-                emit('log', {'text': f'[API] Target SolidCraft destination: {dest_desc} ({len(drawing_paths)} input file(s))', 'level': 'muted'})
+                    _write_session_meta(job_dir, engine=engine, backend=kernel)
+                emit('started', {'build_id': build_id, 'engine': engine, 'backend': kernel, 'job_id': job_dir.name, 'resumed': bool(resume_job_dir)})
+                args, is_live, dest_desc = backend_args
+                emit('log', {'text': f'[API] Target {dest_desc} ({len(drawing_paths)} input file(s))', 'level': 'muted'})
 
                 res_api = api_agent_bridge.build_with_api(
                     file_paths=drawing_paths,
@@ -1695,6 +1968,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     cancel_event=cancel_event,
                     on_process=lambda p: _set_build_proc(build_id, p),
                     resume_job_dir=resume_job_dir,
+                    backend=kernel,
                 )
                 if res_api.get('cancelled'):
                     if job_dir is not None:
@@ -1702,6 +1976,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                             job_dir,
                             status='stopped',
                             engine=engine,
+                            backend=kernel,
                             part_name=res_api.get('part_name') or '',
                             features=res_api.get('features'),
                         )
@@ -1723,6 +1998,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                         job_dir,
                         status='completed' if res_api.get('ok') else 'failed',
                         engine=engine,
+                        backend=kernel,
                         part_name=res_api.get('part_name') or '',
                         volume_mm3=res_api.get('volume_mm3'),
                         features=res_api.get('features'),
@@ -1816,10 +2092,10 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 if not resume_job_dir:
                     if session_name:
                         _write_session_name(job_dir, session_name)
-                    _write_session_meta(job_dir, engine=engine)
-                emit('started', {'build_id': build_id, 'engine': engine, 'job_id': job_dir.name, 'resumed': bool(resume_job_dir)})
-                args, is_live, dest_desc = get_solidcraft_args()
-                emit('log', {'text': f'[CODEX] Target SolidCraft destination: {dest_desc} ({len(drawing_paths)} input file(s))', 'level': 'muted'})
+                    _write_session_meta(job_dir, engine=engine, backend=kernel)
+                emit('started', {'build_id': build_id, 'engine': engine, 'backend': kernel, 'job_id': job_dir.name, 'resumed': bool(resume_job_dir)})
+                args, is_live, dest_desc = backend_args
+                emit('log', {'text': f'[CODEX] Target {dest_desc} ({len(drawing_paths)} input file(s))', 'level': 'muted'})
 
                 codex_model = model if model and model.startswith('gpt-') else 'gpt-6.2-astra'
                 res_codex = codex_acp_bridge.build_with_codex_acp(
@@ -1837,6 +2113,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     cancel_event=cancel_event,
                     on_process=lambda p: _set_build_proc(build_id, p),
                     resume_job_dir=resume_job_dir,
+                    backend=kernel,
                 )
                 if res_codex.get('cancelled'):
                     if job_dir is not None:
@@ -1844,6 +2121,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                             job_dir,
                             status='stopped',
                             engine=engine,
+                            backend=kernel,
                             part_name=res_codex.get('part_name') or '',
                             features=res_codex.get('features'),
                         )
@@ -1865,6 +2143,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                         job_dir,
                         status='completed' if res_codex.get('ok') else 'failed',
                         engine=engine,
+                        backend=kernel,
                         part_name=res_codex.get('part_name') or '',
                         volume_mm3=res_codex.get('volume_mm3'),
                         features=res_codex.get('features'),
@@ -2000,7 +2279,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         if job_dir is not None:
             if session_name:
                 _write_session_name(job_dir, session_name)
-            _write_session_meta(job_dir, engine=engine)
+            _write_session_meta(job_dir, engine=engine, backend=kernel)
 
         start_metrics = {
             'part_name': part_title,
@@ -2032,7 +2311,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         emit('log', {'text': f'Compiled {len(feature_steps)} dynamic B-Rep operations into live stream', 'level': 'muted'})
         emit('stage', {'stage': 2, 'status': 'completed', 'label': f'{len(feature_steps)} Features Ready'})
 
-        args, is_live, dest_desc = get_solidcraft_args()
+        args, is_live, dest_desc = backend_args
 
         emit('stage', {'stage': 3, 'status': 'in-progress', 'label': f'Streaming to {dest_desc}'})
         emit('log', {'text': f'Connecting live interaction stream to {dest_desc}...', 'level': 'cherry'})

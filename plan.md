@@ -91,12 +91,12 @@ Invariants:
 
 | # | Decision | Proposed default | State |
 |---|---|---|---|
-| D1 | Blueprint + SolidWorks support | Defer to M4; grey out the combination in the UI until then | Open |
+| D1 | Blueprint + SolidWorks support | Defer to M4; grey out the combination in the UI until then | Accepted |
 | D2 | Native artifacts | Save `.sldprt` and also export `.step` | Open |
 | D3 | Assemblies | M4, not v1 | Open |
-| D4 | Target SolidWorks version | One primary version (e.g. 2024), detected and logged; other versions best-effort | Open |
+| D4 | Target SolidWorks version | One primary version, detected and logged; other versions best-effort | Open (user will confirm) |
 | D5 | Picking style | Coordinate picks via `SelectByRay` first; persistent IDs later | Open |
-| D6 | Kernel default | `CAD_BACKEND=solidcraft` env default; per-session override from the UI | Open |
+| D6 | Kernel default | `CAD_BACKEND=solidcraft` env default; per-session override from the UI | Accepted |
 | D7 | Adapter transport | MCP stdio server (reuses `_MCPProcess` and both bridges) | Proposed |
 | D8 | Units boundary | mm/deg in the system; m/rad only inside `solidworks_api.py` | Proposed |
 | D9 | Capability manifest | Adapter version + SolidWorks version + command tiers recorded in `session.json`, checkpoint, and `/api/status` | Proposed |
@@ -277,13 +277,13 @@ Acceptance: decisions table filled in; a minimal COM attach script runs on the t
 
 ### M1 — Kernel plumbing (no SolidWorks geometry yet)
 
-- [ ] `get_backend_args(kernel)` in `frontend/server.py`; keep `get_solidcraft_args` alias.
-- [ ] Parse `kernel` in `/api/build` body and `/api/stream_build` query; validate.
-- [ ] Persist `backend` in `session.json` and the API checkpoint; expose in `_session_summary`.
-- [ ] `/api/status` → `solidworks: {available, installed, version, running}`.
-- [ ] UI: Kernel segmented control, status pill, build/export labels, per-session restore.
-- [ ] Grey out Blueprint + SolidWorks if D1 is deferred.
-- [ ] `tests/test_solidworks_backend.py`.
+- [x] `get_backend_args(kernel)` in `frontend/server.py`; keep `get_solidcraft_args` alias.
+- [x] Parse `kernel` in `/api/build` body and `/api/stream_build` query; validate.
+- [x] Persist `backend` in `session.json` and the API checkpoint; expose in `_session_summary`.
+- [x] `/api/status` → `solidworks: {available, installed, version, running}`.
+- [x] UI: Kernel segmented control, status pill, build/export labels, per-session restore.
+- [x] Grey out Blueprint + SolidWorks if D1 is deferred.
+- [x] `tests/test_solidworks_backend.py`.
 
 Acceptance: default requests are unchanged; all existing tests pass; selecting
 `kernel=solidworks` without the adapter gives a clear log/error, not a crash.
@@ -339,8 +339,8 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 
 | Milestone | State | Last update | Evidence |
 |---|---|---|---|
-| M0 Baseline | Not started | — | — |
-| M1 Kernel plumbing | Not started | — | — |
+| M0 Baseline | In progress | 2026-12-09 | D1/D6 accepted; designer intake pending |
+| M1 Kernel plumbing | Done | 2026-12-09 | Kernel selection, status, sessions, UI; 45 tests pass |
 | M2 Adapter core | Not started | — | — |
 | M3 Feature depth / Codex | Not started | — | — |
 | M4 Assemblies / editing | Not started | — | — |
@@ -422,3 +422,7 @@ Regression:
 - 2026-12-09 — Added section 8 (extension model: command registry, capability manifest,
   expansion tiers, per-command definition of done, guardrails); added D9–D10, designer
   intake and benchmark set to M0, registry/manifest to M3, and the expansion tracker.
+- 2026-12-09 — M1 kernel plumbing implemented: `get_backend_args`, kernel validation,
+  `solidworks` status probe, backend persistence in sessions/API checkpoints, kernel-aware
+  stream/build handling, UI kernel control + status pill + labels, and
+  `tests/test_solidworks_backend.py` (45 tests pass). D1 and D6 accepted.

@@ -765,6 +765,11 @@
       box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
     }
 
+    .segment-btn:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
     .form-group {
       display: flex;
       flex-direction: column;
@@ -1402,6 +1407,10 @@
           <span class="conn-dot"></span>
           <span id="apiStatusText">Checking API...</span>
         </div>
+        <div class="conn-pill" id="solidworksStatus" title="Optional SolidWorks COM kernel">
+          <span class="conn-dot"></span>
+          <span id="solidworksStatusText">Checking SolidWorks...</span>
+        </div>
         <button class="btn btn-sm" onclick="openOutputDirectory()">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
@@ -1676,9 +1685,17 @@
             <div class="pace-group">
               <span class="pace-caption">Engine</span>
               <div class="segmented" role="group" aria-label="Build engine">
-                <button type="button" class="segment-btn active" data-engine="local" onclick="setEngine('local', this)">Blueprint</button>
+                <button type="button" class="segment-btn active" id="engineBlueprintBtn" data-engine="local" onclick="setEngine('local', this)">Blueprint</button>
                 <button type="button" class="segment-btn" data-engine="codex" onclick="setEngine('codex', this)">Codex ACP</button>
                 <button type="button" class="segment-btn" data-engine="api" onclick="setEngine('api', this)">API</button>
+              </div>
+            </div>
+
+            <div class="pace-group">
+              <span class="pace-caption">Kernel</span>
+              <div class="segmented" role="group" aria-label="CAD kernel">
+                <button type="button" class="segment-btn active" data-kernel="solidcraft" onclick="setKernel('solidcraft', this)">SolidCraft</button>
+                <button type="button" class="segment-btn" id="kernelSolidworksBtn" data-kernel="solidworks" onclick="setKernel('solidworks', this)" title="Optional SolidWorks COM backend">SolidWorks</button>
               </div>
             </div>
 
@@ -1742,14 +1759,14 @@
                 <polyline points="7 10 12 15 17 10"/>
                 <line x1="12" y1="15" x2="12" y2="3"/>
               </svg>
-              Export .STEP
+              <span id="btnDownloadStepLabel">Export .STEP</span>
             </a>
             <a class="btn btn-sm is-disabled" id="btnDownloadSc" download="model.sc">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
                 <polyline points="14 2 14 8 20 8"/>
               </svg>
-              Export .SC
+              <span id="btnDownloadScLabel">Export .SC</span>
             </a>
           </div>
         </div>
@@ -1801,7 +1818,7 @@
 
         <div class="console-wrap">
           <div class="console-bar">
-            <span>Build Console &middot; SolidCraft MCP 127.0.0.1:27878</span>
+            <span id="buildConsoleTitle">Build Console &middot; SolidCraft MCP 127.0.0.1:27878</span>
             <button type="button" class="console-clear" onclick="document.getElementById('terminalLog').innerHTML=''">Clear Log</button>
           </div>
           <div class="terminal-body" id="terminalLog"></div>
@@ -1841,6 +1858,8 @@
     let currentScale = 1.0;
     let buildSpeed = 1.0;
     let buildEngine = 'local';
+    let buildKernel = 'solidcraft';
+    let solidworksStatus = null;
     let codexCatalog = null;
     let codexSelectionDirty = false;
     let apiCatalog = null;
@@ -1923,16 +1942,77 @@
       if (el) el.classList.add('active');
     }
 
+    function kernelLabel(kernel = buildKernel) {
+      return kernel === 'solidworks' ? 'SolidWorks' : 'SolidCraft';
+    }
+
+    function applyKernelUiState() {
+      const blueprintBtn = document.getElementById('engineBlueprintBtn');
+      if (blueprintBtn) {
+        const blocked = buildKernel === 'solidworks';
+        blueprintBtn.disabled = blocked;
+        blueprintBtn.title = blocked
+          ? 'Blueprint + SolidWorks is deferred to M4. Choose Codex ACP or API.'
+          : '';
+      }
+      const swBtn = document.getElementById('kernelSolidworksBtn');
+      if (swBtn) {
+        if (solidworksStatus && solidworksStatus.available) {
+          swBtn.title = `SolidWorks ${solidworksStatus.version || ''} (${solidworksStatus.running ? 'running' : 'ready'})`.trim();
+        } else if (solidworksStatus) {
+          swBtn.title = solidworksStatus.reason || 'SolidWorks backend unavailable';
+        } else {
+          swBtn.title = 'Optional SolidWorks COM backend';
+        }
+      }
+      const scLabel = document.getElementById('btnDownloadScLabel');
+      if (scLabel) scLabel.innerText = buildKernel === 'solidworks' ? 'Export .SLDPRT' : 'Export .SC';
+      const scBtn = document.getElementById('btnDownloadSc');
+      if (scBtn) scBtn.setAttribute('download', buildKernel === 'solidworks' ? 'model.sldprt' : 'model.sc');
+      const consoleTitle = document.getElementById('buildConsoleTitle');
+      if (consoleTitle) {
+        consoleTitle.innerHTML = buildKernel === 'solidworks'
+          ? 'Build Console &middot; SolidWorks COM Adapter'
+          : 'Build Console &middot; SolidCraft MCP 127.0.0.1:27878';
+      }
+    }
+
+    function setKernel(kernel, el, quiet = false) {
+      if (kernel !== 'solidcraft' && kernel !== 'solidworks') return;
+      buildKernel = kernel;
+      document.querySelectorAll('[data-kernel]').forEach(b => b.classList.remove('active'));
+      const target = el || document.querySelector(`[data-kernel="${kernel}"]`);
+      if (target) target.classList.add('active');
+      applyKernelUiState();
+      if (!activeBuildId) updateBuildButtonForSession();
+      if (!quiet) {
+        appendLog(`[KERNEL] Selected ${kernelLabel()} kernel.`, 'muted');
+        if (kernel === 'solidworks' && solidworksStatus && !solidworksStatus.available) {
+          appendLog(`[KERNEL] ${solidworksStatus.reason || 'SolidWorks backend is unavailable.'}`, 'warning');
+        }
+        if (kernel === 'solidworks' && buildEngine === 'local') {
+          appendLog('[KERNEL] Blueprint + SolidWorks is deferred to M4. Choose Codex ACP or API.', 'warning');
+        }
+      }
+    }
+
     function restoreBuildButton() {
       const btn = document.getElementById('btnBuild');
       if (btn) {
-        btn.disabled = false;
-        btn.innerHTML = buildEngine === 'codex'
+        const blocked = buildKernel === 'solidworks' && buildEngine === 'local';
+        btn.disabled = blocked;
+        btn.title = blocked
+          ? 'Blueprint + SolidWorks is deferred to M4. Choose Codex ACP or API.'
+          : '';
+        let html = buildEngine === 'codex'
           ? DEFAULT_BUILD_BTN_HTML.replace('Build 3D Model in SolidCraft', 'Build with Codex ACP in SolidCraft')
           : buildEngine === 'api'
             ? DEFAULT_BUILD_BTN_HTML.replace('Build 3D Model in SolidCraft', 'Build with API engine in SolidCraft')
             : DEFAULT_BUILD_BTN_HTML;
+        html = html.replace('in SolidCraft', `in ${kernelLabel()}`);
+        btn.innerHTML = html;
       }
+      applyKernelUiState();
       const stopBtn = document.getElementById('btnStopBuild');
       if (stopBtn) {
         stopBtn.style.display = 'none';
@@ -1949,11 +2029,9 @@
       const active = getSession(activeSessionId);
       if (active && active.has_checkpoint && active.resumable) {
         const isCodex = buildEngine === 'codex';
-        const base = isCodex
-          ? DEFAULT_BUILD_BTN_HTML.replace('Build 3D Model in SolidCraft', 'Resume remaining work with Codex ACP')
-          : buildEngine === 'api'
-            ? DEFAULT_BUILD_BTN_HTML.replace('Build 3D Model in SolidCraft', 'Resume remaining work with API engine')
-            : DEFAULT_BUILD_BTN_HTML.replace('Build 3D Model in SolidCraft', 'Resume remaining work in SolidCraft');
+        const agent = isCodex ? 'Codex ACP' : (buildEngine === 'api' ? 'API engine' : '');
+        const resumeTarget = agent ? `Resume remaining work with ${agent}` : `Resume remaining work in ${kernelLabel()}`;
+        let base = DEFAULT_BUILD_BTN_HTML.replace('Build 3D Model in SolidCraft', resumeTarget);
         btn.innerHTML = base;
         btn.title = 'Continue this session from its last checkpoint instead of building from scratch';
       } else {
@@ -2289,6 +2367,11 @@
         const seg = document.querySelector(`[data-engine="${sessionEngine}"]`);
         if (seg) setEngine(sessionEngine, seg, true);
       }
+      const sessionKernel = session.backend === 'solidworks' ? 'solidworks' : 'solidcraft';
+      if (!activeBuildId && sessionKernel !== buildKernel) {
+        const kSeg = document.querySelector(`[data-kernel="${sessionKernel}"]`);
+        setKernel(sessionKernel, kSeg, true);
+      }
       updateBuildButtonForSession();
 
       if (!activeBuildId && changed) {
@@ -2530,7 +2613,7 @@
         const res = await fetch('/api/sessions/create', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: requestedName, engine: buildEngine })
+          body: JSON.stringify({ name: requestedName, engine: buildEngine, backend: buildKernel })
         });
         const data = await res.json();
         if (!data.ok || !data.session) {
@@ -2625,8 +2708,10 @@
         loadApiOptions(false);
       }
       const btn = document.getElementById('btnBuild');
-      if (btn && !btn.disabled) {
+      if (btn && !activeBuildId) {
         restoreBuildButton();
+      } else {
+        applyKernelUiState();
       }
       const engineNames = {
         api: 'API Engine (OpenAI-compatible endpoint)',
@@ -2638,9 +2723,11 @@
 
     function engineLabelFor(session) {
       if (!session) return 'Blueprint engine';
-      if (session.engine === 'codex') return session.model || 'Codex ACP';
-      if (session.engine === 'api') return session.model ? `API · ${session.model}` : 'API engine';
-      return 'Blueprint engine';
+      let label = 'Blueprint engine';
+      if (session.engine === 'codex') label = session.model || 'Codex ACP';
+      else if (session.engine === 'api') label = session.model ? `API · ${session.model}` : 'API engine';
+      if (session.backend === 'solidworks') label += ' · SolidWorks';
+      return label;
     }
 
     function onCodexModelChanged() {
@@ -3164,6 +3251,8 @@
       const codexLabel = document.getElementById('codexStatusText');
       const apiPill = document.getElementById('apiStatus');
       const apiLabel = document.getElementById('apiStatusText');
+      const swPill = document.getElementById('solidworksStatus');
+      const swLabel = document.getElementById('solidworksStatusText');
       try {
         const res = await fetch('/api/status');
         const data = await res.json();
@@ -3196,6 +3285,21 @@
           }
           apiPill.title = [ax.base_url || 'OpenAI-compatible API engine', ax.model || ''].filter(Boolean).join(' · ');
         }
+        const sw = data.solidworks || {};
+        solidworksStatus = sw;
+        if (swPill && swLabel) {
+          if (sw.available) {
+            swPill.className = 'conn-pill online';
+            swLabel.innerText = `SolidWorks Ready${sw.version ? ' · ' + sw.version : ''}`;
+          } else {
+            swPill.className = 'conn-pill standby';
+            swLabel.innerText = sw.installed ? 'SolidWorks Adapter Missing' : 'SolidWorks Not Installed';
+          }
+          swPill.title = sw.reason || (sw.available
+            ? `SolidWorks ${sw.version || ''} ${sw.running ? '(running)' : '(ready)'}`.trim()
+            : 'SolidWorks backend unavailable');
+        }
+        applyKernelUiState();
       } catch (e) {
         pill.className = 'conn-pill standby';
         label.innerText = 'Server Offline';
@@ -3575,6 +3679,10 @@
         const seg = document.querySelector(`[data-engine="${resumeEngine}"]`);
         if (seg) setEngine(resumeEngine, seg);
       }
+      const resumeKernel = session.backend === 'solidworks' ? 'solidworks' : 'solidcraft';
+      if (buildKernel !== resumeKernel) {
+        setKernel(resumeKernel, document.querySelector(`[data-kernel="${resumeKernel}"]`), true);
+      }
       triggerBuild(session.id);
     }
 
@@ -3582,6 +3690,18 @@
 
       if (activeBuildId) {
         appendLog('[BUILD] A build is already running. Stop it before starting another.', 'warning');
+        return;
+      }
+      if (buildKernel === 'solidworks' && buildEngine === 'local') {
+        const msg = 'Blueprint + SolidWorks is deferred to M4. Choose Codex ACP or API.';
+        showToast(msg, 'error');
+        appendLog(`[KERNEL] ${msg}`, 'warning');
+        return;
+      }
+      if (buildKernel === 'solidworks' && solidworksStatus && !solidworksStatus.available) {
+        const msg = solidworksStatus.reason || 'SolidWorks backend is unavailable on this machine.';
+        showToast(msg, 'error');
+        appendLog(`[KERNEL] ${msg}`, 'warning');
         return;
       }
       // If no explicit resume job was requested but the active session has a
@@ -3602,6 +3722,10 @@
           const seg = document.querySelector(`[data-engine="${resumeEngine}"]`);
           if (seg) setEngine(resumeEngine, seg, true);
         }
+        const resumeKernel = resumeSession && resumeSession.backend === 'solidworks' ? 'solidworks' : 'solidcraft';
+        if (resumeKernel !== buildKernel) {
+          setKernel(resumeKernel, document.querySelector(`[data-kernel="${resumeKernel}"]`), true);
+        }
       }
       if (!resumeJobId && !pendingSessionName) {
         const active = getSession(activeSessionId);
@@ -3619,7 +3743,7 @@
       const btn = document.getElementById('btnBuild');
       btn.disabled = true;
       const isResume = Boolean(resumeJobId);
-      btn.innerHTML = `<span style="display:inline-block; animation: spin 1s infinite linear;">↻</span> ${isResume ? 'Resuming remaining work in SolidCraft...' : 'Building in SolidCraft...'}`;
+      btn.innerHTML = `<span style="display:inline-block; animation: spin 1s infinite linear;">↻</span> ${isResume ? `Resuming remaining work in ${kernelLabel()}...` : `Building in ${kernelLabel()}...`}`;
 
       stopRequested = false;
       activeBuildId = (window.crypto && crypto.randomUUID)
@@ -3708,17 +3832,17 @@
         ? `${selectedNames.length} files (${selectedNames.join(', ')})`
         : (filename || prompt || 'Custom CAD Model');
       const nameLabel = sessionName ? ` session "${sessionName}"` : '';
-      const engineDesc = buildEngine === 'codex'
+      const engineDesc = (buildEngine === 'codex'
         ? `Codex ACP (${activeModel} · ${activeReasoning}${activeFast === 'on' ? ' · fast' : ''})`
         : buildEngine === 'api'
           ? `API Engine (${activeModel || 'server default model'})`
-          : 'Blueprint Engine';
+          : 'Blueprint Engine') + ` · ${kernelLabel()} kernel`;
       appendLog(`[BUILD] ${resumeJobId ? `Resuming checkpoint ${resumeJobId} (continuing remaining work) with ` : 'Starting '}${engineDesc} build${nameLabel} for ${targetDesc}`, 'cherry');
 
       // When resuming from the active session's checkpoint, forward the session id
       // so the server can tie the build back to the right job folder.
       const effectiveSessionId = resumeJobId ? resumeJobId : sessionId;
-      const sseUrl = `/api/stream_build?build_id=${encodeURIComponent(activeBuildId)}&resume_job=${encodeURIComponent(resumeJobId || '')}&session_id=${encodeURIComponent(effectiveSessionId || '')}&session_name=${encodeURIComponent(sessionName || '')}&engine=${encodeURIComponent(buildEngine)}&model=${encodeURIComponent(activeModel)}&reasoning=${encodeURIComponent(activeReasoning)}&fast_mode=${encodeURIComponent(activeFast)}&speed=${encodeURIComponent(buildSpeed)}&prompt=${encodeURIComponent(prompt)}&filename=${encodeURIComponent(filename)}&filenames=${encodeURIComponent(JSON.stringify(selectedNames))}&custom_code=${encodeURIComponent(customCode)}`;
+      const sseUrl = `/api/stream_build?build_id=${encodeURIComponent(activeBuildId)}&resume_job=${encodeURIComponent(resumeJobId || '')}&session_id=${encodeURIComponent(effectiveSessionId || '')}&session_name=${encodeURIComponent(sessionName || '')}&engine=${encodeURIComponent(buildEngine)}&kernel=${encodeURIComponent(buildKernel)}&model=${encodeURIComponent(activeModel)}&reasoning=${encodeURIComponent(activeReasoning)}&fast_mode=${encodeURIComponent(activeFast)}&speed=${encodeURIComponent(buildSpeed)}&prompt=${encodeURIComponent(prompt)}&filename=${encodeURIComponent(filename)}&filenames=${encodeURIComponent(JSON.stringify(selectedNames))}&custom_code=${encodeURIComponent(customCode)}`;
 
       try {
         if (eventSource) eventSource.close();
@@ -4112,6 +4236,7 @@ Output only the JSON command array [ ... ].`;
     window.addEventListener('DOMContentLoaded', () => {
       renderAttachmentsTray();
       selectPreview(0);
+      applyKernelUiState();
       refreshStatus();
       loadSessions();
       document.addEventListener('click', (event) => {
