@@ -481,7 +481,7 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 |---|---|---|---|
 | M0 Baseline | In progress | 2026-12-09 | D1/D4/D6 accepted; designer list mapped (7.1); baseline 45 tests pass; machine probe: pywin32/SolidWorks not installed here; D2/D3/D5/D11/D12+benchmarks pending |
 | M1 Kernel plumbing | Done | 2026-12-09 | `376cf64`; 45 tests pass; solidworks-without-adapter verified clear error |
-| M2 Adapter core | In progress | 2026-12-09 | `ea57918`, `495ca51`, `cfb4bb8`: adapter, translator, MCP server, backend-aware bridge/UI, fake-COM tests (79 pass); real COM smoke pending SolidWorks machine |
+| M2 Adapter core | In progress | 2026-12-09 | `ea57918`, `495ca51`, `cfb4bb8`: adapter, translator, MCP server, backend-aware bridge/UI, fake-COM tests (80 pass); real COM smoke pending SolidWorks machine |
 | M3 W1–W3 / Codex | Not started | — | — |
 | M3.5 Surface wave | Not started | — | Gated by D11/D12 |
 | M4 Assemblies / editing | Not started | — | Gated by D3 |
@@ -598,4 +598,5 @@ Regression:
   reference header and verification wording; document tools run on the STA worker; batch and
   execute rollback restore parameters, dimensions, sketches and abort the open sketch; UI gates
   Codex ACP and Blueprint for the SolidWorks kernel. Bridge tests assert `.sldprt` artifacts and
-  `backend` in the checkpoint. 79 tests pass. Real COM smoke still pending a SolidWorks machine.
+  `backend` in the checkpoint. 80 tests pass (measure/batch metric compatibility
+  included). Real COM smoke still pending a SolidWorks machine.

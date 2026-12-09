@@ -185,6 +185,24 @@ class ApiConfigTests(unittest.TestCase):
         self.assertNotIn('`screenshot`', solidworks)
 
 
+    def test_solidworks_measure_shape_feeds_metrics(self):
+        text = json.dumps({
+            'kernel': 'solidworks',
+            'total': {'volume_mm3': 24000.0, 'body_count': 1},
+            'bodies': [{'name': 'Plate', 'type': 'solid', 'closed': True, 'volume_mm3': 24000.0}],
+            'closed': True,
+        })
+        metrics = api_agent_bridge._scan_measure_metrics(text)
+        self.assertIsNotNone(metrics)
+        self.assertAlmostEqual(metrics['volume_mm3'], 24000.0)
+        self.assertEqual(metrics['body_count'], 1)
+        self.assertTrue(metrics['closed'])
+
+        batch = json.dumps({'ok': True, 'count': 8, 'bodies': [{'volume_mm3': 24000.0}]})
+        batch_metrics = api_agent_bridge._batch_metrics(batch)
+        self.assertAlmostEqual(batch_metrics['volume_mm3'], 24000.0)
+
+
 class ApiBuildTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
