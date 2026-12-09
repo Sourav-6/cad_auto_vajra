@@ -340,7 +340,7 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 | Milestone | State | Last update | Evidence |
 |---|---|---|---|
 | M0 Baseline | In progress | 2026-12-09 | D1/D6 accepted; designer intake pending |
-| M1 Kernel plumbing | Done | 2026-12-09 | Kernel selection, status, sessions, UI; 45 tests pass |
+| M1 Kernel plumbing | Done | 2026-12-09 | `376cf64`; 45 tests pass; solidworks-without-adapter verified clear error |
 | M2 Adapter core | Not started | — | — |
 | M3 Feature depth / Codex | Not started | — | — |
 | M4 Assemblies / editing | Not started | — | — |
