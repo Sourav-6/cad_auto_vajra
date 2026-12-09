@@ -1394,9 +1394,9 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 base_label = Path(primary_filename).stem if primary_filename else (prompt[:40] or 'custom_model')
                 slug_suffix = '_multi' if len(drawing_paths) > 1 else ''
                 slug = 'api_' + (re.sub(r'[^a-zA-Z0-9_-]', '_', base_label.lower()).strip('_') or 'model') + slug_suffix
-                sc_path = OUTPUT_DIR / f"{slug}.sc"
-                step_path = OUTPUT_DIR / f"{slug}.step"
                 job_dir = requested_session_dir or _new_job_dir(slug)
+                sc_path = job_dir / f"{slug}.sc"
+                step_path = job_dir / f"{slug}.step"
                 if session_name:
                     _write_session_name(job_dir, session_name)
                 _write_session_meta(job_dir, engine=engine, backend=kernel)
@@ -1449,10 +1449,10 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     'body_count': res_api.get('body_count'),
                     'validation': validation,
                     'usage': res_api.get('usage'),
-                    'step_file': f'/output/{slug}.step',
-                    'sc_file': f'/output/{slug}.sc',
-                    'step_url': _output_url((res_api.get('artifacts') or {}).get('step_path')) if (res_api.get('artifacts') or {}).get('step_path') else (f'/output/{slug}.step' if (res_api.get('ok') and step_path.exists()) else ''),
-                    'sc_url': _output_url((res_api.get('artifacts') or {}).get('sc_path')) if (res_api.get('artifacts') or {}).get('sc_path') else (f'/output/{slug}.sc' if (res_api.get('ok') and sc_path.exists()) else ''),
+                    'step_file': _output_url(step_path),
+                    'sc_file': _output_url(sc_path),
+                    'step_url': _output_url((res_api.get('artifacts') or {}).get('step_path')) if (res_api.get('artifacts') or {}).get('step_path') else (_output_url(step_path) if (res_api.get('ok') and step_path.exists()) else ''),
+                    'sc_url': _output_url((res_api.get('artifacts') or {}).get('sc_path')) if (res_api.get('artifacts') or {}).get('sc_path') else (_output_url(sc_path) if (res_api.get('ok') and sc_path.exists()) else ''),
                     'evidence_url': _output_url(res_api.get('evidence_path')),
                     'validation_url': _output_url(res_api.get('validation_path')),
                     'elapsed_s': elapsed
@@ -1465,9 +1465,9 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 base_label = Path(primary_filename).stem if primary_filename else (prompt[:40] or 'custom_model')
                 slug_suffix = '_multi' if len(drawing_paths) > 1 else ''
                 slug = 'codex_' + (re.sub(r'[^a-zA-Z0-9_-]', '_', base_label.lower()).strip('_') or 'model') + slug_suffix
-                sc_path = OUTPUT_DIR / f"{slug}.sc"
-                step_path = OUTPUT_DIR / f"{slug}.step"
                 job_dir = requested_session_dir or _new_job_dir(slug)
+                sc_path = job_dir / f"{slug}.sc"
+                step_path = job_dir / f"{slug}.step"
                 if session_name:
                     _write_session_name(job_dir, session_name)
                 _write_session_meta(job_dir, engine=engine, backend=kernel)
@@ -1521,10 +1521,10 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     'body_count': res_codex.get('body_count'),
                     'validation': validation,
                     'usage': res_codex.get('usage'),
-                    'step_file': f'/output/{slug}.step',
-                    'sc_file': f'/output/{slug}.sc',
-                    'step_url': _output_url((res_codex.get('artifacts') or {}).get('step_path')) if (res_codex.get('artifacts') or {}).get('step_path') else (f'/output/{slug}.step' if (res_codex.get('ok') and step_path.exists()) else ''),
-                    'sc_url': _output_url((res_codex.get('artifacts') or {}).get('sc_path')) if (res_codex.get('artifacts') or {}).get('sc_path') else (f'/output/{slug}.sc' if (res_codex.get('ok') and sc_path.exists()) else ''),
+                    'step_file': _output_url(step_path),
+                    'sc_file': _output_url(sc_path),
+                    'step_url': _output_url((res_codex.get('artifacts') or {}).get('step_path')) if (res_codex.get('artifacts') or {}).get('step_path') else (_output_url(step_path) if (res_codex.get('ok') and step_path.exists()) else ''),
+                    'sc_url': _output_url((res_codex.get('artifacts') or {}).get('sc_path')) if (res_codex.get('artifacts') or {}).get('sc_path') else (_output_url(sc_path) if (res_codex.get('ok') and sc_path.exists()) else ''),
                     'evidence_url': _output_url(res_codex.get('evidence_path')),
                     'validation_url': _output_url(res_codex.get('validation_path')),
                     'elapsed_s': elapsed
@@ -1553,9 +1553,9 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 steps, part_title = [], "Dynamic Model"
 
             slug = re.sub(r'[^a-zA-Z0-9_-]', '_', part_title.split('(')[0].strip().lower()).strip('_') or 'custom_model'
-            sc_path = OUTPUT_DIR / f"{slug}.sc"
-            step_path = OUTPUT_DIR / f"{slug}.step"
             job_dir = requested_session_dir
+            sc_path = (job_dir / f"{slug}.sc") if job_dir is not None else (OUTPUT_DIR / f"{slug}.sc")
+            step_path = (job_dir / f"{slug}.step") if job_dir is not None else (OUTPUT_DIR / f"{slug}.step")
             if job_dir is not None:
                 if session_name:
                     _write_session_name(job_dir, session_name)
@@ -1621,10 +1621,10 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 'live': is_live,
                 'volume_mm3': measured_vol,
                 'closed': is_closed,
-                'step_file': f'/output/{slug}.step',
-                'sc_file': f'/output/{slug}.sc',
-                'step_url': f'/output/{slug}.step',
-                'sc_url': f'/output/{slug}.sc',
+                'step_file': _output_url(step_path),
+                'sc_file': _output_url(sc_path),
+                'step_url': _output_url(step_path),
+                'sc_url': _output_url(sc_path),
                 'elapsed_s': elapsed
             })
         except Exception as e:
@@ -1936,14 +1936,14 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 base_label = Path(primary_filename).stem if primary_filename else (prompt[:40] or 'custom_model')
                 slug_suffix = '_multi' if len(drawing_paths) > 1 else ''
                 slug = 'api_' + (re.sub(r'[^a-zA-Z0-9_-]', '_', base_label.lower()).strip('_') or 'model') + slug_suffix
-                if prev_cp and prev_cp.get('sc_path'):
+                job_dir = resume_job_dir or requested_session_dir or _new_job_dir(slug)
+                if prev_cp and prev_cp.get('sc_path') and Path(prev_cp['sc_path']).resolve().is_relative_to(job_dir.resolve()):
                     sc_path = Path(prev_cp['sc_path'])
                     step_path = Path(prev_cp.get('step_path') or sc_path.with_suffix('.step'))
                     slug = sc_path.stem
                 else:
-                    sc_path = OUTPUT_DIR / f"{slug}.sc"
-                    step_path = OUTPUT_DIR / f"{slug}.step"
-                job_dir = resume_job_dir or requested_session_dir or _new_job_dir(slug)
+                    sc_path = job_dir / f"{slug}.sc"
+                    step_path = job_dir / f"{slug}.step"
                 _set_build_job(build_id, job_dir.name)
                 if not resume_job_dir:
                     if session_name:
@@ -2032,8 +2032,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     'body_count': res_api.get('body_count'),
                     'validation': res_api.get('validation') or {},
                     'usage': res_api.get('usage'),
-                    'step_url': _output_url((res_api.get('artifacts') or {}).get('step_path')) if (res_api.get('artifacts') or {}).get('step_path') else (f'/output/{slug}.step' if (res_api.get('ok') and step_path.exists()) else ''),
-                    'sc_url': _output_url((res_api.get('artifacts') or {}).get('sc_path')) if (res_api.get('artifacts') or {}).get('sc_path') else (f'/output/{slug}.sc' if (res_api.get('ok') and sc_path.exists()) else ''),
+                    'step_url': _output_url((res_api.get('artifacts') or {}).get('step_path')) if (res_api.get('artifacts') or {}).get('step_path') else (_output_url(step_path) if (res_api.get('ok') and step_path.exists()) else ''),
+                    'sc_url': _output_url((res_api.get('artifacts') or {}).get('sc_path')) if (res_api.get('artifacts') or {}).get('sc_path') else (_output_url(sc_path) if (res_api.get('ok') and sc_path.exists()) else ''),
                     'evidence_url': _output_url(res_api.get('evidence_path')),
                     'validation_url': _output_url(res_api.get('validation_path')),
                 })
@@ -2080,14 +2080,14 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 base_label = Path(primary_filename).stem if primary_filename else (prompt[:40] or 'custom_model')
                 slug_suffix = '_multi' if len(drawing_paths) > 1 else ''
                 slug = 'codex_' + (re.sub(r'[^a-zA-Z0-9_-]', '_', base_label.lower()).strip('_') or 'model') + slug_suffix
-                if prev_cp and prev_cp.get('sc_path'):
+                job_dir = resume_job_dir or requested_session_dir or _new_job_dir(slug)
+                if prev_cp and prev_cp.get('sc_path') and Path(prev_cp['sc_path']).resolve().is_relative_to(job_dir.resolve()):
                     sc_path = Path(prev_cp['sc_path'])
                     step_path = Path(prev_cp.get('step_path') or sc_path.with_suffix('.step'))
                     slug = sc_path.stem
                 else:
-                    sc_path = OUTPUT_DIR / f"{slug}.sc"
-                    step_path = OUTPUT_DIR / f"{slug}.step"
-                job_dir = resume_job_dir or requested_session_dir or _new_job_dir(slug)
+                    sc_path = job_dir / f"{slug}.sc"
+                    step_path = job_dir / f"{slug}.step"
                 _set_build_job(build_id, job_dir.name)
                 if not resume_job_dir:
                     if session_name:
@@ -2177,8 +2177,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     'body_count': res_codex.get('body_count'),
                     'validation': res_codex.get('validation') or {},
                     'usage': res_codex.get('usage'),
-                    'step_url': _output_url((res_codex.get('artifacts') or {}).get('step_path')) if (res_codex.get('artifacts') or {}).get('step_path') else (f'/output/{slug}.step' if (res_codex.get('ok') and step_path.exists()) else ''),
-                    'sc_url': _output_url((res_codex.get('artifacts') or {}).get('sc_path')) if (res_codex.get('artifacts') or {}).get('sc_path') else (f'/output/{slug}.sc' if (res_codex.get('ok') and sc_path.exists()) else ''),
+                    'step_url': _output_url((res_codex.get('artifacts') or {}).get('step_path')) if (res_codex.get('artifacts') or {}).get('step_path') else (_output_url(step_path) if (res_codex.get('ok') and step_path.exists()) else ''),
+                    'sc_url': _output_url((res_codex.get('artifacts') or {}).get('sc_path')) if (res_codex.get('artifacts') or {}).get('sc_path') else (_output_url(sc_path) if (res_codex.get('ok') and sc_path.exists()) else ''),
                     'evidence_url': _output_url(res_codex.get('evidence_path')),
                     'validation_url': _output_url(res_codex.get('validation_path')),
                 })
@@ -2252,8 +2252,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 selected_filenames = [Path(p).name for p in cp_drawings if Path(p).exists()]
             partial_sc = prev_checkpoint.get('partial_sc_path') or '' 
         else:
-            sc_path = OUTPUT_DIR / f"{slug}.sc"
-            step_path = OUTPUT_DIR / f"{slug}.step"
+            sc_path = (requested_session_dir / f"{slug}.sc") if requested_session_dir is not None else (OUTPUT_DIR / f"{slug}.sc")
+            step_path = (requested_session_dir / f"{slug}.step") if requested_session_dir is not None else (OUTPUT_DIR / f"{slug}.step")
 
         # Count how many feature-steps were already completed in a prior attempt.
         # completed_outputs lists saved artifacts; each .sc or .step (other than the
