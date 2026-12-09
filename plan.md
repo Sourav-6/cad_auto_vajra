@@ -41,6 +41,7 @@ In scope:
 - Phase-1 modeling subset: primitives, sketch-based extrude/revolve/cut, holes, fillet,
   chamfer, parameters, measure, save/export.
 - Verification with the existing `measure` contract (`volume_mm3`, `bodies[].closed`).
+- A command registry that makes post-Phase-1 feature expansion additive (section 8).
 - Status reporting, tests, docs, and a smoke runbook.
 
 Out of scope (for v1):
@@ -98,6 +99,8 @@ Invariants:
 | D6 | Kernel default | `CAD_BACKEND=solidcraft` env default; per-session override from the UI | Open |
 | D7 | Adapter transport | MCP stdio server (reuses `_MCPProcess` and both bridges) | Proposed |
 | D8 | Units boundary | mm/deg in the system; m/rad only inside `solidworks_api.py` | Proposed |
+| D9 | Capability manifest | Adapter version + SolidWorks version + command tiers recorded in `session.json`, checkpoint, and `/api/status` | Proposed |
+| D10 | Post-Phase-1 expansion | Command registry + designer-intake priority; cheap/medium tiers in M3–M4, expensive tiers opt-in | Proposed |
 
 Mark a decision as `Accepted` or `Rejected` when confirmed; do not implement against an
 undecided item.
@@ -173,16 +176,102 @@ metrics SSE events, and `validation.json` need no changes.
 
 Anything else → explicit `ERROR: command ... is not supported by the SolidWorks backend`.
 
+The subset is deliberately small; section 8 defines how it grows after Phase 1 without
+touching the MCP contract, the server, or the UI.
+
 ---
 
-## 8. Milestones and acceptance criteria
+## 8. Extension model (post-Phase 1)
+
+Expansion after Phase 1 is expected, not a redesign. The MCP tool names and result shapes
+are the stable seam: a new modeling capability is a **new command in the registry**, not a
+new tool, server route, or bridge change.
+
+### 8.1 Command registry
+
+`solidworks_commands.py` keeps a registry instead of a `if command == ...` chain:
+
+```python
+COMMANDS = {}
+
+def command(name, params_schema, needs=(), verify=True):
+    def register(fn):
+        COMMANDS[name] = {
+            "fn": fn,
+            "schema": params_schema,   # shown by describe_command
+            "needs": needs,            # e.g. ("edge_pick", "sketch_open")
+            "verify": verify,          # run measure delta after the command
+            "tier": params_schema.get("tier", "cheap"),
+        }
+        return fn
+    return register
+
+@command("solid.fillet", {"edges": "list<point_mm>", "radius": "mm", "tier": "cheap"},
+         needs=("edge_pick",))
+def fillet(sw, params):
+    ...
+```
+
+- `list_commands` / `describe_command` are generated from `COMMANDS`, so the agent's
+  self-description is always truthful for the connected backend.
+- An unknown name still returns `ERROR: ... not supported`; adding a handler degrades
+  gracefully instead of changing behavior for existing commands.
+- Translators stay COM-free; `solidworks_api.py` provides the primitives they call.
+
+### 8.2 Capability manifest
+
+- The adapter exposes `adapter_version`, `solidworks_version`, and the sorted command list
+  (plus each command's tier) through `initialize` metadata and `list_commands`.
+- The server records this manifest in `session.json` and the checkpoint as `capabilities`.
+- `/api/status` reports it, so the UI/logs show which command set produced a model and a
+  resumed session can detect an adapter change.
+
+### 8.3 Expansion tiers
+
+| Tier | Commands | Effort | Gate |
+|---|---|---|---|
+| Cheap | extrude cut/join variants, chamfer, shell, linear/circular pattern, mirror, parameters/equations, sketch relations | Low — same sketch/extrude/selection mechanics | Designer intake says it is frequent; fake-COM test + real-SW smoke |
+| Medium | Hole Wizard, revolved cut, swept cut with a supplied path, configurations, materials/custom properties | Medium — feature data objects, selection marks | Sample part exists; measure delta verified |
+| Expensive | loft, boundary, sheet metal, weldments, surfacing, 2D drawings, mates | High — new document types, version-specific APIs, weak automated verification | Explicit decision + a benchmark part that cannot be built without it |
+
+Expansion order comes from the designer intake (frequency × value ÷ API effort), not from
+API convenience. See section 9 (M3/M4) for when the waves land.
+
+### 8.4 Definition of done for a new command
+
+- [ ] Handler in `solidworks_commands.py` + registry entry with schema and `needs`.
+- [ ] Unit conversion at the COM boundary (mm/deg in, m/rad out).
+- [ ] Fake-COM test: expected call sequence and parameter values.
+- [ ] `measure` delta assertion on a benchmark model (volume/bbox/body count change).
+- [ ] Real-SolidWorks smoke run on the target version.
+- [ ] `list_commands` / `describe_command` output included automatically.
+- [ ] Skill-doc entry in `modeling_SKILL_SOLIDWORKS.md` (when to use, when not to).
+- [ ] Unsupported-parameter path returns a specific error, not a silent default.
+- [ ] Capability manifest version bumped if behavior changed.
+
+### 8.5 Guardrails
+
+- Never add a command that cannot be verified by `measure`, a topology check, or a
+  feature-tree inspection.
+- Prefer several verified cheap commands over one unverifiable expensive one.
+- Keep expensive tiers opt-in per backend config, so a pilot does not silently depend on
+  half-supported sheet metal or lofts.
+- Every new command ships with a benchmark part; without one it is not "supported".
+- Existing commands keep their names, params, and result shapes; breaking one requires a
+  manifest version bump and a checkpoint-compatibility note.
+
+---
+
+## 9. Milestones and acceptance criteria
 
 ### M0 — Baseline and decisions
 
-- [ ] Confirm D1–D6.
+- [ ] Confirm D1–D6, D9, D10.
 - [ ] Record baseline: `381e4e2`, 27 tests passing, API + SolidCraft E2E = box 24,000 mm3.
 - [ ] Confirm target SolidWorks version and template paths on the build machine.
 - [ ] Confirm `pywin32` installs and `Dispatch("SldWorks.Application")` works.
+- [ ] Designer intake: top features by frequency/value, 5–10 benchmark parts + reference models.
+- [ ] Store the benchmark set (drawings + expected volume/bbox) for M2–M4 acceptance.
 
 Acceptance: decisions table filled in; a minimal COM attach script runs on the target machine.
 
@@ -215,6 +304,8 @@ stop works, checkpoint resumes, checkpoint contains no key.
 ### M3 — Feature depth and Codex
 
 - [ ] Arc/rounded rectangle sketches, cut/join extrude, revolve, holes, fillet, chamfer.
+- [ ] Command registry + capability manifest implemented (section 8); `list_commands` generated.
+- [ ] First expansion wave ordered by the designer intake (cheap tier).
 - [ ] `inspect_design`, `body_topology`, `list_commands`, `describe_command`, `skill_reference`.
 - [ ] `modeling_SKILL_SOLIDWORKS.md`.
 - [ ] Codex ACP + SolidWorks path.
@@ -244,7 +335,7 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 
 ---
 
-## 9. Progress tracker
+## 10. Progress tracker
 
 | Milestone | State | Last update | Evidence |
 |---|---|---|---|
@@ -258,9 +349,19 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 State values: `Not started`, `In progress`, `Blocked`, `Done`.
 Evidence: commit hash, test output, E2E artifact path.
 
+### Expansion tracker (after Phase 1)
+
+| Tier | Planned commands | State | Evidence |
+|---|---|---|---|
+| Cheap | cut/join extrude variants, chamfer, shell, patterns, mirror, equations, sketch relations | Not started | — |
+| Medium | Hole Wizard, revolved/swept cut, configurations, materials/custom properties | Not started | — |
+| Expensive | loft, boundary, sheet metal, weldments, surfacing, drawings, mates | Not started | — |
+
+Each command is only marked supported when its definition of done (section 8.4) is complete.
+
 ---
 
-## 10. Test strategy
+## 11. Test strategy
 
 Unit (no SolidWorks):
 
@@ -284,7 +385,7 @@ Regression:
 
 ---
 
-## 11. Risks and mitigations
+## 12. Risks and mitigations
 
 | Risk | Mitigation |
 |---|---|
@@ -296,10 +397,12 @@ Regression:
 | Feature coverage gaps | Explicit `unsupported` errors; `review_required`, never guess |
 | Performance (COM calls + rebuilds) | Batch ordering, minimal rebuilds, measured timings |
 | Existing SolidCraft regressions | Kernel defaults to solidcraft; full regression suite before merge |
+| Expansion scope creep | Registry + tiers + per-command definition of done; only verified commands are marked supported |
+| Silent half-supported features | Expensive tiers opt-in; unsupported parameters return specific errors |
 
 ---
 
-## 12. Working rules for implementation
+## 13. Working rules for implementation
 
 1. Do not change SolidCraft behavior; all new behavior is behind `kernel=solidworks`.
 2. Keep the MCP tool names and `measure` shape identical between kernels.
@@ -312,7 +415,10 @@ Regression:
 
 ---
 
-## 13. Change log
+## 14. Change log
 
 - 2026-12-08 — Plan created; architecture, contract, milestones M0–M5 defined.
 - 2026-12-08 — Plan stored in the repository root as `plan.md`.
+- 2026-12-09 — Added section 8 (extension model: command registry, capability manifest,
+  expansion tiers, per-command definition of done, guardrails); added D9–D10, designer
+  intake and benchmark set to M0, registry/manifest to M3, and the expansion tracker.
