@@ -491,6 +491,18 @@ class ComAdapterTests(unittest.TestCase):
         self.assertAlmostEqual(args[2], 0.001)
         self.assertAlmostEqual(args[3], math.radians(45))
 
+    def test_angle_dimension_is_written_in_radians(self):
+        self.doc.create_sketch('XY', 0.0, 'AngleSketch')
+        first = self.doc.sketch_line([0.0, 0.0], [20.0, 0.0])
+        second = self.doc.sketch_line([0.0, 0.0], [20.0, 20.0])
+        self.doc.add_dimension([first['line'], second['line']], 'angle', 30.0, 'theta')
+        values = self.com.log.args_for('SetSystemValue3')
+        self.assertAlmostEqual(values[-1][0], math.radians(30.0))
+        self.doc.finish_sketch()
+        self.doc.set_dimension('theta', 45.0)
+        values = self.com.log.args_for('SetSystemValue3')
+        self.assertAlmostEqual(values[-1][0], math.radians(45.0))
+
 
 # ---------------------------------------------------------------------------
 # Translator tests
@@ -656,6 +668,9 @@ class FakeMarkedDocument(RecordingModeller):
     def feature_count(self):
         return self.feature_total
 
+    def abort_sketch(self):
+        self.aborted = True
+
     def rollback(self, count):
         self.rollback_to.append(count)
         self.feature_total = count
@@ -728,6 +743,8 @@ class McpServerTests(unittest.TestCase):
         self.assertTrue(payload['failed']['review_required'])
         self.assertTrue(payload['rolled_back'])
         self.assertEqual(doc.rollback_to, [0])
+        # The parameter added by the failed batch is rolled back with its features.
+        self.assertNotIn('L', srv._context.parameters.values())
 
     def test_measure_tool_returns_closed_solid(self):
         srv, _ = self.make_server()
@@ -766,6 +783,71 @@ class McpServerTests(unittest.TestCase):
         payload = json.loads(result['content'][0]['text'])
         self.assertEqual(payload['kernel'], 'solidworks')
         self.assertIn('solid.extrude', payload['supported_commands'])
+
+
+class EndToEndFakeComTests(unittest.TestCase):
+    """The whole stack (MCP → translator → adapter → fake COM) without SolidWorks."""
+
+    def setUp(self):
+        self.com = FakeCom()
+        self.session = api.SolidWorksSession(
+            com=self.com, template='C:/templates/part.prtdot', timeout_s=5)
+        self.srv = server.SolidWorksServer(session=self.session)
+
+    def call(self, tool, arguments=None):
+        response = self.srv.handle({
+            'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+            'params': {'name': tool, 'arguments': arguments or {}},
+        })
+        result = response['result']
+        payload = json.loads(result['content'][0]['text'])
+        if result.get('isError'):
+            payload['_is_error'] = True
+        return payload
+
+    def test_parametric_plate_batch_over_mcp(self):
+        self.assertTrue(self.call('new_design', {})['ok'])
+        batch = self.call('batch', {'commands': [
+            {'command': 'parameters.add', 'params': {'name': 'L', 'expression': '80 mm'}},
+            {'command': 'parameters.add', 'params': {'name': 'W', 'expression': '50 mm'}},
+            {'command': 'parameters.add', 'params': {'name': 'T', 'expression': '6 mm'}},
+            {'command': 'sketch.create', 'params': {'plane': 'XY', 'name': 'PlateSketch'}},
+            {'command': 'sketch.draw.dimensioned', 'params': {
+                'command': 'sketch.rectangle.center',
+                'params': {'center': [0, 0], 'corner': [40, 25]},
+                'dimensions': {'width': 'L', 'height': 'W'}}},
+            {'command': 'sketch.solve', 'params': {}},
+            {'command': 'sketch.finish', 'params': {}},
+            {'command': 'solid.extrude', 'params': {'distance': 'T', 'name': 'Plate'}},
+        ]})
+        self.assertTrue(batch['ok'], batch)
+        self.assertEqual(batch['count'], 8)
+        extrusion = self.com.log.args_for('FeatureExtrusion3')[0]
+        self.assertAlmostEqual(extrusion[5], 0.006)   # 6 mm -> 0.006 m
+        self.assertEqual(extrusion[3], api.SW_END_COND_BLIND)
+
+        measured = self.call('measure', {})
+        self.assertTrue(measured['closed'])
+        self.assertAlmostEqual(measured['total']['volume_mm3'], 24000.0)
+        self.assertEqual(measured['total']['body_count'], 1)
+
+        self.assertTrue(self.call('validate', {})['ok'])
+        self.assertNotIn('_is_error', measured)
+
+    def test_unsupported_freeform_through_mcp_is_review_required(self):
+        self.call('new_design', {})
+        payload = self.call('execute', {'command': 'form.surface', 'params': {}})
+        self.assertTrue(payload.get('_is_error'))
+        self.assertTrue(payload.get('review_required'))
+        self.assertIn('freeform is not supported by the SolidWorks backend',
+                      payload.get('error', ''))
+
+    def test_solidcraft_only_tool_is_reported_not_unknown(self):
+        self.call('new_design', {})
+        payload = self.call('screenshot', {'view': 'iso'})
+        self.assertTrue(payload.get('_is_error'))
+        self.assertTrue(payload.get('review_required'))
+        self.assertIn('SolidWorks backend', payload.get('error', ''))
 
 
 if __name__ == '__main__':

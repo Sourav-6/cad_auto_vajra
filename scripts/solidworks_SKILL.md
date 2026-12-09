@@ -1,0 +1,93 @@
+# SolidWorks modeling skill (SolidFlow adapter)
+
+You are driving SolidWorks 2026 through the SolidWorks kernel of the SolidFlow
+workspace. SolidCraft remains the default kernel; this guide applies only when
+the run was started with the SolidWorks backend.
+
+## Units and coordinates
+
+- Every length is millimetres, every angle is degrees, Z is up.
+- Sketch planes and their 2D axes:
+  - `XY` (Front): x = +X, y = +Y, normal = +Z.
+  - `XZ` (Top): x = +X, y = -Z, normal = +Y.
+  - `YZ` (Right): x = +Y, y = +Z, normal = +X.
+- `sketch.create.offset` moves the sketch along its normal in millimetres.
+- Feature values, sketch coordinates and `edges`/`faces` picks are always mm.
+  The adapter converts to metres inside the COM boundary; never pass metres.
+
+## Expressions and parameters
+
+- Add named parameters with `parameters.add` (`unit`: `mm`, `deg`, or empty for
+  a plain number). Expressions can reference earlier parameters and may carry
+  units: `"L/2 - inset"`, `"2 in"`, `"30 deg"`.
+- Give every driving dimension a name (`sketch.dimension` with `name`), or use
+  `sketch.draw.dimensioned`, so `parameters.change` can re-drive the model.
+- After a parameter change, sketch dimensions update and the part rebuilds.
+  Verify the new volume; a parameter change that leaves the volume identical
+  usually modified nothing.
+
+## Supported commands (W1/W2 subset)
+
+Parameters: `parameters.add`, `parameters.change`, `set_parameter`,
+`parameters.list`.
+
+Sketches: `sketch.create`, `sketch.line`, `sketch.circle.center`,
+`sketch.rectangle.two_point`, `sketch.rectangle.center`, `sketch.point`,
+`sketch.dimension`, `sketch.draw.dimensioned`, `sketch.finish`,
+`sketch.solve`, `sketch.inspect`.
+
+Solids: `solid.extrude` (operations `new`, `join`, `cut`, `auto`; directions
+`positive`, `negative`, `symmetric`; `through_all`), `solid.fillet`,
+`solid.chamfer`.
+
+Unsupported (loft, sweep, hole wizard, shell, patterns, mirror, draft, rib,
+surfaces, freeform, reference geometry, splines, arcs) fail with
+`... is not supported by the SolidWorks backend` and are marked
+`review_required`. Never substitute a rough box for a feature the drawings
+require: report the gap instead.
+
+## Reliable sketch workflow
+
+1. `sketch.create` on the plane you need.
+2. Draw the profile. `sketch.rectangle.center` takes `center` and `corner`;
+   `sketch.rectangle.two_point` takes two opposite corners.
+3. Dimension it. Prefer `sketch.draw.dimensioned` with the drawing's named
+   sizes, e.g. width `L`, height `W`. Diameters drive circles (`type:
+   diameter`); radius dimensions are rejected.
+4. `sketch.solve` and require `fully_constrained: true` (dof 0) before
+   finishing. A partly constrained profile is fragile under parameter changes.
+5. `sketch.finish`, then `solid.extrude`.
+
+Sketch ids follow SolidCraft: `l1`… for lines, `c1`… for circles, `p1`… for
+points. Rectangle results also return `sides` (`bottom`, `right`, `top`,
+`left`) and `corners`; use those names in dimension requests.
+
+## Features and picks
+
+- A boss uses `operation: "new"` for the first body and `join` for later
+  material. A pocket uses `operation: "cut"`; prefer `through_all: true` when
+  the drawing says through.
+- `solid.fillet` and `solid.chamfer` select edges by world point `[x, y, z]` in
+  millimetres. When a pick is not obvious, call `body_topology` and read the
+  face/edge data instead of guessing.
+- Give every feature a name; names appear in `inspect_design` and make
+  failures diagnosable.
+
+## Verification rules
+
+- Call `measure {}` after every stage. It returns the SolidCraft shape:
+  `total.volume_mm3`, `bodies[].volume_mm3/closed/bbox`, `surfaces[]`,
+  `closed`, `whats_wrong`.
+- Check the expected bounding box, the expected volume, and `closed: true`.
+  A cut that leaves the volume unchanged has missed; a join that adds a body
+  did not touch the parent.
+- For hole and boss positions, trust `body_topology` cylinder `origin`, `axis`
+  and `radius`, not the centre of mass of a symmetric part.
+- Surface bodies are listed separately and never count as a closed solid.
+
+## Assemblies and limits
+
+- Assemblies are out of scope for this scaffold (deferred to M4). Model a
+  single part per job.
+- If the drawing needs an unsupported feature, or a dimension is unreadable or
+  ambiguous, stop and report `review_required` with the reason. Do not guess.

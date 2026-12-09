@@ -43,6 +43,24 @@ from solidworks_commands import (
 SERVER_NAME = "solidworks-mcp"
 PROTOCOL_VERSION = "2024-11-05"
 
+#: SolidCraft tools the bridges may still call that have no SolidWorks analogue.
+_SOLIDCRAFT_ONLY_TOOLS = {
+    "screenshot": "rendered viewport captures are a SolidCraft-only tool in this scaffold",
+    "compare_picture": "image comparison is a SolidCraft-only tool in this scaffold",
+}
+
+#: Tools that touch the COM document; they run on the session's STA worker thread.
+_DOCUMENT_TOOLS = {
+    "batch",
+    "execute",
+    "measure",
+    "inspect_design",
+    "body_topology",
+    "save",
+    "export",
+    "validate",
+}
+
 _SKILL = """# SolidWorks modeling (SolidFlow adapter)
 
 You are driving SolidWorks 2026 through the SolidWorks kernel.  SolidCraft
@@ -175,8 +193,17 @@ class SolidWorksServer:
         try:
             handler = getattr(self, f"_tool_{name}", None)
             if handler is None:
+                if name in _SOLIDCRAFT_ONLY_TOOLS:
+                    raise UnsupportedCommand(
+                        f"{name} is not supported by the SolidWorks backend: "
+                        f"{_SOLIDCRAFT_ONLY_TOOLS[name]}",
+                        review_required=True,
+                    )
                 raise UnknownCommand(f"unknown tool {name!r}")
-            payload = handler(arguments)
+            if name in _DOCUMENT_TOOLS:
+                payload = self._run_document(handler, arguments)
+            else:
+                payload = handler(arguments)
             return {"content": [{"type": "text", "text": _json_text(payload)}]}
         except _BatchFailure as exc:
             return {"content": [{"type": "text", "text": _json_text(exc.payload)}], "isError": True}
@@ -256,6 +283,7 @@ class SolidWorksServer:
         rollback = bool(arguments.get("rollback", True))
         context = self._context_or_new()
         snapshot = self._doc.feature_count()
+        state = context.snapshot()
         steps: List[Dict[str, Any]] = []
         for index, step in enumerate(commands):
             if not isinstance(step, dict):
@@ -269,7 +297,9 @@ class SolidWorksServer:
                 rolled_back = False
                 if rollback:
                     try:
+                        self._doc.abort_sketch()
                         self._doc.rollback(snapshot)
+                        context.restore(state)
                         rolled_back = True
                     except SolidWorksError as rollback_error:
                         rolled_back = False
@@ -303,11 +333,14 @@ class SolidWorksServer:
             params = arguments.get("arguments")
         context = self._context_or_new()
         snapshot = self._doc.feature_count()
+        state = context.snapshot()
         try:
             return execute_step(context, command_id, params)
         except CommandError:
             try:
+                self._doc.abort_sketch()
                 self._doc.rollback(snapshot)
+                context.restore(state)
             except SolidWorksError:
                 pass
             raise
@@ -348,6 +381,17 @@ class SolidWorksServer:
                 "review_required": not ok}
 
     # -- helpers -----------------------------------------------------------
+    def _run_document(self, handler: Callable[[Dict[str, Any]], Any],
+                      arguments: Dict[str, Any]) -> Any:
+        """Run a document tool on the session's STA worker thread."""
+        doc = self._doc
+        if doc is None:
+            raise SolidWorksError("no design is open; call new_design or open first")
+        call = getattr(doc, "call", None)
+        if callable(call):
+            return call(lambda: handler(arguments))
+        return handler(arguments)
+
     def _require_document(self) -> None:
         if self._doc is None:
             raise SolidWorksError("no design is open; call new_design or open first")

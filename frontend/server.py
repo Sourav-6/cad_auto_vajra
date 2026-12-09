@@ -57,7 +57,7 @@ JOBS_DIR = OUTPUT_DIR / 'jobs'
 SCRIPTS_DIR = WORKSPACE_DIR / 'scripts'
 UPLOADS_DIR = ROOT_DIR / 'uploads'
 SESSION_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
-SESSION_FILE_EXTS = ('.sc', '.step', '.stp', '.json', '.png', '.stl', '.3mf', '.obj')
+SESSION_FILE_EXTS = ('.sc', '.sldprt', '.step', '.stp', '.json', '.png', '.stl', '.3mf', '.obj')
 
 OUTPUT_DIR.mkdir(exist_ok=True)
 UPLOADS_DIR.mkdir(exist_ok=True)
@@ -222,10 +222,11 @@ def _parse_selected_filenames(single_name="", raw_multi=None):
 
 
 def _copy_latest_outputs(sc_path, step_path):
-    """Update latest_model.sc and latest_model.step copies when outputs exist."""
+    """Update the latest_model.* copies when outputs exist (native suffix preserved)."""
     try:
         if sc_path and Path(sc_path).exists():
-            shutil.copyfile(str(sc_path), str(OUTPUT_DIR / 'latest_model.sc'))
+            native_suffix = Path(sc_path).suffix.lower() or '.sc'
+            shutil.copyfile(str(sc_path), str(OUTPUT_DIR / ('latest_model' + native_suffix)))
         if step_path and Path(step_path).exists():
             shutil.copyfile(str(step_path), str(OUTPUT_DIR / 'latest_model.step'))
     except Exception:
@@ -369,6 +370,7 @@ def _session_outputs(job_dir):
     """List the browser-downloadable artifacts a build session keeps on disk."""
     ranks = {
         '.sc': 0,
+        '.sldprt': 0,
         '.step': 1,
         '.stp': 1,
         '.stl': 2,
@@ -803,10 +805,18 @@ def get_backend_args(kernel=None, host='127.0.0.1', port=27878):
 
 def _kernel_combination_error(kernel, engine):
     """Return a user-facing error for an unsupported kernel/engine pair, else ''."""
-    if kernel == KERNEL_SOLIDWORKS and str(engine or '').strip().lower() == 'local':
+    if kernel != KERNEL_SOLIDWORKS:
+        return ''
+    engine_name = str(engine or '').strip().lower()
+    if engine_name in ('local', 'blueprint'):
         return (
             'The Blueprint engine does not support the SolidWorks backend yet (deferred to M4). '
-            'Choose the Codex ACP or API engine.'
+            'Choose the API engine.'
+        )
+    if engine_name == 'codex':
+        return (
+            'The Codex ACP engine does not support the SolidWorks backend yet (scheduled for M3). '
+            'Choose the API engine.'
         )
     return ''
 
@@ -870,7 +880,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 if rel_name.endswith(('.step', '.stp')):
                     self.send_header('Content-Type', 'application/step')
                     self.send_header('Content-Disposition', f'attachment; filename="{rel_name}"')
-                elif rel_name.endswith('.sc'):
+                elif rel_name.endswith(('.sc', '.sldprt')):
                     self.send_header('Content-Type', 'application/octet-stream')
                     self.send_header('Content-Disposition', f'attachment; filename="{rel_name}"')
                 elif rel_name.endswith('.png'):
@@ -1595,8 +1605,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     pass
 
             try:
-                shutil.copyfile(str(sc_path), str(OUTPUT_DIR / 'latest_model.sc'))
-                shutil.copyfile(str(step_path), str(OUTPUT_DIR / 'latest_model.step'))
+                _copy_latest_outputs(sc_path, step_path)
             except Exception:
                 pass
 
@@ -2433,8 +2442,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             rpc('tools/call', {'name': 'export', 'arguments': {'path': str(step_path)}})
 
             try:
-                shutil.copyfile(str(sc_path), str(OUTPUT_DIR / 'latest_model.sc'))
-                shutil.copyfile(str(step_path), str(OUTPUT_DIR / 'latest_model.step'))
+                _copy_latest_outputs(sc_path, step_path)
             except Exception:
                 pass
 

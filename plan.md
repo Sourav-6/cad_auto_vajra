@@ -1,6 +1,6 @@
 # Plan — SolidWorks CAD backend for CAD Studio (Approach B)
 
-Status: Design approved; M2 not started
+Status: Design approved; M2 adapter core scaffolded (fake-COM green, real COM smoke pending a SolidWorks machine)
 Created: 2026-12-08
 Branch: `feat/solidworks` (from `feat/api` at `eec1584`)
 Baseline commit: `381e4e2` (merge of `sfeatures` into `feat/api`)
@@ -399,12 +399,14 @@ Acceptance: default requests are unchanged; all existing tests pass; selecting
 
 ### M2 — SolidWorks MCP adapter core
 
-- [ ] `solidworks_api.py`: STA worker, attach/launch, templates, unit conversion, selection,
+- [x] `solidworks_api.py`: STA worker, attach/launch, templates, unit conversion, selection,
   measure, save/export, exit; per-call timeouts.
-- [ ] `solidworks_commands.py`: W1/W2 subset translation (sections 7.1–7.2).
-- [ ] `solidworks_mcp_server.py`: protocol, tool schemas, dispatch, error convention.
-- [ ] Bridges: backend-aware skill doc, logs, disable SolidCraft CLI measure fallback.
-- [ ] Fake COM model + translator/MCP tests.
+- [x] `solidworks_commands.py`: W1/W2 subset translation (sections 7.1–7.2).
+- [x] `solidworks_mcp_server.py`: protocol, tool schemas, dispatch, error convention.
+- [x] Bridges: backend-aware skill doc, logs, disable SolidCraft CLI measure fallback.
+  Codex ACP + SolidWorks is blocked with an explicit M3 message until its prompt is ported.
+- [x] Fake COM model + translator/MCP tests.
+- [ ] Real COM smoke on a SolidWorks machine (blocked on hardware).
 
 Scaffolding note (2026-12-09): start with contract/registry/fake-COM layer so tests run
 without SolidWorks or `pywin32`. Real COM attach/smoke is blocked on a SolidWorks desktop
@@ -479,7 +481,7 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 |---|---|---|---|
 | M0 Baseline | In progress | 2026-12-09 | D1/D4/D6 accepted; designer list mapped (7.1); baseline 45 tests pass; machine probe: pywin32/SolidWorks not installed here; D2/D3/D5/D11/D12+benchmarks pending |
 | M1 Kernel plumbing | Done | 2026-12-09 | `376cf64`; 45 tests pass; solidworks-without-adapter verified clear error |
-| M2 Adapter core | Not started | — | — |
+| M2 Adapter core | In progress | 2026-12-09 | `ea57918`, `495ca51`: adapter, translator, MCP server, fake-COM tests (74 pass); real COM smoke pending SolidWorks machine |
 | M3 W1–W3 / Codex | Not started | — | — |
 | M3.5 Surface wave | Not started | — | Gated by D11/D12 |
 | M4 Assemblies / editing | Not started | — | Gated by D3 |
@@ -522,7 +524,7 @@ Integration (machine with SolidWorks):
 
 Regression:
 
-- `python -m unittest discover -s tests` must stay green (currently 45 tests).
+- `python -m unittest discover -s tests` must stay green (currently 74 tests).
 - SolidCraft E2E (API backend) must remain 24,000 mm3 / 1 closed body.
 
 ---
@@ -584,3 +586,11 @@ Regression:
 - 2026-12-09 — Machine probe (this workspace): Python 3.14.7, `pywin32`/`win32com` not
   installed, no SolidWorks install/registry detected. M2 scaffolding will be fake-COM-first so
   tests run without SolidWorks; real COM attach/smoke requires a SolidWorks desktop machine.
+- 2026-12-09 — M2 adapter core scaffolded: `scripts/solidworks_api.py` (STA COM worker, mm/deg
+  boundary, expressions, sketches, extrude/cut, fillet/chamfer, SolidCraft-shaped measure,
+  topology, rollback), `scripts/solidworks_commands.py` (W1/W2 registry with explicit
+  `review_required` refusals), `scripts/solidworks_mcp_server.py` (stdio JSON-RPC, lifecycle,
+  batch rollback, `ERROR:` convention), SolidWorks skill/reference docs, API-bridge backend
+  awareness (`.sldprt`, kernel prompt, no SolidCraft measure fallback), and
+  `tests/test_solidworks_adapter.py` (fake COM; 74 tests pass). Codex ACP + SolidWorks stays
+  blocked with an M3 message. Real COM smoke still pending a SolidWorks machine.

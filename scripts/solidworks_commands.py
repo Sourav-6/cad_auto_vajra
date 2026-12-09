@@ -14,6 +14,7 @@ silently approximated.
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -83,6 +84,12 @@ class ParameterStore:
 
     def values(self) -> Dict[str, float]:
         return {name: parameter.value for name, parameter in self._values.items()}
+
+    def snapshot(self) -> Dict[str, Parameter]:
+        return copy.deepcopy(self._values)
+
+    def restore(self, snapshot: Dict[str, Parameter]) -> None:
+        self._values = copy.deepcopy(snapshot)
 
     def list(self) -> List[Dict[str, Any]]:
         return [
@@ -233,6 +240,28 @@ class CommandContext:
         if self.active_sketch and self.active_sketch in self.sketches:
             self.sketches[self.active_sketch].update(payload)
         self.active_sketch = None
+
+    # -- rollback ----------------------------------------------------------
+    def snapshot(self) -> Dict[str, Any]:
+        """Capture translator state so a failed batch can be undone exactly."""
+        return {
+            "parameters": self.parameters.snapshot(),
+            "dimensions": dict(self.dimensions),
+            "sketches": copy.deepcopy(self.sketches),
+            "active_sketch": self.active_sketch,
+            "feature_counts": dict(self.feature_counts),
+            "created_bodies": list(self.created_bodies),
+            "dimension_counter": self._dimension_counter,
+        }
+
+    def restore(self, state: Dict[str, Any]) -> None:
+        self.parameters.restore(state["parameters"])
+        self.dimensions = dict(state["dimensions"])
+        self.sketches = copy.deepcopy(state["sketches"])
+        self.active_sketch = state["active_sketch"]
+        self.feature_counts = dict(state["feature_counts"])
+        self.created_bodies = list(state["created_bodies"])
+        self._dimension_counter = state["dimension_counter"]
 
 
 # ---------------------------------------------------------------------------

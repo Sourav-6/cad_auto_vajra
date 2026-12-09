@@ -530,6 +530,7 @@ class SolidWorksDocument:
         self._last_sketch_name = ""
         self._counters = {"l": 0, "c": 0, "a": 0, "p": 0}
         self._dimensions: Dict[str, Any] = {}
+        self._dimension_kinds: Dict[str, str] = {}
         self._features: List[str] = []
 
     # -- low level ---------------------------------------------------------
@@ -562,7 +563,7 @@ class SolidWorksDocument:
         def save_doc() -> Any:
             return self.ext.SaveAs3(target, 0, SW_SAVE_SILENT, None, None, 0, 0)
 
-        result = self.call(save_doc)
+        result = save_doc()
         ok = _first(result)
         if ok is False or ok == 0:
             raise SolidWorksError(f"SolidWorks could not save {target!r}: {result!r}")
@@ -578,7 +579,7 @@ class SolidWorksDocument:
                 target, 0, SW_SAVE_SILENT | SW_SAVE_COPY, None, None, 0, 0
             )
 
-        result = self.call(export_doc)
+        result = export_doc()
         ok = _first(result)
         if ok is False or ok == 0:
             raise SolidWorksError(f"SolidWorks could not export {target!r}: {result!r}")
@@ -771,8 +772,22 @@ class SolidWorksDocument:
         u2, v2 = float(p1[0]), float(p1[1])
         segment = self._sketch_segment(u1, v1, u2, v2, construction)
         line_id = self._next_id("l")
-        start_id = self._register(_SketchEntity(f"{line_id}.start", "point", None, u1, v1))
-        end_id = self._register(_SketchEntity(f"{line_id}.end", "point", None, u2, v2))
+        start_point = end_point = None
+        for getter, target in (("GetStartPoint2", "start"), ("GetEndPoint2", "end")):
+            try:
+                point = getattr(segment, getter)()
+            except Exception:
+                point = None
+            if target == "start":
+                start_point = point
+            else:
+                end_point = point
+        start_id = self._register(
+            _SketchEntity(f"{line_id}.start", "point", start_point, u1, v1)
+        )
+        end_id = self._register(
+            _SketchEntity(f"{line_id}.end", "point", end_point, u2, v2)
+        )
         self._register(_SketchEntity(line_id, "line", segment, (u1 + u2) / 2, (v1 + v2) / 2,
                                      {"start": start_id, "end": end_id, "construction": construction}))
         return {"line": line_id, "points": [start_id, end_id]}
@@ -785,7 +800,17 @@ class SolidWorksDocument:
         if arc is None:
             raise SolidWorksError("SolidWorks CreateCircleByRadius returned nothing")
         circle_id = self._next_id("c")
-        center_id = self._register(_SketchEntity(f"{circle_id}.center", "point", None, uc, vc))
+        center_point = None
+        for getter in ("GetCenterPoint2", "GetCenterPoint"):
+            try:
+                center_point = getattr(arc, getter)()
+                if center_point is not None:
+                    break
+            except Exception:
+                center_point = None
+        center_id = self._register(
+            _SketchEntity(f"{circle_id}.center", "point", center_point, uc, vc)
+        )
         self._register(_SketchEntity(circle_id, "circle", arc, uc, vc,
                                      {"radius": float(radius_mm), "center": center_id}))
         return {"circle": circle_id, "center": center_id}
@@ -915,13 +940,16 @@ class SolidWorksDocument:
             raise UnsupportedGeometry(
                 "the SolidWorks backend supports diameter dimensions; use type 'diameter'"
             )
-        if kind not in {"length", "diameter", "horizontal", "vertical", "distance"}:
+        if kind not in {"length", "diameter", "horizontal", "vertical", "distance",
+                        "angle"}:
             raise UnsupportedGeometry(f"dimension type {kind!r} is not supported")
         entities = [self._entity(entity_id) for entity_id in entity_ids]
         if not entities:
             raise SolidWorksError("a dimension needs at least one entity")
         if kind in {"length", "diameter"} and len(entities) != 1:
             raise SolidWorksError(f"a {kind} dimension takes exactly one entity")
+        if kind == "angle" and len(entities) != 2:
+            raise SolidWorksError("an angle dimension takes two lines")
         if kind in {"horizontal", "vertical"} and len(entities) == 1:
             entities = [entities[0], self._entity("origin")]
         if kind in {"horizontal", "vertical", "distance"} and len(entities) != 2:
@@ -960,32 +988,36 @@ class SolidWorksDocument:
                 dimension = None
         if dimension is None:
             raise SolidWorksError("SolidWorks added a display dimension but no driving dimension")
-        self._set_dimension_value(dimension, value)
+        self._set_dimension_value(dimension, value, kind)
         if label:
             self._dimensions[str(label)] = dimension
+            self._dimension_kinds[str(label)] = kind
         return {"dimension": str(label or kind), "type": kind, "value": float(value)}
 
     @staticmethod
-    def _set_dimension_value(dimension: Any, value: float) -> None:
+    def _set_dimension_value(dimension: Any, value: float, kind: str = "length") -> None:
+        raw = deg_to_rad(value) if str(kind).lower() == "angle" else mm_to_m(value)
         try:
-            status = dimension.SetSystemValue3(mm_to_m(value), 2, None)
+            status = dimension.SetSystemValue3(raw, 2, None)
             if status in (0, None):
                 return
         except Exception:
             pass
         try:
-            dimension.SystemValue = mm_to_m(value)
+            dimension.SystemValue = raw
             return
         except Exception as exc:
             raise SolidWorksError(f"could not set the dimension value: {exc}") from exc
 
     def set_dimension(self, label: str, value: float) -> Dict[str, Any]:
-        dimension = self._dimensions.get(str(label))
+        key = str(label)
+        dimension = self._dimensions.get(key)
         if dimension is None:
             raise SolidWorksError(f"unknown driving dimension {label!r}")
-        self._set_dimension_value(dimension, value)
+        kind = self._dimension_kinds.get(key, "length")
+        self._set_dimension_value(dimension, value, kind)
         self.rebuild()
-        return {"dimension": str(label), "value": float(value)}
+        return {"dimension": key, "value": float(value), "kind": kind}
 
     def finish_sketch(self) -> Dict[str, Any]:
         sketch = self._require_sketch()
@@ -1011,6 +1043,19 @@ class SolidWorksDocument:
             "constrained_status": status,
             "dof": 0 if status == SW_CONSTRAINED_FULL else None,
         }
+
+    def abort_sketch(self) -> None:
+        """Close the active sketch, if any, before a batch rollback deletes it."""
+        if self._sketch is None:
+            return
+        try:
+            self.sm.InsertSketch(True)
+        except Exception:
+            pass
+        self._sketch = None
+        self._sketch_transform = None
+        self._entities = {}
+        self._last_sketch_feature = None
 
     def sketch_status(self) -> Dict[str, Any]:
         """Report constraint state without closing the open sketch."""

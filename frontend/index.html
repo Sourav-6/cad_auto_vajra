@@ -1686,7 +1686,7 @@
               <span class="pace-caption">Engine</span>
               <div class="segmented" role="group" aria-label="Build engine">
                 <button type="button" class="segment-btn active" id="engineBlueprintBtn" data-engine="local" onclick="setEngine('local', this)">Blueprint</button>
-                <button type="button" class="segment-btn" data-engine="codex" onclick="setEngine('codex', this)">Codex ACP</button>
+                <button type="button" class="segment-btn" id="engineCodexBtn" data-engine="codex" onclick="setEngine('codex', this)">Codex ACP</button>
                 <button type="button" class="segment-btn" data-engine="api" onclick="setEngine('api', this)">API</button>
               </div>
             </div>
@@ -1946,13 +1946,31 @@
       return kernel === 'solidworks' ? 'SolidWorks' : 'SolidCraft';
     }
 
+    function kernelEngineBlockMessage() {
+      if (buildKernel !== 'solidworks') return '';
+      if (buildEngine === 'local') {
+        return 'Blueprint + SolidWorks is deferred to M4. Choose the API engine.';
+      }
+      if (buildEngine === 'codex') {
+        return 'Codex ACP + SolidWorks is scheduled for M3. Choose the API engine.';
+      }
+      return '';
+    }
+
     function applyKernelUiState() {
+      const solidworks = buildKernel === 'solidworks';
       const blueprintBtn = document.getElementById('engineBlueprintBtn');
       if (blueprintBtn) {
-        const blocked = buildKernel === 'solidworks';
-        blueprintBtn.disabled = blocked;
-        blueprintBtn.title = blocked
-          ? 'Blueprint + SolidWorks is deferred to M4. Choose Codex ACP or API.'
+        blueprintBtn.disabled = solidworks;
+        blueprintBtn.title = solidworks
+          ? 'Blueprint + SolidWorks is deferred to M4. Choose the API engine.'
+          : '';
+      }
+      const codexBtn = document.getElementById('engineCodexBtn');
+      if (codexBtn) {
+        codexBtn.disabled = solidworks;
+        codexBtn.title = solidworks
+          ? 'Codex ACP + SolidWorks is scheduled for M3. Choose the API engine.'
           : '';
       }
       const swBtn = document.getElementById('kernelSolidworksBtn');
@@ -1990,8 +2008,9 @@
         if (kernel === 'solidworks' && solidworksStatus && !solidworksStatus.available) {
           appendLog(`[KERNEL] ${solidworksStatus.reason || 'SolidWorks backend is unavailable.'}`, 'warning');
         }
-        if (kernel === 'solidworks' && buildEngine === 'local') {
-          appendLog('[KERNEL] Blueprint + SolidWorks is deferred to M4. Choose Codex ACP or API.', 'warning');
+        if (kernel === 'solidworks') {
+          const blockMessage = kernelEngineBlockMessage();
+          if (blockMessage) appendLog(`[KERNEL] ${blockMessage}`, 'warning');
         }
       }
     }
@@ -1999,11 +2018,9 @@
     function restoreBuildButton() {
       const btn = document.getElementById('btnBuild');
       if (btn) {
-        const blocked = buildKernel === 'solidworks' && buildEngine === 'local';
-        btn.disabled = blocked;
-        btn.title = blocked
-          ? 'Blueprint + SolidWorks is deferred to M4. Choose Codex ACP or API.'
-          : '';
+        const blockMessage = kernelEngineBlockMessage();
+        btn.disabled = Boolean(blockMessage);
+        btn.title = blockMessage;
         let html = buildEngine === 'codex'
           ? DEFAULT_BUILD_BTN_HTML.replace('Build 3D Model in SolidCraft', 'Build with Codex ACP in SolidCraft')
           : buildEngine === 'api'
