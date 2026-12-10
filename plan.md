@@ -426,6 +426,8 @@ Acceptance: default requests are unchanged; all existing tests pass; selecting
 - [x] Fake COM model + translator/MCP tests.
 - [x] Acceptance case 1 exercised through the fake COM stack: 40 × 30 × 20 box → 24,000 mm³,
   1 closed body, `.sldprt` and `.step` paths returned.
+- [x] `scripts/smoke_solidworks.py`: box round-trip plus the drilled/filleted plate, with
+  explicit volume, hole-radius and artifact checks (CLI wiring covered by tests; run pending).
 - [ ] Real COM smoke on a SolidWorks machine (blocked on hardware).
 
 Scaffolding note (2026-12-09): start with contract/registry/fake-COM layer so tests run
@@ -502,7 +504,7 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 |---|---|---|---|
 | M0 Baseline | Done | 2026-12-10 | D1–D6/D11/D12 decided; 8 benchmarks selected with volumes; pywin32 present, SolidWorks not installed here |
 | M1 Kernel plumbing | Done | 2026-12-09 | `376cf64`; 45 tests pass; solidworks-without-adapter verified clear error |
-| M2 Adapter core | In progress | 2026-12-10 | `ea57918`, `495ca51`, `cfb4bb8`: adapter, translator, MCP server, backend-aware bridge/UI, SelectByRay picks, fake-COM tests (83 pass, box acceptance case included); real COM smoke pending SolidWorks machine |
+| M2 Adapter core | In progress | 2026-12-10 | `ea57918`, `495ca51`, `cfb4bb8`, `2bed3ef`: adapter, translator, MCP server, backend-aware bridge/UI, SelectByRay picks, smoke script, fake-COM tests (87 pass); real COM smoke pending SolidWorks machine |
 | M3 W1–W3 / Codex | Not started | — | — |
 | M3.5 Surface wave | Not started | — | Gated by D11/D12 |
 | M4 Assemblies / editing | Not started | — | Gated by D3 |
@@ -545,7 +547,7 @@ Integration (machine with SolidWorks):
 
 Regression:
 
-- `python -m unittest discover -s tests` must stay green (currently 83 tests).
+- `python -m unittest discover -s tests` must stay green (currently 87 tests).
 - SolidCraft E2E (API backend) must remain 24,000 mm3 / 1 closed body.
 
 ---
@@ -630,3 +632,7 @@ Regression:
   surfaces stay separate/never closed, and surfacing is agent modeling (M3.5). Selected the
   first 8 benchmarks from Levels 01, 02, 03, 04, 05, 06, 07 and 10 with their printed volumes.
   Machine probe repeated: `pywin32` now imports, SolidWorks is still absent. 83 tests pass.
+- 2026-12-10 — Added `scripts/smoke_solidworks.py` (box round-trip, drilled/filleted plate,
+  volume/hole/artifact assertions, JSON report, exit codes for unavailable/failure) and its CLI
+  tests. On this machine it exits 2 with `SolidWorks unavailable: ... Invalid class string`;
+  the run itself awaits a SolidWorks desktop. 87 tests pass.
