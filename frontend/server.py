@@ -822,6 +822,13 @@ def get_backend_args(kernel=None, host='127.0.0.1', port=27878):
     return get_solidworks_args()
 
 
+def native_model_path(base_dir, slug, kernel=None):
+    """Native model path for a kernel: ``.sldprt`` on SolidWorks, ``.sc`` otherwise."""
+    if normalize_kernel(kernel) == KERNEL_SOLIDWORKS:
+        return Path(base_dir) / f"{slug}.sldprt"
+    return Path(base_dir) / f"{slug}.sc"
+
+
 def _kernel_combination_error(kernel, engine):
     """Return a user-facing error for an unsupported kernel/engine pair, else ''."""
     if kernel != KERNEL_SOLIDWORKS:
@@ -830,12 +837,7 @@ def _kernel_combination_error(kernel, engine):
     if engine_name in ('local', 'blueprint'):
         return (
             'The Blueprint engine does not support the SolidWorks backend yet (deferred to M4). '
-            'Choose the API engine.'
-        )
-    if engine_name == 'codex':
-        return (
-            'The Codex ACP engine does not support the SolidWorks backend yet (scheduled for M3). '
-            'Choose the API engine.'
+            'Choose the API or Codex ACP engine.'
         )
     return ''
 
@@ -1424,7 +1426,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 slug_suffix = '_multi' if len(drawing_paths) > 1 else ''
                 slug = 'api_' + (re.sub(r'[^a-zA-Z0-9_-]', '_', base_label.lower()).strip('_') or 'model') + slug_suffix
                 job_dir = requested_session_dir or _new_job_dir(slug)
-                sc_path = job_dir / f"{slug}.sc"
+                sc_path = native_model_path(job_dir, slug, kernel)
                 step_path = job_dir / f"{slug}.step"
                 if session_name:
                     _write_session_name(job_dir, session_name)
@@ -1495,7 +1497,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 slug_suffix = '_multi' if len(drawing_paths) > 1 else ''
                 slug = 'codex_' + (re.sub(r'[^a-zA-Z0-9_-]', '_', base_label.lower()).strip('_') or 'model') + slug_suffix
                 job_dir = requested_session_dir or _new_job_dir(slug)
-                sc_path = job_dir / f"{slug}.sc"
+                sc_path = native_model_path(job_dir, slug, kernel)
                 step_path = job_dir / f"{slug}.step"
                 if session_name:
                     _write_session_name(job_dir, session_name)
@@ -1970,7 +1972,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     step_path = Path(prev_cp.get('step_path') or sc_path.with_suffix('.step'))
                     slug = sc_path.stem
                 else:
-                    sc_path = job_dir / f"{slug}.sc"
+                    sc_path = native_model_path(job_dir, slug, kernel)
                     step_path = job_dir / f"{slug}.step"
                 _set_build_job(build_id, job_dir.name)
                 if not resume_job_dir:
@@ -2114,7 +2116,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     step_path = Path(prev_cp.get('step_path') or sc_path.with_suffix('.step'))
                     slug = sc_path.stem
                 else:
-                    sc_path = job_dir / f"{slug}.sc"
+                    sc_path = native_model_path(job_dir, slug, kernel)
                     step_path = job_dir / f"{slug}.step"
                 _set_build_job(build_id, job_dir.name)
                 if not resume_job_dir:

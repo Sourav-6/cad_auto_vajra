@@ -3,9 +3,11 @@
 """
 Codex ACP bridge for SolidFlow CAD workspace.
 
-Drives @agentclientprotocol/codex-acp (stdio JSON-RPC) with the SolidCraft MCP
+Drives @agentclientprotocol/codex-acp (stdio JSON-RPC) with a CAD kernel MCP
 server attached so a 2D blueprint or specification can be analyzed and modeled
-live as a 3D CAD solid, then verified, saved (.sc), and exported (.step).
+live as a 3D CAD solid, then verified, saved (.sc / .sldprt), and exported
+(.step).  The kernel is chosen by the caller: SolidCraft stays the default and
+SolidWorks uses the same MCP tool contract.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import io
 import json
 import math
 import os
+import sys
 import threading
 import queue
 import re
@@ -449,6 +452,79 @@ def _scan_measure_metrics(text):
     return None
 
 
+def _measure_backend_result(backend, backend_args, sc_path):
+    """Authoritative measure after a build, dispatched by kernel."""
+    if str(backend or "").strip().lower() == "solidworks":
+        return _measure_solidworks_result(backend_args, sc_path)
+    return _measure_solidcraft_result(backend_args, sc_path)
+
+
+def _measure_solidworks_result(backend_args, sc_path, timeout_s=240):
+    """Reopen the saved .sldprt in a fresh adapter session and measure it.
+
+    The Codex run's MCP child owns the open document, so it is stopped first;
+    this session opens the saved file, measures it and closes it again.  Any
+    failure leaves the volume empty, which the caller reports as review_required.
+    """
+    measured_vol = None
+    is_closed = False
+    body_count = 0
+    measure_data = {}
+    if not sc_path or not Path(sc_path).exists():
+        return measured_vol, is_closed, body_count, measure_data
+
+    proc = None
+    try:
+        env = os.environ.copy()
+        env.setdefault("NO_BROWSER", "1")
+        proc = subprocess.Popen(
+            list(backend_args),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            env=env,
+        )
+        messages = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+             "params": {"protocolVersion": "2024-11-05", "capabilities": {},
+                        "clientInfo": {"name": "solidflow-verify", "version": "1.0"}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+             "params": {"name": "open", "arguments": {"path": str(sc_path)}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+             "params": {"name": "measure", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+             "params": {"name": "close_design", "arguments": {}}},
+        ]
+        payload = "".join(json.dumps(message) + "\n" for message in messages)
+        stdout, _ = proc.communicate(input=payload, timeout=timeout_s)
+        replies = {}
+        for line in (stdout or "").splitlines():
+            try:
+                message = json.loads(line)
+            except Exception:
+                continue
+            if isinstance(message, dict) and "id" in message:
+                replies[message["id"]] = message
+        result = (replies.get(3) or {}).get("result") or {}
+        content = result.get("content") or []
+        if content:
+            data = json.loads(content[0].get("text") or "{}")
+            measure_data = data
+            measured_vol = (data.get("total") or {}).get("volume_mm3")
+            bodies = data.get("bodies") or []
+            body_count = len(bodies)
+            if bodies:
+                is_closed = all(bool(body.get("closed")) for body in bodies)
+    except Exception:
+        pass
+    finally:
+        _kill_process_tree(proc)
+
+    return measured_vol, is_closed, body_count, measure_data
+
+
 def _measure_solidcraft_result(solidcraft_args, sc_path):
     """Query SolidCraft for authoritative volume, bodies, and closed-solid verification."""
     cli_exe = solidcraft_args[0]
@@ -598,7 +674,7 @@ def build_with_codex_acp(
     resume_job_dir=None,
     backend="",
 ):
-    """Run Codex ACP (codex-acp CLI, stdio JSON-RPC) with solidflow_cad SolidCraft MCP."""
+    """Run Codex ACP (codex-acp CLI, stdio JSON-RPC) with a CAD kernel MCP server."""
     def emit(event_type, data):
         if on_event:
             on_event(event_type, data)
@@ -607,12 +683,26 @@ def build_with_codex_acp(
     if not codex_cmd:
         raise RuntimeError("codex-acp is not installed. Run: npm install -g @agentclientprotocol/codex-acp")
 
+    backend_name = str(backend or "solidcraft").strip().lower() or "solidcraft"
+    is_solidworks = backend_name == "solidworks"
+    product_name = "SolidWorks" if is_solidworks else "SolidCraft"
+    native_suffix = ".sldprt" if is_solidworks else ".sc"
+    skill_files = (
+        ("scripts/solidworks_SKILL.md", "scripts/solidworks_reference.md")
+        if is_solidworks else
+        ("scripts/modeling_SKILL.md", "scripts/modeling_reference.md")
+    )
+
     workspace_dir = Path(workspace_dir or ROOT_DIR).resolve()
     if not solidcraft_args:
-        cli_path = r"C:\Program Files\SolidCraft\solidcraft-cli.exe"
-        if not os.path.exists(cli_path):
-            cli_path = "solidcraft-cli"
-        solidcraft_args = [cli_path, "mcp", "--headless", "--allow-any-path"]
+        if is_solidworks:
+            adapter = Path(__file__).resolve().parent / "solidworks_mcp_server.py"
+            solidcraft_args = [sys.executable, str(adapter), "--stdio"]
+        else:
+            cli_path = r"C:\Program Files\SolidCraft\solidcraft-cli.exe"
+            if not os.path.exists(cli_path):
+                cli_path = "solidcraft-cli"
+            solidcraft_args = [cli_path, "mcp", "--headless", "--allow-any-path"]
 
     resolved_paths = []
     for cand in list(file_paths or []) + ([file_path] if file_path else []):
@@ -744,7 +834,7 @@ def build_with_codex_acp(
                     flush_text_buffer(); title = upd.get("title", "tool"); status = upd.get("status", "")
                     if "mcp__solidflow_cad__startup" in title and status == "failed":
                         err_txt = "".join(item.get("content", {}).get("text", "") for item in upd.get("content", []))
-                        raise RuntimeError(f"SolidCraft MCP startup inside Codex failed: {err_txt}")
+                        raise RuntimeError(f"{product_name} MCP startup inside Codex failed: {err_txt}")
                     tool_calls_count += 1
                     emit("feature", {"index": tool_calls_count, "total": tool_calls_count + 2, "desc": title, "pct": min(92, 15 + tool_calls_count * 7)})
                     emit("log", {"text": f"[CODEX -> TOOL] {title}", "level": "cherry"})
@@ -755,7 +845,7 @@ def build_with_codex_acp(
                         emit("log", {"text": f"  -> {title}: {status}", "level": "success" if status == "completed" else "warning"})
 
     try:
-        emit("stage", {"stage": 1, "status": "in-progress", "label": "Starting Codex ACP + SolidCraft MCP"})
+        emit("stage", {"stage": 1, "status": "in-progress", "label": f"Starting Codex ACP + {product_name} MCP"})
         emit("log", {"text": f"[CODEX] Launching {Path(codex_cmd).name}...", "level": "cherry"})
         run_started_at = time.time()
         start_time = run_started_at; deadline = start_time + timeout_s
@@ -808,8 +898,28 @@ def build_with_codex_acp(
             partial_line = (f"- Partial canvas snapshot: {prev_checkpoint['partial_sc_path']} (open it with `{server_name}` `open`, then `inspect_design` & `measure {{}}` before continuing)\n" if prev_checkpoint.get("partial_sc_path") and Path(prev_checkpoint["partial_sc_path"]).exists() else "")
             resume_block = ("\n=== RESUME FROM PREVIOUS CHECKPOINT ===\n" f"Previous run status: {prev_checkpoint.get('status')} ({prev_checkpoint.get('failure_reason') or 'stopped'})\n" "Already saved & verified artifacts (DO NOT rebuild these):\n" + ("\n".join(prev_files) if prev_files else "- (None saved yet)") + "\n" + partial_line + f"New/updated user instruction: {prompt or '(Continue remaining work and save/export primary paths)'}\n" "Continue ONLY the remaining parts/features and finish by saving/exporting to the primary Save Paths.\n=== END RESUME CONTEXT ===\n\n")
 
+        visual_step = (
+            f"7. After all features are built, call `{server_name}` `measure` (`closed: true`, bbox, volume). "
+            f"Visual confirmation is not available on this kernel: instead check each hole/boss with "
+            f"`{server_name}` `body_topology` (`faces: \"cylinders\"`) and fix any discrepancy.\n"
+            if is_solidworks else
+            f"7. After all features (fillets, chamfers, grooves, notches, countersinks, pockets, bores) are built, call `{server_name}` `measure` (`closed: true`, bbox, volume) AND `{server_name}` `screenshot` (`{{\"source\": \"model\", \"view\": \"iso\", \"width\": 640, \"height\": 420}}`, plus `top` if interior features exist) to visually confirm the 3D geometry matches the drawing. Fix any discrepancies.\n"
+        )
+        repeat_rule = (
+            "- Repeats: this kernel does not translate patterns or mirrors yet. Build each repeated "
+            "feature explicitly (for example one sketch containing all hole circles, or a full "
+            "`batch` of cuts) and name it by intent; unsupported commands must be reported, never faked.\n"
+            if is_solidworks else
+            "- Repeats and positions: use `solid.pattern.*` / `solid.mirror` for repeated features; for holes/positions that must follow geometry use expressions and/or `solid.hole`/cylinder references instead of absolute coordinates that drift on edits.\n"
+        )
+        build_rule = (
+            "- Build order/stability: fillet outside edges before shell (except shell-removed edges or curved-face fillet cases per skill). Primitives (`solid.box`/`solid.cylinder`/`solid.hole`) are not translated: draw and extrude a sketch instead.\n"
+            if is_solidworks else
+            "- Build order/stability: fillet outside edges before shell (except shell-removed edges or curved-face fillet cases per skill). Use primitives (`solid.box`/`solid.cylinder`/`solid.hole`) only when simple and fully parameterized.\n"
+        )
+
         instructions = (
-            f"You are an expert CAD engineer modeling a precise 3D mechanical part in SolidCraft using the `{server_name}` MCP tools.\n\n"
+            f"You are an expert CAD engineer modeling a precise 3D mechanical part in {product_name} using the `{server_name}` MCP tools.\n\n"
             f"{resume_block}"
             f"Input Drawings ({len(ctx['names'])} file(s)): {file_label}\n"
             f"Local Drawing File Paths (you may crop zoomed detail/section views with PyMuPDF `fitz` at 400 DPI if any callouts are small):\n{disk_paths_lines}\n"
@@ -817,26 +927,26 @@ def build_with_codex_acp(
             f"User Notes: {prompt or '(None provided)'}\nTarget Volume (from drawings if present): {target_vol_line}\n"
             f"Detected drawing facts:\n{evidence_summary}\nHigh-resolution crops (use these for small dimensions and section/detail views):\n{crop_lines}\n"
             f"Attached Drawing Images (overview only; prefer crops for small callouts):\n{image_index_lines}\n"
-            f"Save Paths (MUST save & export before finishing):\n- Native SolidCraft (.sc): {sc_path}\n- AP242 STEP (.step): {step_path}\n\n"
+            f"Save Paths (MUST save & export before finishing):\n- Native {product_name} ({native_suffix}): {sc_path}\n- AP242 STEP (.step): {step_path}\n\n"
             f"Extracted Drawing Text & Callouts (full copy is in evidence.json):\n{extracted_excerpt}\n\n"
             "Required Workflow:\n"
             f"1. Read `{evidence_path}` before modeling. Do not infer the part identity from a filename. Use the dimension tokens, resolved references, notes, and crops in that manifest.\n"
-            f"2. Read `scripts/modeling_SKILL.md` and `scripts/modeling_reference.md` (or call `{server_name}` `skill_reference`) so every SolidCraft command, plane, axis, and coordinate convention is exact.\n"
+            f"2. Read `{skill_files[0]}` and `{skill_files[1]}` (or call `{server_name}` `skill_reference`) so every command, plane, axis, and coordinate convention is exact.\n"
             f"3. Call `{server_name}` `new_design` with {{}} to clear the canvas.\n"
             "4. Carefully read EVERY view (top, front, side, sections A-A/B-B, detail views, notes, units) across ALL attached files. Use the high-resolution crops for any small or ambiguous callout. If a referenced external drawing is missing, stop and report review_required instead of guessing.\n"
-            "4b. Tabulated drawings: if the drawing contains a dimension/configuration table with multiple part numbers (e.g. P/N rows) and the user prompt does NOT restrict to one specific part number, do NOT stop to ask for part-number selection. Build each distinct dimensional configuration one by one (reuse the parameterized design via `set_param` when topology is shared, or `new_design` if topology changes; if two P/N rows have identical dimensions and differ only in material/compound/marking, do not rebuild from scratch), verify with `measure {}`, and save/export each unique geometry inside `{job_dir}/<PART_NUMBER>.sc` and `{job_dir}/<PART_NUMBER>.step`. Finish by leaving the first/base part number saved/exported to the primary paths below so the studio export buttons and validation inspect it.\n"
-            f"4d. Job isolation: ONLY read and write artifacts for this run inside `{job_dir}`. Do NOT inspect, validate, or reuse pre-existing `.sc`/`.step` files in `output/` or other job folders.\n"
+            "4b. Tabulated drawings: if the drawing contains a dimension/configuration table with multiple part numbers (e.g. P/N rows) and the user prompt does NOT restrict to one specific part number, do NOT stop to ask for part-number selection. Build each distinct dimensional configuration one by one (reuse the parameterized design via `set_parameter` when topology is shared, or `new_design` if topology changes; if two P/N rows have identical dimensions and differ only in material/compound/marking, do not rebuild from scratch), verify with `measure {}`, and save/export each unique geometry inside `{job_dir}/<PART_NUMBER>{native_suffix}` and `{job_dir}/<PART_NUMBER>.step`. Finish by leaving the first/base part number saved/exported to the primary paths below so the studio export buttons and validation inspect it.\n"
+            f"4d. Job isolation: ONLY read and write artifacts for this run inside `{job_dir}`. Do NOT inspect, validate, or reuse pre-existing `{native_suffix}`/`.step` files in `output/` or other job folders.\n"
             "5. If the evidence says the drawing is an assembly, create one closed body per component and keep the components separate. Do not merge a bonded component into its parent body. Preserve assembly notes such as bond-only-on-flat-surface constraints in the report.\n"
             "6. Work out all dimensions in mm (1 in = 25.4 mm), choose an origin-centered coordinate frame, and build cleanly in `batch` calls (`verbose: false`, named parameters and features). Verify each major stage with `measure {}`.\n"
-            f"7. After all features (fillets, chamfers, grooves, notches, countersinks, pockets, bores) are built, call `{server_name}` `measure` (`closed: true`, bbox, volume) AND `{server_name}` `screenshot` (`{{\"source\": \"model\", \"view\": \"iso\", \"width\": 640, \"height\": 420}}`, plus `top` if interior features exist) to visually confirm the 3D geometry matches the drawing. Fix any discrepancies.\n"
+            f"{visual_step}"
             f"8. Call `{server_name}` `save` with {{\"path\": {json.dumps(str(sc_path))}}} and `export` with {{\"path\": {json.dumps(str(step_path))}}}.\n"
             "9. Reply concisely with the final part title, detected assembly components, key dimensions verified, unresolved dimensions, and measured volume.\n\n"
-            "Editable CAD deliverable (required; designers must be able to edit the .sc):\n"
+            f"Editable CAD deliverable (required; designers must be able to edit the {native_suffix} model):\n"
             "- Parameter table first: create named parameters for every driving dimension with units (e.g. \"110 mm\", \"0.47 in\"). Use parameter expressions in sketch dimensions and feature fields; do not hardcode derived numbers or duplicate coordinates when an expression/pattern/mirror can express intent.\n"
             "- Readable feature tree: name every sketch and feature by function (BaseSketch, BaseExtrude, BossSketch, BoltHole, BoltHolePattern, EdgeFillet). One feature = one design intent; keep order logical (base -> main forms -> cuts/holes -> patterns/mirrors -> fillets/chamfers -> shell when appropriate).\n"
             "- Editable sketches: keep sketches simple and on meaningful planes; fully constrain to DOF 0; dimension to origin/axes or explicit datums using expressions; use symmetry/equal/coincident/horizontal/vertical constraints. Prefer `sketch.draw.dimensioned` or parameter-driven `sketch.dimension` values. Avoid dumping unconstrained/freehand geometry.\n"
-            "- Repeats and positions: use `solid.pattern.*` / `solid.mirror` for repeated features; for holes/positions that must follow geometry use expressions and/or `solid.hole`/cylinder references instead of absolute coordinates that drift on edits.\n"
-            "- Build order/stability: fillet outside edges before shell (except shell-removed edges or curved-face fillet cases per skill). Use primitives (`solid.box`/`solid.cylinder`/`solid.hole`) only when simple and fully parameterized.\n"
+            f"{repeat_rule}"
+            f"{build_rule}"
             "- Editability smoke test before final save: after a successful `measure`, do one `batch` with `coalesce_parameters:true` that changes 1-2 key parameters, `measure` to confirm bbox/volume moved as expected, then restore original values in one `batch` and `measure` again. Save/export only the restored final state.\n"
             "- Final summary must include: parameter names, major feature/sketch tree, what key parameters control, and any assumptions/unresolved dimensions."
         )
@@ -859,8 +969,15 @@ def build_with_codex_acp(
         if usage_stats["total_tokens"]: emit("log", {"text": f"[CODEX USAGE] Model: {usage_stats['model']} | Total: {usage_stats['total_tokens']:,} tokens (in: {usage_stats['input_tokens']:,}, out: {usage_stats['output_tokens']:,}, reasoning: {usage_stats['thought_tokens']:,})", "level": "cherry"})
         emit("usage", usage_stats)
         emit("stage", {"stage": 2, "status": "completed", "label": "Codex Modeling Complete"})
-        emit("stage", {"stage": 3, "status": "in-progress", "label": "Verifying SolidCraft Output"})
-        measured_vol, is_closed, body_count, _measure_data = _measure_solidcraft_result(solidcraft_args, sc_path)
+        if is_solidworks and proc is not None:
+            # The Codex MCP child keeps the part open; close that session tree so the
+            # verification adapter can reopen the saved .sldprt cleanly.
+            _kill_process_tree(proc)
+            proc = None
+        emit("stage", {"stage": 3, "status": "in-progress", "label": f"Verifying {product_name} Output"})
+        measured_vol, is_closed, body_count, _measure_data = _measure_backend_result(
+            backend_name, solidcraft_args, sc_path
+        )
         artifact_paths = [p for p in (sc_path, step_path) if p and Path(p).exists() and Path(p).stat().st_size > 0]
         completed_outputs = []
         for p in artifact_paths:
@@ -871,17 +988,19 @@ def build_with_codex_acp(
                 mtime = 0
             if mtime >= run_started_at - 5:
                 completed_outputs.append({"name": pp.name, "path": str(pp), "kind": pp.suffix.lstrip('.').lower()})
-        has_verified_body = body_count > 0
+        has_verified_body = body_count > 0 and bool(is_closed)
         has_artifacts = len(artifact_paths) > 0
         has_fresh_artifacts = len(completed_outputs) > 0
         verified = has_verified_body and has_fresh_artifacts
         findings = []
         if not has_verified_body:
-            findings.append("No measured solid body was verified in SolidCraft after the Codex run.")
+            findings.append(f"No closed solid body was verified in {product_name} after the Codex run.")
+        elif not is_closed:
+            findings.append(f"{product_name} reports a body that is not a closed solid; surfaces are listed separately.")
         if not has_artifacts:
-            findings.append("No .sc/.step artifact was produced for this run.")
+            findings.append(f"No {native_suffix}/.step artifact was produced for this run.")
         elif not completed_outputs:
-            findings.append("Only pre-existing output artifacts were found; no fresh .sc/.step was confirmed for this run.")
+            findings.append(f"Only pre-existing output artifacts were found; no fresh {native_suffix}/.step was confirmed for this run.")
         stop_reason = prompt_res.get("result", {}).get("stopReason", "end_turn")
         summary_text = "\n\n".join(final_agent_messages)[-4000:] if final_agent_messages else ""
         summary_lower = summary_text.lower()
@@ -908,7 +1027,7 @@ def build_with_codex_acp(
             "job_dir": str(job_dir),
             "completed_outputs": completed_outputs or [{"name": Path(p).name, "path": str(p), "kind": Path(p).suffix.lstrip('.').lower()} for p in artifact_paths],
             "artifacts": {"sc_path": str(sc_path) if sc_path and Path(sc_path).exists() else None, "step_path": str(step_path) if step_path and Path(step_path).exists() else None},
-            "validation": {"ok": bool(verified and not findings), "review_required": bool(review_required), "findings": findings, "checks": [], "artifacts": {"ok": has_artifacts, "checks": [], "findings": [] if has_artifacts else ["No .sc/.step artifact was produced for this run."]}, "requirements": {"total": 0, "passed": 0, "failed": 0, "unchecked": 0, "items": []}},
+            "validation": {"ok": bool(verified and not findings), "review_required": bool(review_required), "findings": findings, "checks": [], "artifacts": {"ok": has_artifacts, "checks": [], "findings": [] if has_artifacts else [f"No {native_suffix}/.step artifact was produced for this run."]}, "requirements": {"total": 0, "passed": 0, "failed": 0, "unchecked": 0, "items": []}},
         }
         if findings:
             emit("log", {"text": "[CODEX] Review required: " + " ".join(findings[:3]), "level": "warning"})

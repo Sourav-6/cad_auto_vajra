@@ -421,8 +421,10 @@ Acceptance: default requests are unchanged; all existing tests pass; selecting
   back to `SelectByID2`.
 - [x] `solidworks_commands.py`: W1/W2 subset translation (sections 7.1–7.2).
 - [x] `solidworks_mcp_server.py`: protocol, tool schemas, dispatch, error convention.
-- [x] Bridges: backend-aware skill doc, logs, disable SolidCraft CLI measure fallback.
-  Codex ACP + SolidWorks is blocked with an explicit M3 message until its prompt is ported.
+- [x] Bridges: kernel-aware skill doc, logs, and measure dispatch (no SolidCraft CLI fallback on
+  SolidWorks). Codex ACP + SolidWorks is enabled: the adapter is attached as the MCP server, the
+  prompt switches to the SolidWorks docs/save suffix, screenshots are replaced by
+  `body_topology`, and verification reopens the saved `.sldprt` in a fresh adapter session.
 - [x] Fake COM model + translator/MCP tests.
 - [x] Acceptance case 1 exercised through the fake COM stack: 40 × 30 × 20 box → 24,000 mm³,
   1 closed body, `.sldprt` and `.step` paths returned.
@@ -455,7 +457,8 @@ The box proves the protocol; the plate proves sketch → extrude → cut → fil
       `capabilities` in the API checkpoint; `list_commands` / `describe_command` are generated.
 - [x] `inspect_design`, `body_topology`, `list_commands`, `describe_command`, `skill_reference`.
 - [x] `solidworks_SKILL.md` + `solidworks_reference.md` (the ported prompt docs).
-- [ ] Codex ACP + SolidWorks path.
+- [x] Codex ACP + SolidWorks path wired (prompt docs, `.sldprt` save suffix, topology-only
+      verification, adapter-owned reopen/measure); a real Codex run awaits a SolidWorks machine.
 - [ ] Unsupported feature → `review_required` with a specific finding; freeform always.
 
 Acceptance: benchmark parts from `PracticeSolids` (section 8.6) build with labeled dimensions;
@@ -506,9 +509,8 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 |---|---|---|---|
 | M0 Baseline | Done | 2026-12-10 | D1–D6/D11/D12 decided; 8 benchmarks selected with volumes; pywin32 present, SolidWorks not installed here |
 | M1 Kernel plumbing | Done | 2026-12-09 | `376cf64`; 45 tests pass; solidworks-without-adapter verified clear error |
-| M2 Adapter core | In progress | 2026-12-10 | `ea57918`, `495ca51`, `cfb4bb8`, `2bed3ef`, `fd243d1`: adapter, translator, MCP server, backend-aware bridge/UI, SelectByRay picks, smoke script, fake-COM tests (93 pass); real COM smoke pending SolidWorks machine |
-| M3 Waves + Codex | In progress | 2026-12-10 | Registry + capability manifest done (tiers/params/needs, fingerprint, `capabilities` tool, status/checkpoint); W1–W3 commands and Codex ACP remain |
-| M3 W1–W3 / Codex | Not started | — | — |
+| M2 Adapter core | In progress | 2026-12-10 | `ea57918`, `495ca51`, `cfb4bb8`, `2bed3ef`, `fd243d1`: adapter, translator, MCP server, backend-aware bridge/UI, SelectByRay picks, smoke script, fake-COM tests (96 pass); real COM smoke pending SolidWorks machine |
+| M3 Waves + Codex | In progress | 2026-12-10 | Registry + capability manifest done; Codex ACP + SolidWorks wired (kernel-aware prompt/save/measure, adapter reopen verification); W1–W3 commands remain |
 | M3.5 Surface wave | Not started | — | Gated by D11/D12 |
 | M4 Assemblies / editing | Not started | — | Gated by D3 |
 | M5 Hardening / docs | Not started | — | — |
@@ -550,7 +552,7 @@ Integration (machine with SolidWorks):
 
 Regression:
 
-- `python -m unittest discover -s tests` must stay green (currently 93 tests).
+- `python -m unittest discover -s tests` must stay green (currently 96 tests).
 - SolidCraft E2E (API backend) must remain 24,000 mm3 / 1 closed body.
 
 ---
@@ -640,6 +642,12 @@ Regression:
   `capabilities` tool, `list_commands`/`describe_command` generated from it, `/api/status`
   and the API checkpoint carry `capabilities`, and resuming logs a warning when the adapter
   fingerprint changed. 93 tests pass.
+- 2026-12-10 — Codex ACP + SolidWorks enabled: `build_with_codex_acp` picks the adapter as its MCP
+  server, swaps in the SolidWorks docs, `.sldprt` save path, topology-only verification prompt and
+  kernel-dispatched measure; SolidWorks verification stops the Codex session tree and reopens the
+  saved part in a fresh adapter session, and only a closed body counts as verified. The frontend
+  stops blocking Codex + SolidWorks and resolves native paths per kernel (`native_model_path`).
+  96 tests pass; real Codex + COM run still needs a SolidWorks desktop.
 - 2026-12-10 — Added `scripts/smoke_solidworks.py` (box round-trip, drilled/filleted plate,
   volume/hole/artifact assertions, JSON report, exit codes for unavailable/failure) and its CLI
   tests. On this machine it exits 2 with `SolidWorks unavailable: ... Invalid class string`;

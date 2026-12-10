@@ -1949,10 +1949,7 @@
     function kernelEngineBlockMessage() {
       if (buildKernel !== 'solidworks') return '';
       if (buildEngine === 'local') {
-        return 'Blueprint + SolidWorks is deferred to M4. Choose the API engine.';
-      }
-      if (buildEngine === 'codex') {
-        return 'Codex ACP + SolidWorks is scheduled for M3. Choose the API engine.';
+        return 'Blueprint + SolidWorks is deferred to M4. Choose Codex ACP or API engine.';
       }
       return '';
     }
@@ -1963,14 +1960,14 @@
       if (blueprintBtn) {
         blueprintBtn.disabled = solidworks;
         blueprintBtn.title = solidworks
-          ? 'Blueprint + SolidWorks is deferred to M4. Choose the API engine.'
+          ? 'Blueprint + SolidWorks is deferred to M4. Choose Codex ACP or API engine.'
           : '';
       }
       const codexBtn = document.getElementById('engineCodexBtn');
       if (codexBtn) {
-        codexBtn.disabled = solidworks;
+        codexBtn.disabled = false;
         codexBtn.title = solidworks
-          ? 'Codex ACP + SolidWorks is scheduled for M3. Choose the API engine.'
+          ? 'Codex ACP + SolidWorks (labeling/measures via the COM adapter; no screenshots)'
           : '';
       }
       const swBtn = document.getElementById('kernelSolidworksBtn');

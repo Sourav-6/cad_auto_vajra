@@ -83,11 +83,15 @@ class KernelSelectionTests(unittest.TestCase):
         self.assertEqual(server._kernel_combination_error('solidcraft', 'local'), '')
         self.assertEqual(server._kernel_combination_error('solidworks', 'api'), '')
 
-    def test_codex_with_solidworks_is_blocked_until_m3(self):
-        message = server._kernel_combination_error('solidworks', 'codex')
-        self.assertIn('Codex ACP', message)
-        self.assertIn('M3', message)
+    def test_codex_with_solidworks_is_allowed(self):
+        self.assertEqual(server._kernel_combination_error('solidworks', 'codex'), '')
         self.assertEqual(server._kernel_combination_error('solidcraft', 'codex'), '')
+
+    def test_native_model_path_follows_kernel(self):
+        self.assertEqual(server.native_model_path(Path('job'), 'part', 'solidworks').name, 'part.sldprt')
+        self.assertEqual(server.native_model_path(Path('job'), 'part', 'SOLIDWORKS').name, 'part.sldprt')
+        self.assertEqual(server.native_model_path(Path('job'), 'part', 'solidcraft').name, 'part.sc')
+        self.assertEqual(server.native_model_path(Path('job'), 'part', None).name, 'part.sc')
 
     def test_unavailable_error_is_empty_for_solidcraft(self):
         self.assertEqual(server._kernel_unavailable_error('solidcraft'), '')
