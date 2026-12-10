@@ -526,7 +526,7 @@ Integration (machine with SolidWorks):
 
 Regression:
 
-- `python -m unittest discover -s tests` must stay green (currently 79 tests).
+- `python -m unittest discover -s tests` must stay green (currently 81 tests).
 - SolidCraft E2E (API backend) must remain 24,000 mm3 / 1 closed body.
 
 ---
