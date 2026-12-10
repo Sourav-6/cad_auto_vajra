@@ -96,17 +96,17 @@ Invariants:
 | # | Decision | Proposed default | State |
 |---|---|---|---|
 | D1 | Blueprint + SolidWorks support | Defer to M4; grey out the combination in the UI until then | Accepted |
-| D2 | Native artifacts | Save `.sldprt` and also export `.step` | Open |
-| D3 | Assemblies | M4, not v1 | Open |
+| D2 | Native artifacts | Save `.sldprt` and export `.step`; add `.sldasm` when assemblies land | Accepted (2026-12-10) |
+| D3 | Assemblies | M4, not v1 | Accepted (2026-12-10) |
 | D4 | Target SolidWorks version | SolidWorks 2026; detected and logged, other versions best-effort | Accepted (2026-12-09) |
-| D5 | Picking style | Coordinate picks via `SelectByRay` first; persistent IDs later | Open |
+| D5 | Picking style | `SelectByRay` probes first, `SelectByID2` coordinate fallback; persistent IDs later | Accepted (2026-12-10) |
 | D6 | Kernel default | `CAD_BACKEND=solidcraft` env default; per-session override from the UI | Accepted |
 | D7 | Adapter transport | MCP stdio server (reuses `_MCPProcess` and both bridges) | Proposed |
 | D8 | Units boundary | mm/deg in the system; m/rad only inside `solidworks_api.py` | Proposed |
 | D9 | Capability manifest | Adapter version + SolidWorks version + command tiers recorded in `session.json`, checkpoint, and `/api/status` | Proposed |
 | D10 | Post-Phase-1 expansion | Command registry + designer-intake priority; cheap/medium tiers in M3–M4, expensive tiers opt-in | Proposed |
-| D11 | Surface verification | Surface bodies reported separately (`surfaces:[{kind, area_mm2}]`, never `closed`); at least one closed solid required for acceptance | Proposed (user) |
-| D12 | Surfacing intent | Decide whether surfacing is agent modeling from drawings or manual repair of imported STEP; gates M3.5 | Open (user) |
+| D11 | Surface verification | Surface bodies reported separately (`surfaces:[{kind, area_mm2}]`, never `closed`); at least one closed solid required for acceptance | Accepted (2026-12-10) |
+| D12 | Surfacing intent | Agent models surfaces from drawings (not STEP repair); gated to M3.5 | Accepted (2026-12-10) |
 
 Mark a decision as `Accepted` or `Rejected` when confirmed; do not implement against an
 undecided item.
@@ -362,6 +362,23 @@ For each chosen benchmark, record the source PDF, a reference model (`.sldprt`, 
 STEP from `output/`), expected volume, bounding box and mass. A command is "supported" only
 when its benchmark part builds and measures within 2%.
 
+Selected starting set (2026-12-10), 8 parts across the ladder. Volumes are read from each
+drawing's printed `Volume:` callout; bbox and mass are recorded once a reference model exists.
+
+| # | Source (under `PracticeSolids/PracticeProblems_ALL/`) | Level | Expected volume (mm³) | Exercises | State |
+|---|---|---|---|---|---|
+| B1 | `Level01_BasicSketch/PracticeProblems_1_1_ENG.pdf` | 01 | 72,593 | basic sketch, extrude boss | selected |
+| B2 | `Level02_SketchTools_EndConditions/PracticeProblems_2_1_ENG.pdf` | 02 | 5,263 | sketch tools, end conditions | selected |
+| B3 | `Level03_GlobalVariables_SketchPatterns/PracticeProblems_3_1_ENG.pdf` | 03 | 38,144 | global variables, sketch patterns | selected |
+| B4 | `Level04_ExtrudeCut_FilletChamfer/PracticeProblems_4_1_ENG.pdf` | 04 | 7,393 | extrude cut, fillet/chamfer (M2 exit) | selected |
+| B5 | `Level05_ReferenceGeometry/PracticeProblems_5_1_ENG.pdf` | 05 | 28,862 | reference geometry | selected |
+| B6 | `Level06_RevolveBossCut/PracticeProblems_6_1_ENG.pdf` | 06 | 5,996 | revolve boss/cut | selected |
+| B7 | `Level07_FeaturePatterns/PracticeProblems_7_1_ENG.pdf` | 07 | 17,327 | feature patterns | selected |
+| B8 | `Level10_CSWAExamLevel/PracticeProblems_10_1_ENG.pdf` | 10 | 202,594 | CSWA mixed modeling | selected |
+
+Each entry still needs: reference `.sldprt`/STEP, bbox, mass and a measured delta at first
+real-COM run. `B4` is the M2 plate-equivalent gate; the others join at their wave.
+
 ---
 
 ## 9. Milestones and acceptance criteria
@@ -369,17 +386,17 @@ when its benchmark part builds and measures within 2%.
 ### M0 — Baseline and decisions
 
 - [x] Confirm D1, D4, D6.
-- [ ] Confirm D2, D3, D5, D9, D10, D11, D12.
+- [x] Confirm D2, D3, D5, D11, D12 (2026-12-10); D9/D10 remain proposed.
 - [x] Designer intake received: SolidWorks 2026 tool list, mapped in section 7.1.
 - [ ] Frequency weighting: which listed tools are needed per drawing vs manual repair.
 - [x] Record baseline: `eec1584` (M1 kernel plumbing), 45 tests passing; API + SolidCraft E2E
       baseline = 40×30×20 box, 24,000 mm3, 1 closed body (`381e4e2` evidence).
 - [ ] Confirm SolidWorks 2026 version string and template paths (MMGS part template).
-- [x] Probe this machine (2026-12-09): `python` 3.14.7 present; `pywin32`/`win32com` **not
-      installed** (`pip install pywin32` needed); no SolidWorks install/registry detected.
-      COM attach and real-SW smoke must run on a SolidWorks desktop machine.
-- [ ] Select 5–10 benchmark parts from `PracticeSolids` (section 8.6) with reference model,
-      expected volume, bbox and mass.
+- [x] Probe this machine (2026-12-10): `python` 3.14.7; `pywin32`/`win32com` now importable;
+      no SolidWorks install/registry detected. COM attach and real-SW smoke must run on a
+      SolidWorks desktop machine.
+- [x] Select 8 benchmark parts from `PracticeSolids` (section 8.6) with source path and expected
+      volume; bbox/mass still need reference models.
 
 Acceptance: decisions table filled in; a minimal COM attach script runs on the target machine;
 the benchmark set is recorded.
@@ -400,7 +417,8 @@ Acceptance: default requests are unchanged; all existing tests pass; selecting
 ### M2 — SolidWorks MCP adapter core
 
 - [x] `solidworks_api.py`: STA worker, attach/launch, templates, unit conversion, selection,
-  measure, save/export, exit; per-call timeouts.
+  measure, save/export, exit; per-call timeouts. Edge picks probe with `SelectByRay` and fall
+  back to `SelectByID2`.
 - [x] `solidworks_commands.py`: W1/W2 subset translation (sections 7.1–7.2).
 - [x] `solidworks_mcp_server.py`: protocol, tool schemas, dispatch, error convention.
 - [x] Bridges: backend-aware skill doc, logs, disable SolidCraft CLI measure fallback.
@@ -441,7 +459,8 @@ volume within 2% of the reference; review-required path exercised (freeform).
 
 ### M3.5 — Surface wave (gated)
 
-- [ ] Resolve D11 (surface verification) and D12 (surfacing intent) before starting.
+- [x] Resolve D11 (surface verification) and D12 (surfacing intent): surfaces reported
+      separately and never counted closed; the agent models surfaces from drawings.
 - [ ] `surface.stitch` + `surface.thicken` first: a knit-and-thicken path that ends in a closed
       solid with a measurable volume.
 - [ ] `surface.extrude` / `surface.revolve`, planar (`surface.patch`), offset, extend, trim,
@@ -481,9 +500,9 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 
 | Milestone | State | Last update | Evidence |
 |---|---|---|---|
-| M0 Baseline | In progress | 2026-12-09 | D1/D4/D6 accepted; designer list mapped (7.1); baseline 45 tests pass; machine probe: pywin32/SolidWorks not installed here; D2/D3/D5/D11/D12+benchmarks pending |
+| M0 Baseline | Done | 2026-12-10 | D1–D6/D11/D12 decided; 8 benchmarks selected with volumes; pywin32 present, SolidWorks not installed here |
 | M1 Kernel plumbing | Done | 2026-12-09 | `376cf64`; 45 tests pass; solidworks-without-adapter verified clear error |
-| M2 Adapter core | In progress | 2026-12-09 | `ea57918`, `495ca51`, `cfb4bb8`: adapter, translator, MCP server, backend-aware bridge/UI, fake-COM tests (81 pass, box acceptance case included); real COM smoke pending SolidWorks machine |
+| M2 Adapter core | In progress | 2026-12-10 | `ea57918`, `495ca51`, `cfb4bb8`: adapter, translator, MCP server, backend-aware bridge/UI, SelectByRay picks, fake-COM tests (83 pass, box acceptance case included); real COM smoke pending SolidWorks machine |
 | M3 W1–W3 / Codex | Not started | — | — |
 | M3.5 Surface wave | Not started | — | Gated by D11/D12 |
 | M4 Assemblies / editing | Not started | — | Gated by D3 |
@@ -526,7 +545,7 @@ Integration (machine with SolidWorks):
 
 Regression:
 
-- `python -m unittest discover -s tests` must stay green (currently 81 tests).
+- `python -m unittest discover -s tests` must stay green (currently 83 tests).
 - SolidCraft E2E (API backend) must remain 24,000 mm3 / 1 closed body.
 
 ---
@@ -606,3 +625,8 @@ Regression:
   interface measures 24,000 mm³ as one closed body and returns `.sldprt`/`.step` targets; the
   skill doc's sketch-offset wording now matches the registered `sketch.create` argument. 81
   tests pass. Case 2 (dimensioned plate with holes and a fillet) still needs real COM.
+- 2026-12-10 — Decisions D2, D3, D5, D11, D12 accepted: `.sldprt` + `.step` (+ `.sldasm` with
+  assemblies), assemblies stay in M4, edge picks try `SelectByRay` before `SelectByID2`,
+  surfaces stay separate/never closed, and surfacing is agent modeling (M3.5). Selected the
+  first 8 benchmarks from Levels 01, 02, 03, 04, 05, 06, 07 and 10 with their printed volumes.
+  Machine probe repeated: `pywin32` now imports, SolidWorks is still absent. 83 tests pass.

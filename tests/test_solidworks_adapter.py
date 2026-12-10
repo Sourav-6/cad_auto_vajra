@@ -236,9 +236,29 @@ class FakeExtension:
         self.doc = doc
         self.log = log
         self.selected = []
+        self.ray_ok = True
+        self.id_ok = True
+
+    @staticmethod
+    def _floats(value):
+        values = getattr(value, 'value', value)
+        return [float(item) for item in values]
+
+    def SelectByRay(self, start, direction, radius, kind, append, mark, callout):
+        self.log.add('SelectByRay', self._floats(start), self._floats(direction),
+                     radius, kind, append)
+        if not self.ray_ok:
+            return False
+        if append:
+            self.selected.append((kind, tuple(self._floats(start))))
+        else:
+            self.selected = [(kind, tuple(self._floats(start)))]
+        return True
 
     def SelectByID2(self, name, kind, x, y, z, append, mark, callout, option):
         self.log.add('SelectByID2', name, kind, x, y, z, append)
+        if not self.id_ok:
+            return False
         if append:
             self.selected.append((kind, x, y, z))
         else:
@@ -438,13 +458,30 @@ class ComAdapterTests(unittest.TestCase):
         self.assertFalse(extrusion[17])               # merge=False for a new body
 
         self.doc.fillet([[20.0, 15.0, 20.0]], 5.0, 'Corners')
+        ray = self.com.log.args_for('SelectByRay')[0]
+        self.assertEqual(ray[3], api.SW_SEL_EDGES)
+        self.assertAlmostEqual(ray[2], api.mm_to_m(0.5))   # 0.5 mm ray radius
+        start = ray[0]
+        self.assertAlmostEqual(start[0] + start[1] + start[2], 0.020 + 0.015 + 0.020 + 0.010)
+        self.assertEqual(self.com.log.args_for('SelectByID2'), [])  # ray succeeded first
+        fillet = self.com.log.args_for('FeatureFillet3')[0]
+        self.assertAlmostEqual(fillet[1], 0.005)
+
+    def test_edge_pick_falls_back_to_select_by_id(self):
+        self.doc.ext.ray_ok = False
+        self.doc.fillet([[20.0, 15.0, 20.0]], 5.0, 'Corners')
+        self.assertTrue(self.com.log.args_for('SelectByRay'))
         selection = self.com.log.args_for('SelectByID2')[0]
         self.assertEqual(selection[1], 'EDGE')
         self.assertAlmostEqual(selection[2], 0.020)
-        self.assertAlmostEqual(selection[3], 0.015)
         self.assertAlmostEqual(selection[4], 0.020)
-        fillet = self.com.log.args_for('FeatureFillet3')[0]
-        self.assertAlmostEqual(fillet[1], 0.005)
+
+    def test_edge_pick_fails_when_ray_and_id_both_miss(self):
+        self.doc.ext.ray_ok = False
+        self.doc.ext.id_ok = False
+        with self.assertRaises(api.SolidWorksError) as ctx:
+            self.doc.fillet([[20.0, 15.0, 20.0]], 5.0)
+        self.assertIn('no edge was found', str(ctx.exception))
 
     def test_extrude_cut_uses_feature_cut4(self):
         self.doc.create_sketch('XY', 0.0, 'CutSketch')

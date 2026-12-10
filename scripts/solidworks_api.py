@@ -1148,6 +1148,27 @@ class SolidWorksDocument:
             "distance_mm": float(distance_mm),
         }
 
+    def _select_edge_by_ray(self, x: float, y: float, z: float, append: bool) -> bool:
+        """Try a short ray probe from outside the model toward the pick point."""
+        select = getattr(self.ext, "SelectByRay", None)
+        if not callable(select):
+            return False
+        offset = 0.01  # 10 mm outside the pick along each axis
+        radius = 0.0005  # 0.5 mm ray radius
+        for axis in ((1.0, 0.0, 0.0), (-1.0, 0.0, 0.0),
+                     (0.0, 1.0, 0.0), (0.0, -1.0, 0.0),
+                     (0.0, 0.0, 1.0), (0.0, 0.0, -1.0)):
+            start = [x + axis[0] * offset, y + axis[1] * offset, z + axis[2] * offset]
+            direction = [-axis[0], -axis[1], -axis[2]]
+            try:
+                hit = select(_variant_array(start), _variant_array(direction),
+                             radius, SW_SEL_EDGES, append, 0, None)
+            except Exception:
+                hit = False
+            if hit:
+                return True
+        return False
+
     def _select_edges(self, points: Iterable[Sequence[float]]) -> int:
         self.clear_selection()
         count = 0
@@ -1155,7 +1176,10 @@ class SolidWorksDocument:
             if len(point) != 3:
                 raise SolidWorksError("an edge pick must be [x, y, z] in millimetres")
             x, y, z = (mm_to_m(value) for value in point)
-            ok = self.ext.SelectByID2("", "EDGE", x, y, z, index > 0, 0, None, 0)
+            append = index > 0
+            ok = self._select_edge_by_ray(x, y, z, append)
+            if not ok:
+                ok = self.ext.SelectByID2("", "EDGE", x, y, z, append, 0, None, 0)
             if not ok:
                 raise SolidWorksError(
                     f"no edge was found at [{point[0]:g}, {point[1]:g}, {point[2]:g}] mm"
