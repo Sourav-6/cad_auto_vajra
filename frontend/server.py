@@ -728,6 +728,24 @@ def _solidworks_process_running():
         return False
 
 
+def _solidworks_capabilities():
+    """Registry-derived command manifest, without touching COM."""
+    try:
+        import solidworks_commands
+        manifest = solidworks_commands.capabilities()
+    except Exception as exc:  # pragma: no cover - adapter import failure
+        return {'available': False, 'reason': str(exc)}
+    return {
+        'available': True,
+        'kernel': manifest.get('kernel'),
+        'adapter_version': manifest.get('adapter_version'),
+        'manifest_version': manifest.get('manifest_version'),
+        'fingerprint': manifest.get('fingerprint'),
+        'command_count': manifest.get('command_count'),
+        'tiers': manifest.get('tiers'),
+    }
+
+
 def get_solidworks_status(refresh=False):
     """Report whether the SolidWorks kernel is installed, runnable, and running."""
     now = time.time()
@@ -765,6 +783,7 @@ def get_solidworks_status(refresh=False):
         'running': running,
         'exe': str(exe_path) if exe_path else '',
         'reason': reason,
+        'capabilities': _solidworks_capabilities(),
         'status': 'ONLINE' if (available and running) else ('READY' if available else 'UNAVAILABLE'),
         'description': (
             'SolidWorks COM Adapter (running)'

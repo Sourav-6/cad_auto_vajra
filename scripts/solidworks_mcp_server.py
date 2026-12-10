@@ -34,6 +34,7 @@ from solidworks_commands import (
     CommandError,
     UnsupportedCommand,
     UnknownCommand,
+    capabilities,
     describe_command,
     execute_step,
     list_commands,
@@ -100,6 +101,8 @@ Verification
 - `measure` returns `{total: {volume_mm3}, bodies: [{volume_mm3, closed, bbox}],
   surfaces: [], closed, whats_wrong}`.
 - Surface bodies are listed separately and are never reported as closed solids.
+- `capabilities` returns the adapter version, the command set with each command's tier,
+  params and needs, and a fingerprint; `list_commands` reports the same fingerprint.
 """
 
 
@@ -181,6 +184,9 @@ class SolidWorksServer:
              "inputSchema": schema({"filter": {"type": "string"}})},
             {"name": "describe_command", "description": "Describe one command id.",
              "inputSchema": schema({"id": {"type": "string"}}, ["id"])},
+            {"name": "capabilities",
+             "description": "Report the adapter version, SolidWorks version and supported command set.",
+             "inputSchema": schema()},
             {"name": "skill_reference", "description": "Return the SolidWorks modeling guide.",
              "inputSchema": schema({"skill": {"type": "string"}})},
             {"name": "validate", "description": "Check that a closed solid exists.",
@@ -358,10 +364,32 @@ class SolidWorksServer:
         return self._doc.body_topology(arguments.get("body"), str(arguments.get("faces") or "all"))
 
     def _tool_list_commands(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        return {"commands": list_commands(arguments.get("filter"))}
+        manifest = self._manifest()
+        payload = {"commands": list_commands(arguments.get("filter"))}
+        payload.update({
+            "kernel": manifest["kernel"],
+            "manifest_version": manifest["manifest_version"],
+            "fingerprint": manifest["fingerprint"],
+            "command_count": manifest["command_count"],
+        })
+        return payload
 
     def _tool_describe_command(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         return describe_command(str(arguments.get("id") or ""))
+
+    def _tool_capabilities(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        return self._manifest()
+
+    def _manifest(self) -> Dict[str, Any]:
+        """Command set for this adapter build; reports the live SolidWorks version if attached."""
+        version = ""
+        document = self._doc
+        session = getattr(document, "session", None) if document is not None else None
+        if session is None and self._session is not None:
+            session = self._session
+        if session is not None:
+            version = str(getattr(session, "version", "") or "")
+        return capabilities(version)
 
     def _tool_skill_reference(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         return {"skill": "solidworks-modeling",
@@ -409,10 +437,23 @@ class SolidWorksServer:
         try:
             if method == "initialize":
                 params = message.get("params") or {}
+                manifest = self._manifest()
                 return _rpc_result(request_id, {
                     "protocolVersion": params.get("protocolVersion") or PROTOCOL_VERSION,
                     "capabilities": {"tools": {"listChanged": False}},
-                    "serverInfo": {"name": SERVER_NAME, "version": ADAPTER_VERSION},
+                    "serverInfo": {
+                        "name": SERVER_NAME,
+                        "version": ADAPTER_VERSION,
+                        "kernel": manifest["kernel"],
+                        "solidworks_version": manifest["solidworks_version"],
+                        "capabilities": {
+                            "manifest_version": manifest["manifest_version"],
+                            "fingerprint": manifest["fingerprint"],
+                            "command_count": manifest["command_count"],
+                            "tiers": manifest["tiers"],
+                            "commands": sorted(manifest["commands"]),
+                        },
+                    },
                 })
             if method == "ping":
                 return _rpc_result(request_id, {})

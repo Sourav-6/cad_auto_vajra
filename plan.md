@@ -450,9 +450,11 @@ The box proves the protocol; the plate proves sketch → extrude → cut → fil
 - [ ] W2 prismatic suite: revolve, hole types (Hole Wizard), chamfer, shell, patterns, mirror,
       draft, combine intersect, reference geometry.
 - [ ] W3 medium suite: sweep, loft, rib, emboss, offset/replace/split face, curves, splines.
-- [ ] Command registry + capability manifest implemented (section 8); `list_commands` generated.
-- [ ] `inspect_design`, `body_topology`, `list_commands`, `describe_command`, `skill_reference`.
-- [ ] `modeling_SKILL_SOLIDWORKS.md`.
+- [x] Command registry + capability manifest implemented (section 8): tiers, params, required,
+      needs, a stable fingerprint, `initialize` metadata, `capabilities` tool, `/api/status`, and
+      `capabilities` in the API checkpoint; `list_commands` / `describe_command` are generated.
+- [x] `inspect_design`, `body_topology`, `list_commands`, `describe_command`, `skill_reference`.
+- [x] `solidworks_SKILL.md` + `solidworks_reference.md` (the ported prompt docs).
 - [ ] Codex ACP + SolidWorks path.
 - [ ] Unsupported feature → `review_required` with a specific finding; freeform always.
 
@@ -504,7 +506,8 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 |---|---|---|---|
 | M0 Baseline | Done | 2026-12-10 | D1–D6/D11/D12 decided; 8 benchmarks selected with volumes; pywin32 present, SolidWorks not installed here |
 | M1 Kernel plumbing | Done | 2026-12-09 | `376cf64`; 45 tests pass; solidworks-without-adapter verified clear error |
-| M2 Adapter core | In progress | 2026-12-10 | `ea57918`, `495ca51`, `cfb4bb8`, `2bed3ef`: adapter, translator, MCP server, backend-aware bridge/UI, SelectByRay picks, smoke script, fake-COM tests (87 pass); real COM smoke pending SolidWorks machine |
+| M2 Adapter core | In progress | 2026-12-10 | `ea57918`, `495ca51`, `cfb4bb8`, `2bed3ef`, `fd243d1`: adapter, translator, MCP server, backend-aware bridge/UI, SelectByRay picks, smoke script, fake-COM tests (93 pass); real COM smoke pending SolidWorks machine |
+| M3 Waves + Codex | In progress | 2026-12-10 | Registry + capability manifest done (tiers/params/needs, fingerprint, `capabilities` tool, status/checkpoint); W1–W3 commands and Codex ACP remain |
 | M3 W1–W3 / Codex | Not started | — | — |
 | M3.5 Surface wave | Not started | — | Gated by D11/D12 |
 | M4 Assemblies / editing | Not started | — | Gated by D3 |
@@ -547,7 +550,7 @@ Integration (machine with SolidWorks):
 
 Regression:
 
-- `python -m unittest discover -s tests` must stay green (currently 87 tests).
+- `python -m unittest discover -s tests` must stay green (currently 93 tests).
 - SolidCraft E2E (API backend) must remain 24,000 mm3 / 1 closed body.
 
 ---
@@ -632,6 +635,11 @@ Regression:
   surfaces stay separate/never closed, and surfacing is agent modeling (M3.5). Selected the
   first 8 benchmarks from Levels 01, 02, 03, 04, 05, 06, 07 and 10 with their printed volumes.
   Machine probe repeated: `pywin32` now imports, SolidWorks is still absent. 83 tests pass.
+- 2026-12-10 — M3 registry + capability manifest: commands carry tier/params/required/needs,
+  `capabilities()` and a stable fingerprint, `initialize` reports the manifest, a new
+  `capabilities` tool, `list_commands`/`describe_command` generated from it, `/api/status`
+  and the API checkpoint carry `capabilities`, and resuming logs a warning when the adapter
+  fingerprint changed. 93 tests pass.
 - 2026-12-10 — Added `scripts/smoke_solidworks.py` (box round-trip, drilled/filleted plate,
   volume/hole/artifact assertions, JSON report, exit codes for unavailable/failure) and its CLI
   tests. On this machine it exits 2 with `SolidWorks unavailable: ... Invalid class string`;

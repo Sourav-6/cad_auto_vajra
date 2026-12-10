@@ -764,6 +764,23 @@ def _read_local_text(name: str) -> str:
         return ""
 
 
+def _mcp_manifest(init_result: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Extract the kernel capability manifest from an MCP ``initialize`` reply."""
+    if not isinstance(init_result, dict):
+        return {}
+    info = init_result.get("serverInfo")
+    if not isinstance(info, dict):
+        return {}
+    manifest: Dict[str, Any] = {}
+    capabilities = info.get("capabilities")
+    if isinstance(capabilities, dict):
+        manifest.update(capabilities)
+    manifest.setdefault("adapter_version", str(info.get("version") or ""))
+    manifest.setdefault("kernel", str(info.get("kernel") or ""))
+    manifest.setdefault("solidworks_version", str(info.get("solidworks_version") or ""))
+    return {key: value for key, value in manifest.items() if value not in ("", None)}
+
+
 def _system_prompt(cfg: Dict[str, Any], backend: str = "solidcraft") -> str:
     backend = str(backend or "solidcraft").strip().lower() or "solidcraft"
     if backend == "solidworks":
@@ -929,6 +946,8 @@ def build_with_api(
     workspace = Path(workspace_dir or ROOT_DIR).resolve()
     backend_name = str(backend or "solidcraft").strip().lower() or "solidcraft"
     native_suffix = ".sldprt" if backend_name == "solidworks" else ".sc"
+    product_name = "SolidWorks" if backend_name == "solidworks" else "SolidCraft"
+    capabilities_manifest: Dict[str, Any] = {}
     solidcraft_args = list(solidcraft_args or [])
     if not solidcraft_args:
         cli_path = r"C:\Program Files\SolidCraft\solidcraft-cli.exe"
@@ -1046,6 +1065,7 @@ def build_with_api(
             "job_dir": str(job_dir),
             "messages": _sanitize_messages(messages),
             "features": feature_count,
+            "capabilities": capabilities_manifest,
             "usage": usage_stats,
             "partial_sc_path": str(partial_sc_path) if partial_sc_path else None,
             "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -1058,9 +1078,9 @@ def build_with_api(
         emit("heartbeat", {"elapsed_s": int(time.time() - started_at)})
 
     try:
-        emit("stage", {"stage": 1, "status": "in-progress", "label": "Starting API agent + SolidCraft MCP"})
+        emit("stage", {"stage": 1, "status": "in-progress", "label": f"Starting API agent + {product_name} MCP"})
         emit("log", {"text": f"[API] Endpoint: {cfg['base_url']} | Model: {cfg['model']}", "level": "cherry"})
-        emit("log", {"text": f"[API] Launching SolidCraft MCP: {Path(solidcraft_args[0]).name}", "level": "muted"})
+        emit("log", {"text": f"[API] Launching {product_name} MCP: {Path(solidcraft_args[0]).name}", "level": "muted"})
         emit("metrics", {"job_id": job_dir.name, "part_name": provisional_title, "phase": "modeling"})
         emit("usage", _usage_payload(usage_stats, cfg))
 
@@ -1068,13 +1088,30 @@ def build_with_api(
         env.setdefault("NO_BROWSER", "1")
         env["INITIAL_AGENT_MODE"] = "agent-full-access"
         mcp = _MCPProcess(solidcraft_args, cwd=workspace, env=env, on_process=on_process)
-        mcp.initialize(timeout_s=90)
+        init_result = mcp.initialize(timeout_s=90)
+        manifest = _mcp_manifest(init_result)
+        capabilities_manifest = manifest
         mcp_tools = mcp.list_tools(timeout_s=90)
         tool_definitions, tool_map = _tool_definitions(mcp_tools)
         emit("log", {
-            "text": f"[API] SolidCraft MCP ready with {len(tool_definitions)} model tools.",
+            "text": f"[API] {product_name} MCP ready with {len(tool_definitions)} model tools"
+                    f" (adapter {manifest.get('adapter_version') or '?'}, "
+                    f"commands {manifest.get('command_count', '?')}, "
+                    f"manifest {manifest.get('fingerprint') or 'n/a'}).",
             "level": "success",
         })
+
+        previous_manifest = (prev_checkpoint or {}).get("capabilities") or {}
+        old_fingerprint = str(previous_manifest.get("fingerprint") or "")
+        new_fingerprint = str(manifest.get("fingerprint") or "")
+        if old_fingerprint and new_fingerprint and old_fingerprint != new_fingerprint:
+            emit("log", {
+                "text": (
+                    f"[API] The {product_name} adapter command set changed since this checkpoint "
+                    f"({old_fingerprint} -> {new_fingerprint}); re-inspect the design before continuing."
+                ),
+                "level": "warning",
+            })
 
         if prev_checkpoint and prev_checkpoint.get("partial_sc_path") and Path(prev_checkpoint["partial_sc_path"]).exists():
             partial_sc_path = Path(prev_checkpoint["partial_sc_path"])

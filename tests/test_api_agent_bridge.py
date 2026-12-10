@@ -39,7 +39,18 @@ for line in sys.stdin:
         result = {
             'protocolVersion': '2024-11-05',
             'capabilities': {},
-            'serverInfo': {'name': 'fake-solidcraft', 'version': '1.0'},
+            'serverInfo': {
+                'name': 'fake-solidcraft',
+                'version': '1.0',
+                'kernel': 'solidcraft',
+                'capabilities': {
+                    'manifest_version': 1,
+                    'fingerprint': '0123456789abcdef',
+                    'command_count': 18,
+                    'tiers': ['cheap'],
+                    'commands': ['batch', 'measure'],
+                },
+            },
         }
     elif method == 'tools/list':
         result = {'tools': [
@@ -185,6 +196,35 @@ class ApiConfigTests(unittest.TestCase):
         self.assertNotIn('`screenshot`', solidworks)
 
 
+    def test_mcp_manifest_reads_solidworks_server_info(self):
+        init = {
+            'protocolVersion': '2024-11-05',
+            'capabilities': {'tools': {'listChanged': False}},
+            'serverInfo': {
+                'name': 'solidworks-mcp',
+                'version': '0.1.0',
+                'kernel': 'solidworks',
+                'solidworks_version': '2026',
+                'capabilities': {
+                    'manifest_version': 1,
+                    'fingerprint': 'abcdef0123456789',
+                    'command_count': 18,
+                    'tiers': ['cheap'],
+                    'commands': ['solid.extrude', 'sketch.solve'],
+                },
+            },
+        }
+        manifest = api_agent_bridge._mcp_manifest(init)
+        self.assertEqual(manifest['kernel'], 'solidworks')
+        self.assertEqual(manifest['adapter_version'], '0.1.0')
+        self.assertEqual(manifest['solidworks_version'], '2026')
+        self.assertEqual(manifest['fingerprint'], 'abcdef0123456789')
+        self.assertEqual(manifest['command_count'], 18)
+        self.assertNotIn('name', manifest)
+
+        self.assertEqual(api_agent_bridge._mcp_manifest(None), {})
+        self.assertEqual(api_agent_bridge._mcp_manifest({'serverInfo': {}}), {})
+
     def test_solidworks_measure_shape_feeds_metrics(self):
         text = json.dumps({
             'kernel': 'solidworks',
@@ -289,6 +329,8 @@ class ApiBuildTests(unittest.TestCase):
         checkpoint = json.loads((self.root / 'job' / 'checkpoint.json').read_text(encoding='utf-8'))
         self.assertEqual(checkpoint['backend'], 'solidworks')
         self.assertTrue(str(checkpoint['sc_path']).endswith('.sldprt'))
+        self.assertEqual(checkpoint['capabilities']['fingerprint'], '0123456789abcdef')
+        self.assertEqual(checkpoint['capabilities']['command_count'], 18)
 
     def test_cancel_returns_stopped_checkpoint(self):
         cancel_event = threading.Event()

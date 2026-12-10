@@ -15,10 +15,12 @@ silently approximated.
 from __future__ import annotations
 
 import copy
+import hashlib
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from solidworks_api import (
+    ADAPTER_VERSION,
     ExpressionError,
     SolidWorksError,
     UnsupportedGeometry,
@@ -26,6 +28,9 @@ from solidworks_api import (
 )
 
 KERNEL = "solidworks"
+
+#: Bumped whenever a command's parameters, tiers or semantics change.
+MANIFEST_VERSION = 1
 
 
 class CommandError(SolidWorksError):
@@ -150,6 +155,9 @@ class CommandSpec:
     tier: str
     description: str
     handler: Callable[["CommandContext", Dict[str, Any]], Dict[str, Any]]
+    params: Dict[str, Any] = field(default_factory=dict)
+    required: Tuple[str, ...] = ()
+    needs: Tuple[str, ...] = ()
 
 
 class CommandContext:
@@ -271,9 +279,20 @@ class CommandContext:
 _SPECS: Dict[str, CommandSpec] = {}
 
 
-def command(command_id: str, tier: str, description: str) -> Callable[[Callable], Callable]:
+def command(command_id: str, tier: str, description: str, *,
+            params: Optional[Dict[str, Any]] = None,
+            required: Sequence[str] = (),
+            needs: Sequence[str] = ()) -> Callable[[Callable], Callable]:
     def register(handler: Callable[[CommandContext, Dict[str, Any]], Dict[str, Any]]) -> Callable:
-        _SPECS[command_id] = CommandSpec(command_id, tier, description, handler)
+        _SPECS[command_id] = CommandSpec(
+            command_id,
+            tier,
+            description,
+            handler,
+            dict(params or {}),
+            tuple(required),
+            tuple(needs),
+        )
         return handler
 
     return register
@@ -346,11 +365,7 @@ def _unsupported_reason(command_id: str) -> Optional[str]:
 
 def list_commands(filter_text: Optional[str] = None) -> List[Dict[str, Any]]:
     needle = str(filter_text or "").strip().lower()
-    items = [
-        {"id": spec.id, "tier": spec.tier, "description": spec.description,
-         "kernel": KERNEL, "supported": True}
-        for spec in _SPECS.values()
-    ]
+    items = [_spec_payload(spec) for spec in _SPECS.values()]
     for command_id, reason in _UNSUPPORTED.items():
         if command_id.endswith(".*"):
             continue
@@ -362,11 +377,23 @@ def list_commands(filter_text: Optional[str] = None) -> List[Dict[str, Any]]:
     return sorted(items, key=lambda item: item["id"])
 
 
+def _spec_payload(spec: CommandSpec) -> Dict[str, Any]:
+    return {
+        "id": spec.id,
+        "tier": spec.tier,
+        "description": spec.description,
+        "kernel": KERNEL,
+        "supported": True,
+        "params": dict(spec.params),
+        "required": list(spec.required),
+        "needs": list(spec.needs),
+    }
+
+
 def describe_command(command_id: str) -> Dict[str, Any]:
     spec = _SPECS.get(command_id)
     if spec:
-        return {"id": spec.id, "tier": spec.tier, "description": spec.description,
-                "kernel": KERNEL, "supported": True}
+        return _spec_payload(spec)
     reason = _unsupported_reason(command_id)
     if reason:
         return {"id": command_id, "kernel": KERNEL, "supported": False,
@@ -376,6 +403,38 @@ def describe_command(command_id: str) -> Dict[str, Any]:
 
 def supported_command_ids() -> List[str]:
     return sorted(_SPECS)
+
+
+def capabilities(solidworks_version: str = "") -> Dict[str, Any]:
+    """Describe the command set this adapter build exposes.
+
+    The manifest is COM-free: it is built from the registry, so ``initialize``
+    can report it before SolidWorks is attached.  A resumed session compares
+    ``fingerprint`` with the manifest stored in its checkpoint.
+    """
+    commands = {command_id: _spec_payload(spec) for command_id, spec in sorted(_SPECS.items())}
+    unsupported = {command_id: reason for command_id, reason in sorted(_UNSUPPORTED.items())}
+    return {
+        "kernel": KERNEL,
+        "adapter_version": ADAPTER_VERSION,
+        "manifest_version": MANIFEST_VERSION,
+        "fingerprint": manifest_fingerprint(),
+        "solidworks_version": str(solidworks_version or ""),
+        "command_count": len(commands),
+        "tiers": sorted({spec.tier for spec in _SPECS.values()}),
+        "commands": commands,
+        "unsupported": unsupported,
+    }
+
+
+def manifest_fingerprint() -> str:
+    """Stable short hash of the supported command set and its tiers."""
+    payload = "\n".join(
+        f"{spec.id}|{spec.tier}|{','.join(spec.required)}|{','.join(spec.needs)}"
+        for spec in sorted(_SPECS.values(), key=lambda item: item.id)
+    )
+    digest = hashlib.sha256(f"v{MANIFEST_VERSION}\n{payload}".encode("utf-8")).hexdigest()
+    return digest[:16]
 
 
 def execute_step(context: CommandContext, command_id: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -414,7 +473,10 @@ def _required(params: Dict[str, Any], key: str) -> Any:
     return params[key]
 
 
-@command("parameters.add", "C", "Add a named parameter (mm, deg or unitless).")
+@command("parameters.add", "cheap", "Add a named parameter (mm, deg or unitless).",
+         params={"name": "str", "expression": "str (may include mm/deg/in)",
+                 "unit": "mm|deg|number (optional)"},
+         required=("name", "expression"))
 def _parameters_add(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
     name = str(_required(params, "name"))
     expression = params.get("expression", params.get("value"))
@@ -430,7 +492,9 @@ def _parameters_add(context: CommandContext, params: Dict[str, Any]) -> Dict[str
     }
 
 
-@command("parameters.change", "C", "Change a parameter and re-drive bound dimensions.")
+@command("parameters.change", "cheap", "Change a parameter and re-drive bound dimensions.",
+         params={"name": "str", "value": "number|str", "expression": "str"},
+         required=("name",))
 def _parameters_change(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
     name = str(_required(params, "name"))
     value = params.get("value")
@@ -447,12 +511,15 @@ def _parameters_change(context: CommandContext, params: Dict[str, Any]) -> Dict[
     }
 
 
-@command("set_parameter", "C", "Alias for parameters.change.")
+@command("set_parameter", "cheap", "Alias for parameters.change.",
+         params={"name": "str", "value": "number|str", "expression": "str"},
+         required=("name",))
 def _set_parameter(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
     return _parameters_change(context, params)
 
 
-@command("parameters.list", "C", "List the parameters of the part.")
+@command("parameters.list", "cheap", "List the parameters of the part.",
+         params={"filter": "str (optional)"})
 def _parameters_list(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
     filter_text = str(params.get("filter") or "").strip().lower()
     items = context.parameters.list()
@@ -481,7 +548,9 @@ def _plane_name(value: Any) -> str:
     raise CommandError("plane must be XY, XZ or YZ")
 
 
-@command("sketch.create", "C", "Open a sketch on XY, XZ or YZ at an optional offset.")
+@command("sketch.create", "cheap", "Open a sketch on XY, XZ or YZ at an optional offset.",
+         params={"plane": "XY|XZ|YZ", "offset": "mm (optional)", "name": "str (optional)"},
+         required=("plane",))
 def _sketch_create(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
     plane = _plane_name(_required(params, "plane"))
     offset = context.length(params.get("offset", 0.0), "sketch offset")
@@ -491,7 +560,10 @@ def _sketch_create(context: CommandContext, params: Dict[str, Any]) -> Dict[str,
     return {"sketch": name, "plane": plane, "offset_mm": offset}
 
 
-@command("sketch.line", "C", "Draw a line in the open sketch (2D sketch millimetres).")
+@command("sketch.line", "cheap", "Draw a line in the open sketch (2D sketch millimetres).",
+         params={"p0": "[u,v]", "p1": "[u,v]", "construction": "bool (optional)"},
+         required=("p0", "p1"),
+         needs=("sketch_open",))
 def _sketch_line(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
     p0 = params.get("p0") or params.get("start")
     p1 = params.get("p1") or params.get("end")
@@ -507,7 +579,10 @@ def _sketch_line(context: CommandContext, params: Dict[str, Any]) -> Dict[str, A
     return {"created": created}
 
 
-@command("sketch.circle.center", "C", "Draw a circle from its centre and radius/diameter.")
+@command("sketch.circle.center", "cheap", "Draw a circle from its centre and radius/diameter.",
+         params={"center": "[u,v]", "radius": "mm", "diameter": "mm"},
+         required=("center",),
+         needs=("sketch_open",))
 def _sketch_circle(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
     center = _required(params, "center")
     if params.get("diameter") is not None:
@@ -521,7 +596,10 @@ def _sketch_circle(context: CommandContext, params: Dict[str, Any]) -> Dict[str,
     return {"created": {"curves": [result["circle"]], "points": [result["center"]]}}
 
 
-@command("sketch.rectangle.two_point", "C", "Draw a rectangle between two corners.")
+@command("sketch.rectangle.two_point", "cheap", "Draw a rectangle between two corners.",
+         params={"p0": "[u,v]", "p1": "[u,v]"},
+         required=("p0", "p1"),
+         needs=("sketch_open",))
 def _sketch_rectangle_two_point(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
     p0 = params.get("p0") or params.get("corner1")
     p1 = params.get("p1") or params.get("corner2")
@@ -536,7 +614,10 @@ def _sketch_rectangle_two_point(context: CommandContext, params: Dict[str, Any])
     }
 
 
-@command("sketch.rectangle.center", "C", "Draw a rectangle from its centre and a corner.")
+@command("sketch.rectangle.center", "cheap", "Draw a rectangle from its centre and a corner.",
+         params={"center": "[u,v]", "corner": "[u,v]"},
+         required=("center", "corner"),
+         needs=("sketch_open",))
 def _sketch_rectangle_center(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
     center = _required(params, "center")
     corner = _required(params, "corner")
@@ -553,7 +634,10 @@ def _sketch_rectangle_center(context: CommandContext, params: Dict[str, Any]) ->
     }
 
 
-@command("sketch.point", "C", "Create a sketch point.")
+@command("sketch.point", "cheap", "Create a sketch point.",
+         params={"point": "[u,v]"},
+         required=("point",),
+         needs=("sketch_open",))
 def _sketch_point(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
     point = _required(params, "point")
     result = context.modeller.sketch_point(point)
@@ -561,7 +645,11 @@ def _sketch_point(context: CommandContext, params: Dict[str, Any]) -> Dict[str, 
     return {"created": {"points": [result["point"]]}}
 
 
-@command("sketch.dimension", "C", "Add and drive a sketch dimension.")
+@command("sketch.dimension", "cheap", "Add and drive a sketch dimension.",
+         params={"entities": "list[str]", "type": "length|distance|diameter|angle|horizontal|vertical",
+                 "value": "mm|deg|expression", "name": "str (optional)"},
+         required=("entities", "value"),
+         needs=("sketch_open",))
 def _sketch_dimension(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
     entities = params.get("entities")
     if not entities:
@@ -577,7 +665,12 @@ def _sketch_dimension(context: CommandContext, params: Dict[str, Any]) -> Dict[s
     return {"dimension": label, "type": kind, "value": resolved, "created": {"dimensions": [label]}}
 
 
-@command("sketch.draw.dimensioned", "C", "Create a shape and its driving dimensions in one step.")
+@command("sketch.draw.dimensioned", "cheap",
+         "Create a shape and its driving dimensions in one step.",
+         params={"command": "sketch.* shape command", "params": "object",
+                 "dimensions": "object, e.g. {width, height} or {diameter}"},
+         required=("command",),
+         needs=("sketch_open",))
 def _sketch_draw_dimensioned(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
     inner = params.get("command")
     if not inner:
@@ -638,19 +731,21 @@ def _sketch_draw_dimensioned(context: CommandContext, params: Dict[str, Any]) ->
     return result
 
 
-@command("sketch.finish", "C", "Close the open sketch.")
+@command("sketch.finish", "cheap", "Close the open sketch.", needs=("sketch_open",))
 def _sketch_finish(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
     result = context.modeller.finish_sketch()
     context.finish_active_sketch(result)
     return result
 
 
-@command("sketch.solve", "C", "Report the constraint state of the open sketch.")
+@command("sketch.solve", "cheap", "Report the constraint state of the open sketch.",
+         needs=("sketch_open",))
 def _sketch_solve(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
     return context.modeller.sketch_status()
 
 
-@command("sketch.inspect", "C", "List the entities created in a sketch.")
+@command("sketch.inspect", "cheap", "List the entities created in a sketch.",
+         params={"sketch": "str (optional)"})
 def _sketch_inspect(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
     name = str(params.get("sketch") or context.active_sketch or "")
     record = context.sketches.get(name)
@@ -665,7 +760,11 @@ def _sketch_inspect(context: CommandContext, params: Dict[str, Any]) -> Dict[str
 # ---------------------------------------------------------------------------
 
 
-@command("solid.extrude", "M2", "Extrude the last sketch as a boss or a cut.")
+@command("solid.extrude", "cheap", "Extrude the last sketch as a boss or a cut.",
+         params={"distance": "mm|expression", "through_all": "bool",
+                 "operation": "new|join|cut|auto", "direction": "positive|negative|symmetric",
+                 "name": "str (optional)"},
+         needs=("finished_sketch",))
 def _solid_extrude(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
     through_all = bool(params.get("through_all", False))
     distance = 0.0
@@ -684,7 +783,10 @@ def _solid_extrude(context: CommandContext, params: Dict[str, Any]) -> Dict[str,
     return result
 
 
-@command("solid.fillet", "C", "Round one or more edges selected by point.")
+@command("solid.fillet", "cheap", "Round one or more edges selected by point.",
+         params={"edges": "list[[x,y,z] mm]", "radius": "mm|expression", "name": "str (optional)"},
+         required=("edges", "radius"),
+         needs=("edge_pick",))
 def _solid_fillet(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
     edges = params.get("edges")
     if not edges:
@@ -696,7 +798,10 @@ def _solid_fillet(context: CommandContext, params: Dict[str, Any]) -> Dict[str, 
     return context.modeller.fillet(edges, radius, name)
 
 
-@command("solid.chamfer", "C", "Chamfer one or more edges selected by point.")
+@command("solid.chamfer", "cheap", "Chamfer one or more edges selected by point.",
+         params={"edges": "list[[x,y,z] mm]", "distance": "mm|expression", "name": "str (optional)"},
+         required=("edges", "distance"),
+         needs=("edge_pick",))
 def _solid_chamfer(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
     edges = params.get("edges")
     if not edges:

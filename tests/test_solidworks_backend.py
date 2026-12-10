@@ -110,13 +110,22 @@ class SolidWorksStatusTests(unittest.TestCase):
     def test_status_shape(self):
         status = server.get_solidworks_status(refresh=True)
         for key in ('available', 'installed', 'adapter', 'com_ready', 'version',
-                    'running', 'status', 'description', 'reason'):
+                    'running', 'status', 'description', 'reason', 'capabilities'):
             self.assertIn(key, status)
         self.assertIsInstance(status['available'], bool)
         self.assertIsInstance(status['installed'], bool)
         self.assertIsInstance(status['running'], bool)
         if not status['available']:
             self.assertTrue(status['reason'], 'unavailable status must explain why')
+
+    def test_status_reports_the_command_manifest(self):
+        manifest = server.get_solidworks_status(refresh=True)['capabilities']
+        self.assertTrue(manifest['available'], manifest)
+        self.assertEqual(manifest['kernel'], 'solidworks')
+        self.assertEqual(manifest['manifest_version'], 1)
+        self.assertGreaterEqual(manifest['command_count'], 18)
+        self.assertRegex(manifest['fingerprint'], r'^[0-9a-f]{16}$')
+        self.assertIn('cheap', manifest['tiers'])
 
     def test_status_is_cached(self):
         calls = []

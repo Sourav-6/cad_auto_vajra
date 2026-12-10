@@ -672,6 +672,20 @@ class TranslatorTests(unittest.TestCase):
         with self.assertRaises(commands.UnknownCommand):
             self.run_command('solid.not_a_command', {})
 
+    def test_capabilities_manifest_covers_the_registry(self):
+        manifest = commands.capabilities('2026')
+        self.assertEqual(manifest['kernel'], 'solidworks')
+        self.assertEqual(manifest['solidworks_version'], '2026')
+        self.assertEqual(set(manifest['commands']), set(commands.supported_command_ids()))
+        self.assertEqual(manifest['fingerprint'], commands.manifest_fingerprint())
+        self.assertEqual(len(manifest['fingerprint']), 16)
+        for payload in manifest['commands'].values():
+            self.assertIn(payload['tier'], ('cheap', 'medium', 'expensive'))
+            self.assertTrue(payload['description'])
+        self.assertEqual(manifest['commands']['solid.fillet']['needs'], ['edge_pick'])
+        self.assertIn('freeform', manifest['unsupported']['form.surface'])
+        self.assertIsNone(commands._unsupported_reason('sketch.circle.center'))
+
     def test_through_all_extrude_needs_no_distance(self):
         self.run_command('sketch.create', {'plane': 'XY'})
         self.run_command('sketch.circle.center', {'center': [0, 0], 'diameter': 5})
@@ -761,8 +775,48 @@ class McpServerTests(unittest.TestCase):
         tools = srv.handle({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'})['result']['tools']
         names = {tool['name'] for tool in tools}
         for required in ('batch', 'measure', 'inspect_design', 'body_topology',
-                         'new_design', 'open', 'save', 'export'):
+                         'new_design', 'open', 'save', 'export', 'capabilities'):
             self.assertIn(required, names)
+
+    def test_initialize_reports_capability_manifest(self):
+        srv, _ = self.make_server()
+        info = srv.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
+                           'params': {}})['result']['serverInfo']
+        self.assertEqual(info['kernel'], 'solidworks')
+        manifest = info['capabilities']
+        self.assertEqual(manifest['manifest_version'], 1)
+        self.assertEqual(manifest['command_count'], len(commands.supported_command_ids()))
+        self.assertIn('solid.extrude', manifest['commands'])
+        self.assertEqual(manifest['tiers'], ['cheap'])
+        self.assertRegex(manifest['fingerprint'], r'^[0-9a-f]{16}$')
+
+    def test_capabilities_tool_has_params_and_unsupported(self):
+        srv, _ = self.make_server()
+        result = srv.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                             'params': {'name': 'capabilities', 'arguments': {}}})['result']
+        self.assertFalse(result.get('isError', False))
+        manifest = json.loads(result['content'][0]['text'])
+        self.assertEqual(manifest['fingerprint'], commands.manifest_fingerprint())
+        fillet = manifest['commands']['solid.fillet']
+        self.assertEqual(fillet['needs'], ['edge_pick'])
+        self.assertEqual(fillet['required'], ['edges', 'radius'])
+        self.assertIn('freeform', manifest['unsupported']['form.surface'])
+        # COM is not touched by a capability query: no document was opened.
+        self.assertIsNone(srv._doc)
+        self.assertIsNone(srv._context)
+
+    def test_list_commands_carries_manifest_fingerprint(self):
+        srv, _ = self.make_server()
+        result = srv.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                             'params': {'name': 'list_commands',
+                                        'arguments': {'filter': 'sketch'}}})['result']
+        payload = json.loads(result['content'][0]['text'])
+        self.assertEqual(payload['kernel'], 'solidworks')
+        self.assertEqual(payload['fingerprint'], commands.manifest_fingerprint())
+        self.assertTrue(payload['commands'])
+        for item in payload['commands']:
+            self.assertTrue('sketch' in item['id'].lower() or 'sketch' in item['description'].lower())
+        self.assertIn('sketch.create', {item['id'] for item in payload['commands']})
 
     def test_batch_rolls_back_on_unsupported_step(self):
         srv, doc = self.make_server()
