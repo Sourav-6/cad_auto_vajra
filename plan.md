@@ -450,10 +450,12 @@ The box proves the protocol; the plate proves sketch → extrude → cut → fil
 - [x] W1a sketch geometry: arcs (centre + sweep / three-point), two- and three-point circles,
       three-point and rounded rectangles, ellipse, construction/centreline flags, delete;
       registry ids, fake-COM tests, docs, and a `--case wave-a` smoke (rounded plate).
-- [ ] W1b sketch relations and edits: constraints (coincident, horizontal/vertical, tangent,
-      equal, parallel, perpendicular, concentric, midpoint, collinear, symmetry, fix), auto-constrain,
-      offset/project/mirror/rectangular pattern, trim/move/move-points, polygons, slots, sketch
-      fillet/chamfer/scale, and dof-0 solve enforcement.
+- [x] W1b sketch relations: `ModelDoc2.SketchAddConstraints` translation for all ten relation
+      families, direction inference for `horizontal_vertical`, and measurement-driven
+      `auto_constrain` (coincident within tolerance, horizontal/vertical within angle tolerance;
+      `dimensions` must be false). Fix can be added but not removed; that refusal is explicit.
+- [ ] W1c sketch edits: offset/project/mirror/rectangular pattern, trim/move/move-points,
+      polygons, slots, sketch fillet/chamfer/scale, dof-0 solve enforcement.
 - [ ] W2 prismatic suite: revolve, hole types (Hole Wizard), chamfer, shell, patterns, mirror,
       draft, combine intersect, reference geometry.
 - [ ] W3 medium suite: sweep, loft, rib, emboss, offset/replace/split face, curves, splines.
@@ -515,7 +517,7 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 | M0 Baseline | Done | 2026-12-10 | D1–D6/D11/D12 decided; 8 benchmarks selected with volumes; pywin32 present, SolidWorks not installed here |
 | M1 Kernel plumbing | Done | 2026-12-09 | `376cf64`; 45 tests pass; solidworks-without-adapter verified clear error |
 | M2 Adapter core | In progress | 2026-12-10 | `ea57918`, `495ca51`, `cfb4bb8`, `2bed3ef`, `fd243d1`: adapter, translator, MCP server, backend-aware bridge/UI, SelectByRay picks, smoke script, fake-COM tests (96 pass); real COM smoke pending SolidWorks machine |
-| M3 Waves + Codex | In progress | 2026-12-14 | Registry + capability manifest done; Codex ACP + SolidWorks wired (kernel-aware prompt/save/measure, adapter reopen verification); W1a sketch geometry done (`ADAPTER_VERSION 0.2.0`, `MANIFEST_VERSION 2`, 111 tests); W1b relations/edits and W2 remain |
+| M3 Waves + Codex | In progress | 2026-12-14 | Registry + capability manifest done; Codex ACP + SolidWorks wired (kernel-aware prompt/save/measure, adapter reopen verification); W1a sketch geometry and W1b relations done (`ADAPTER_VERSION 0.3.0`, `MANIFEST_VERSION 3`, 126 tests); W1c edits and W2 remain |
 | M3.5 Surface wave | Not started | — | Gated by D11/D12 |
 | M4 Assemblies / editing | Not started | — | Gated by D3 |
 | M5 Hardening / docs | Not started | — | — |
@@ -527,7 +529,7 @@ Evidence: commit hash, test output, E2E artifact path.
 
 | Tier | Planned commands | State | Evidence |
 |---|---|---|---|
-| Cheap (W1–W2) | sketch suite, cut/join extrude variants, revolve, chamfer, shell, patterns, mirror, draft, combine intersect, reference geometry, sketch relations | In progress | W1a sketch geometry done (`scripts/solidworks_commands.py`, 111 tests); W1b/W2 next |
+| Cheap (W1–W2) | sketch suite, cut/join extrude variants, revolve, chamfer, shell, patterns, mirror, draft, combine intersect, reference geometry, sketch relations | In progress | Sketch geometry + all ten relation families + auto-constrain done (`scripts/solidworks_commands.py`, 126 tests); W1c edits and W2 next |
 | Medium (W3) | Hole Wizard, sweep, rib, emboss, offset/replace/split face, curves, configurations, materials/custom properties | Not started | — |
 | Expensive (W4) | loft, boundary, surfacing, sheet metal, weldments, drawings, mates | Not started | Gated by D11/D12 |
 | Unsupported | freeform | Closed by design | Section 7.3 |
@@ -674,3 +676,16 @@ Regression:
   rounded plate = 23,484.96 mm³). 111 tests pass. The open risk on the remote machine is whether
   SolidWorks welds the eight endpoints of a multi-entity profile; if the extrude reports an open
   profile, W1b coincident relations are the fix, not a shape approximation.
+- 2026-12-14 — M3 W1b (sketch relations) implemented: one uniform translation through
+  `ModelDoc2.SketchAddConstraints` (`sgHORIZONTAL`/`sgVERTICAL`/`sgCOINCIDENT`/`sgTANGENT`/
+  `sgEQUAL`/`sgPARALLEL`/`sgPERPENDICULAR`/`sgCONCENTRIC`/`sgMIDPOINT`/`sgCOLLINEAR`/
+  `sgSYMMETRIC`/`sgFIXED`) for the ten relation ids plus `sketch.auto_constrain`, which infers
+  coincident pairs within `tolerance` and horizontal/vertical lines within `angle_tolerance` from
+  the measured geometry (so the rounded plate welds its own corners). Fix can be added but not
+  removed, and auto-constrain refuses `dimensions: true` because the adapter does not solve for
+  driving dimensions; both refusals are `review_required`. Rectangle corner ids now carry real
+  `SketchPoint` objects (`GetStartPoint2`), and `sketch.arc.*`/`sketch.constraint.*` wildcard
+  refusals were replaced with per-id entries (`curvature`, `polygon`, datum auto-constrain,
+  `sketch.constrainer`, `sketch.repair_link`). `MANIFEST_VERSION 3`, `ADAPTER_VERSION 0.3.0`,
+  126 tests pass; `--case wave-a` now auto-constrains before the extrude, so one remote build
+  proves waves A and B1 together.

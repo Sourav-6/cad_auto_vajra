@@ -38,16 +38,21 @@ Sketches: `sketch.create`, `sketch.line`, `sketch.circle.center`,
 `sketch.rectangle.three_point`, `sketch.rectangle.rounded`, `sketch.arc.center_point`,
 `sketch.arc.three_point`, `sketch.ellipse`, `sketch.point`,
 `sketch.construction`, `sketch.centerline`, `sketch.delete`,
-`sketch.dimension`, `sketch.draw.dimensioned`, `sketch.finish`,
-`sketch.solve`, `sketch.inspect`.
+`sketch.constraint.horizontal_vertical`, `sketch.constraint.coincident`,
+`sketch.constraint.tangent`, `sketch.constraint.equal`,
+`sketch.constraint.parallel`, `sketch.constraint.perpendicular`,
+`sketch.constraint.midpoint`, `sketch.constraint.concentric`,
+`sketch.constraint.collinear`, `sketch.constraint.symmetry`,
+`sketch.constraint.fix`, `sketch.auto_constrain`, `sketch.dimension`,
+`sketch.draw.dimensioned`, `sketch.finish`, `sketch.solve`, `sketch.inspect`.
 
 Solids: `solid.extrude` (operations `new`, `join`, `cut`, `auto`; directions
 `positive`, `negative`, `symmetric`; `through_all`), `solid.fillet`,
 `solid.chamfer`.
 
 Unsupported (loft, sweep, hole wizard, shell, patterns, mirror, draft, rib,
-surfaces, freeform, reference geometry, splines, constraints) fail with
-`... is not supported by the SolidWorks backend` and are marked
+surfaces, freeform, reference geometry, splines, offset/project/trim/move)
+fail with `... is not supported by the SolidWorks backend` and are marked
 `review_required`. Never substitute a rough box for a feature the drawings
 require: report the gap instead.
 
@@ -89,6 +94,26 @@ dimension requests. Arcs add `a1.center`, `a1.start`, `a1.end`.
 - `sketch.construction` marks curves as reference geometry, `sketch.centerline`
   marks lines as centre lines, and `sketch.delete` removes entities by id
   (`entities: [...]`).
+
+## Relations
+
+- `sketch.constraint.horizontal_vertical` takes `line` (direction inferred from
+  the drawn geometry unless `mode` says otherwise) or `points` (two point ids,
+  aligned horizontally by default).
+- The other relations take `a` and `b`: `coincident`, `tangent`, `parallel`,
+  `perpendicular`, `concentric`, `collinear`; `midpoint` takes `point` and
+  `line`; `symmetry` takes `a`, `b` and `line`; `equal` takes `a`/`b` or
+  `curves` (2 or more, each made equal to the first).
+- `sketch.constraint.fix` takes `entity` or `entities`; it can fix but not
+  unfix, so `fixed: false` is refused with `review_required`.
+- `sketch.auto_constrain` infers coincident relations between endpoints that
+  sit within `tolerance` (default 0.01 mm) and horizontal/vertical relations on
+  lines within `angle_tolerance` (default 1 deg). It cannot add the driving
+  dimensions that make a profile fully constrained, so it needs
+  `dimensions: false`; dimension the profile explicitly afterwards.
+- Relations are added through the current selection, so a point that SolidWorks
+  does not expose as a selectable point (some synthetic points) is refused
+  rather than guessed.
 
 ## Features and picks
 

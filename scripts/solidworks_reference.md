@@ -60,6 +60,18 @@ calls are rejected.
 | `sketch.construction` | `curves` (id or list), `value?` (toggles when omitted) |
 | `sketch.centerline` | `curves` (line ids), `value?` |
 | `sketch.delete` | `entities` (id or list) |
+| `sketch.constraint.horizontal_vertical` | `line` xor `points` (two ids), `mode?` = `horizontal`/`vertical` |
+| `sketch.constraint.coincident` | `a`, `b` (points or point + curve) |
+| `sketch.constraint.tangent` | `a`, `b` (curves) |
+| `sketch.constraint.equal` | `a`, `b` or `curves` (2–200; each equal to the first) |
+| `sketch.constraint.parallel` | `a`, `b` (lines) |
+| `sketch.constraint.perpendicular` | `a`, `b` (lines) |
+| `sketch.constraint.midpoint` | `point`, `line` (or `a`, `b`) |
+| `sketch.constraint.concentric` | `a`, `b` (curves, or curve + point) |
+| `sketch.constraint.collinear` | `a`, `b` (lines) |
+| `sketch.constraint.symmetry` | `a`, `b`, `line` |
+| `sketch.constraint.fix` | `entity` or `entities`; `fixed` must stay true |
+| `sketch.auto_constrain` | `tolerance?` (mm, default 0.01), `angle_tolerance?` (deg, default 1), `dimensions: false` required |
 | `sketch.dimension` | `entities` (id or list), `type`, `value`, `name?` |
 | `sketch.draw.dimensioned` | `command`, `params`, `dimensions` |
 | `sketch.solve` | – |
@@ -75,6 +87,15 @@ points. Lines add `l1.start`/`l1.end`, circles add `c1.center`, arcs add
 Dimension types: `length` (one line), `diameter` (one circle), `horizontal`
 and `vertical` (one entity, measured to the origin), `distance` (two
 entities), `angle` (two lines). `radius` is rejected; use `diameter`.
+
+Relations are applied to the live selection (`ModelDoc2.SketchAddConstraints`),
+so ids must name entities SolidWorks exposes: line/circle/arc ids, their
+`start`/`end`/`center` points, or `origin`. A relation SolidWorks already
+carries is reported under `already_related` by `sketch.auto_constrain`; an
+explicit `sketch.constraint.*` call that SolidWorks rejects fails with the
+relation flag in the message. `sketch.constraint.fix` cannot unfix
+(`fixed: false` is `review_required`), and `sketch.auto_constrain` requires
+`dimensions: false` because this adapter does not solve for driving dimensions.
 
 `sketch.draw.dimensioned` dimensions are driven by role:
 

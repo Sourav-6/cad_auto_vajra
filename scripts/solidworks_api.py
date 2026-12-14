@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-ADAPTER_VERSION = "0.2.0"
+ADAPTER_VERSION = "0.3.0"
 KERNEL = "solidworks"
 
 # SolidWorks enumerations used by this adapter (values from swconst).
@@ -53,6 +53,22 @@ SW_SEL_EDGES = 1
 SW_SEL_FACES = 2
 SW_CONSTRAINED_FULL = 3
 SW_DEFAULT_TEMPLATE_PART = 8
+
+#: ``ModelDoc2.SketchAddConstraints`` relation flags, keyed by command wording.
+SW_CONSTRAINT_FLAGS = {
+    "horizontal": "sgHORIZONTAL",
+    "vertical": "sgVERTICAL",
+    "coincident": "sgCOINCIDENT",
+    "tangent": "sgTANGENT",
+    "equal": "sgEQUAL",
+    "parallel": "sgPARALLEL",
+    "perpendicular": "sgPERPENDICULAR",
+    "concentric": "sgCONCENTRIC",
+    "midpoint": "sgMIDPOINT",
+    "collinear": "sgCOLLINEAR",
+    "symmetry": "sgSYMMETRIC",
+    "fixed": "sgFIXED",
+}
 
 MM = 0.001                      # metres per millimetre
 M3_TO_MM3 = 1_000_000_000.0     # mm^3 per m^3
@@ -914,8 +930,15 @@ class SolidWorksDocument:
         corners = [(left, bottom), (right, bottom), (right, top), (left, top)]
         line_ids = [self._next_id("l") for _ in range(4)]
         point_ids = []
-        for u, v in corners:
-            point_ids.append(self._register(_SketchEntity(self._next_id("p"), "point", None, u, v)))
+        for index, (u, v) in enumerate(corners):
+            point_object = None
+            try:
+                point_object = segments[index].GetStartPoint2()
+            except Exception:
+                point_object = None
+            point_ids.append(
+                self._register(_SketchEntity(self._next_id("p"), "point", point_object, u, v))
+            )
         for index, line_id in enumerate(line_ids):
             a, b = corners[index], corners[(index + 1) % 4]
             self._register(_SketchEntity(line_id, "line", segments[index],
@@ -1283,6 +1306,130 @@ class SolidWorksDocument:
             if self._entities.pop(entity.id, None) is not None:
                 removed.append(entity.id)
         return {"deleted": removed}
+
+    # -- relations ---------------------------------------------------------
+    def select_entities(self, entity_ids: Sequence[str]) -> List[_SketchEntity]:
+        """Select entities in pick order (first without append, the rest with)."""
+        self._require_sketch()
+        entities = [self._entity(entity_id) for entity_id in entity_ids]
+        if not entities:
+            raise SolidWorksError("at least one entity is needed")
+        self.clear_selection()
+        try:
+            for index, entity in enumerate(entities):
+                self._select_entity_object(entity.obj, index > 0)
+        except SolidWorksError:
+            self.clear_selection()
+            raise
+        return entities
+
+    def add_constraint(self, kind: str, entity_ids: Sequence[str]) -> Dict[str, Any]:
+        """Add one sketch relation to the selected entities through ModelDoc2."""
+        self._require_sketch()
+        flag = SW_CONSTRAINT_FLAGS.get(str(kind))
+        if flag is None:
+            raise SolidWorksError(f"unknown sketch constraint {kind!r}")
+        if not entity_ids:
+            raise SolidWorksError(f"a {kind} relation needs at least one entity")
+        adder = getattr(self.doc, "SketchAddConstraints", None)
+        if adder is None:
+            raise SolidWorksError(
+                "this SolidWorks build has no ModelDoc2.SketchAddConstraints; "
+                f"the {kind} relation cannot be added"
+            )
+        entities = self.select_entities(entity_ids)
+        try:
+            adder(flag)
+        except Exception as exc:
+            self.clear_selection()
+            raise SolidWorksError(
+                f"SolidWorks rejected the {kind} relation ({flag}) for "
+                f"{[entity.id for entity in entities]}: {exc}"
+            ) from exc
+        self.clear_selection()
+        return {
+            "constraint": kind,
+            "solidworks": flag,
+            "entities": [entity.id for entity in entities],
+        }
+
+    def constrain_line_direction(self, line_id: str,
+                                 mode: Optional[str] = None) -> Dict[str, Any]:
+        """Add a horizontal or vertical relation; infer the direction when ``mode`` is absent."""
+        entity = self._entity(line_id)
+        if entity.kind != "line":
+            raise SolidWorksError(f"{line_id!r} is not a line")
+        start = self._entities.get(str(entity.extra.get("start") or ""))
+        end = self._entities.get(str(entity.extra.get("end") or ""))
+        if start is None or end is None:
+            raise SolidWorksError(f"{line_id!r} has no measurable end points")
+        chosen = str(mode or "").strip().lower()
+        if chosen not in ("horizontal", "vertical"):
+            du, dv = abs(end.u - start.u), abs(end.v - start.v)
+            chosen = "horizontal" if du >= dv else "vertical"
+        return self.add_constraint(chosen, [line_id])
+
+    def auto_constrain(self, tolerance_mm: float = 0.01,
+                       angle_tolerance_deg: float = 1.0) -> Dict[str, Any]:
+        """Infer horizontal/vertical and coincident relations from measured geometry."""
+        self._require_sketch()
+        tolerance = max(float(tolerance_mm), 0.0)
+        angle_tolerance = max(float(angle_tolerance_deg), 0.0)
+        if getattr(self.doc, "SketchAddConstraints", None) is None:
+            raise SolidWorksError(
+                "this SolidWorks build has no ModelDoc2.SketchAddConstraints; "
+                "auto-constrain cannot add relations"
+            )
+        added: List[Dict[str, Any]] = []
+        skipped = 0
+
+        for entity in [value for value in list(self._entities.values())
+                       if value.kind == "line"]:
+            start = self._entities.get(str(entity.extra.get("start") or ""))
+            end = self._entities.get(str(entity.extra.get("end") or ""))
+            if start is None or end is None:
+                continue
+            du, dv = end.u - start.u, end.v - start.v
+            if math.hypot(du, dv) <= tolerance:
+                continue
+            angle = math.degrees(math.atan2(abs(dv), abs(du)))
+            kind = None
+            if angle <= angle_tolerance:
+                kind = "horizontal"
+            elif angle >= 90.0 - angle_tolerance:
+                kind = "vertical"
+            if kind is None:
+                continue
+            try:
+                added.append(self.add_constraint(kind, [entity.id]))
+            except SolidWorksError:
+                # A relation the sketch already carries is a no-op, not a failure.
+                skipped += 1
+
+        points = [value for value in list(self._entities.values())
+                  if value.kind == "point" and value.obj is not None]
+        skipped = 0
+        for index, first in enumerate(points):
+            for second in points[index + 1:]:
+                if first.id.rsplit(".", 1)[0] == second.id.rsplit(".", 1)[0]:
+                    continue
+                if math.hypot(first.u - second.u, first.v - second.v) > tolerance:
+                    continue
+                try:
+                    added.append(self.add_constraint("coincident", [first.id, second.id]))
+                except SolidWorksError:
+                    # A pair SolidWorks already treats as one point cannot be related
+                    # again; that is a no-op, not a geometry change.
+                    skipped += 1
+
+        status = self.sketch_status()
+        return {
+            "constraints": added,
+            "count": len(added),
+            "already_related": skipped,
+            "fully_constrained": status.get("fully_constrained"),
+            "constrained_status": status.get("constrained_status"),
+        }
 
 
     # -- dimensions --------------------------------------------------------

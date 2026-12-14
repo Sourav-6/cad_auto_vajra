@@ -10,8 +10,9 @@ version) and a matching 64-bit Python with ``pywin32`` installed::
 
 ``--probe`` prints the SolidWorks build, the part template and the adapter
 version without building anything (M0 check). ``--case wave-a`` builds the
-rounded-corner plate that exercises arcs, and a failed volume usually means the
-sketch profile is open rather than that the arcs were created wrongly.
+rounded-corner plate that exercises arcs and auto-constrain; a failed volume
+usually means the profile is still open (relations did not weld the corners)
+rather than that the arcs were created wrongly.
 
 It drives the same MCP tool surface the bridges use:
 
@@ -137,6 +138,7 @@ def run_wave_a(output_dir: Path) -> Dict[str, Any]:
             {"command": "sketch.create", "params": {"plane": "XY", "name": "RoundedSketch"}},
             {"command": "sketch.rectangle.rounded",
              "params": {"p0": [-40, -25], "p1": [40, 25], "radius": 10}},
+            {"command": "sketch.auto_constrain", "params": {"dimensions": False}},
             {"command": "sketch.solve", "params": {}},
             {"command": "sketch.finish", "params": {}},
             {"command": "solid.extrude",

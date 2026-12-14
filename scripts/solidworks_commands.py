@@ -30,7 +30,7 @@ from solidworks_api import (
 KERNEL = "solidworks"
 
 #: Bumped whenever a command's parameters, tiers or semantics change.
-MANIFEST_VERSION = 2
+MANIFEST_VERSION = 3
 
 
 class CommandError(SolidWorksError):
@@ -324,9 +324,12 @@ _UNSUPPORTED: Dict[str, str] = {
     "sketch.pattern.rectangular": "sketch patterns are scheduled for W2",
     "sketch.trim": "sketch trimming is scheduled for W2",
     "sketch.move": "sketch moves are scheduled for W2",
-    "sketch.constraint.*": "sketch constraints are scheduled for W2",
-    "sketch.auto_constrain": "sketch constraints are scheduled for W2",
-    "sketch.repair_link": "sketch repair is scheduled for W2",
+    "sketch.constraint.curvature": "curvature relations are scheduled for W3",
+    "sketch.constraint.polygon": "polygon behaviours are not translated yet; draw the polygon explicitly",
+    "sketch.auto_constrain_from_datum": "auto-constrain against a datum is not translated; use sketch.auto_constrain with dimensions:false",
+    "sketch.finish_auto_constrain": "auto-constrain against a datum is not translated; use sketch.auto_constrain with dimensions:false",
+    "sketch.constrainer": "the interactive constrainer is not translated; use sketch.constraint.*",
+    "sketch.repair_link": "sketch repair has no SolidWorks equivalent; use sketch.solve and fix the profile",
     "sketch.spline.*": "splines are scheduled for W3",
     "sketch.arc.tangent": "tangent and multi-tangent arcs are scheduled for W2",
     "sketch.circle.two_tangent": "tangent circles are scheduled for W2",
@@ -843,6 +846,191 @@ def _sketch_delete(context: CommandContext, params: Dict[str, Any]) -> Dict[str,
     if not entities:
         raise CommandError("sketch.delete needs entities")
     return context.modeller.delete_entities(list(entities))
+
+
+def _constraint_pair(params: Dict[str, Any], what: str):
+    a = params.get("a")
+    b = params.get("b")
+    if a is None or b is None:
+        raise CommandError(f"{what} needs a and b")
+    return a, b
+
+
+def _created_constraint(result: Dict[str, Any]) -> Dict[str, Any]:
+    return {"created": {"constraints": [result["solidworks"]]},
+            "constraint": result["constraint"], "entities": result["entities"]}
+
+
+@command("sketch.constraint.horizontal_vertical", "cheap",
+         "Make a line horizontal or vertical, or align two points.",
+         params={"line": "str", "points": "list[str] (two point ids)",
+                 "mode": "horizontal|vertical (inferred for a line)"},
+         needs=("sketch_open",))
+def _sketch_constraint_horizontal_vertical(context: CommandContext,
+                                           params: Dict[str, Any]) -> Dict[str, Any]:
+    mode = str(params.get("mode") or "").strip().lower()
+    if mode not in ("", "horizontal", "vertical"):
+        raise CommandError("mode must be horizontal or vertical")
+    line = params.get("line")
+    points = params.get("points")
+    if line is not None:
+        result = context.modeller.constrain_line_direction(line, mode or None)
+        return _created_constraint(result)
+    if points is None or len(points) != 2:
+        raise CommandError("sketch.constraint.horizontal_vertical needs a line or two points")
+    result = context.modeller.add_constraint(mode or "horizontal", list(points))
+    return _created_constraint(result)
+
+
+@command("sketch.constraint.coincident", "cheap",
+         "Make two points, or a point and a curve, coincident.",
+         params={"a": "point or curve id", "b": "point or curve id"},
+         required=("a", "b"),
+         needs=("sketch_open",))
+def _sketch_constraint_coincident(context: CommandContext,
+                                  params: Dict[str, Any]) -> Dict[str, Any]:
+    a, b = _constraint_pair(params, "sketch.constraint.coincident")
+    return _created_constraint(context.modeller.add_constraint("coincident", [a, b]))
+
+
+@command("sketch.constraint.tangent", "cheap", "Make two curves tangent.",
+         params={"a": "curve id", "b": "curve id"},
+         required=("a", "b"),
+         needs=("sketch_open",))
+def _sketch_constraint_tangent(context: CommandContext,
+                               params: Dict[str, Any]) -> Dict[str, Any]:
+    a, b = _constraint_pair(params, "sketch.constraint.tangent")
+    return _created_constraint(context.modeller.add_constraint("tangent", [a, b]))
+
+
+@command("sketch.constraint.equal", "cheap", "Make two or more curves equal.",
+         params={"a": "curve id", "b": "curve id", "curves": "list[str] (2..200)"},
+         needs=("sketch_open",))
+def _sketch_constraint_equal(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    curves = params.get("curves")
+    if curves is None:
+        a, b = _constraint_pair(params, "sketch.constraint.equal")
+        curves = [a, b]
+    if isinstance(curves, str):
+        curves = [curves]
+    if len(curves) < 2:
+        raise CommandError("sketch.constraint.equal needs at least two curves")
+    created = [context.modeller.add_constraint("equal", [curves[0], other])
+               for other in curves[1:]]
+    return {"created": {"constraints": [item["solidworks"] for item in created]},
+            "constraint": "equal",
+            "entities": [entity for item in created for entity in item["entities"]]}
+
+
+@command("sketch.constraint.parallel", "cheap", "Make two lines parallel.",
+         params={"a": "line id", "b": "line id"},
+         required=("a", "b"),
+         needs=("sketch_open",))
+def _sketch_constraint_parallel(context: CommandContext,
+                                params: Dict[str, Any]) -> Dict[str, Any]:
+    a, b = _constraint_pair(params, "sketch.constraint.parallel")
+    return _created_constraint(context.modeller.add_constraint("parallel", [a, b]))
+
+
+@command("sketch.constraint.perpendicular", "cheap", "Make two lines perpendicular.",
+         params={"a": "line id", "b": "line id"},
+         required=("a", "b"),
+         needs=("sketch_open",))
+def _sketch_constraint_perpendicular(context: CommandContext,
+                                     params: Dict[str, Any]) -> Dict[str, Any]:
+    a, b = _constraint_pair(params, "sketch.constraint.perpendicular")
+    return _created_constraint(context.modeller.add_constraint("perpendicular", [a, b]))
+
+
+@command("sketch.constraint.midpoint", "cheap", "Tie a point to the middle of a line.",
+         params={"point": "point id", "line": "line id", "a": "point or line",
+                 "b": "line or point"},
+         needs=("sketch_open",))
+def _sketch_constraint_midpoint(context: CommandContext,
+                                params: Dict[str, Any]) -> Dict[str, Any]:
+    point = params.get("point")
+    line = params.get("line")
+    if point is None or line is None:
+        point, line = _constraint_pair(params, "sketch.constraint.midpoint")
+    return _created_constraint(context.modeller.add_constraint("midpoint", [point, line]))
+
+
+@command("sketch.constraint.concentric", "cheap",
+         "Make two curves concentric, or a point the centre of a curve.",
+         params={"a": "curve or point id", "b": "curve or point id"},
+         required=("a", "b"),
+         needs=("sketch_open",))
+def _sketch_constraint_concentric(context: CommandContext,
+                                  params: Dict[str, Any]) -> Dict[str, Any]:
+    a, b = _constraint_pair(params, "sketch.constraint.concentric")
+    return _created_constraint(context.modeller.add_constraint("concentric", [a, b]))
+
+
+@command("sketch.constraint.collinear", "cheap", "Make two lines collinear.",
+         params={"a": "line id", "b": "line id"},
+         required=("a", "b"),
+         needs=("sketch_open",))
+def _sketch_constraint_collinear(context: CommandContext,
+                                 params: Dict[str, Any]) -> Dict[str, Any]:
+    a, b = _constraint_pair(params, "sketch.constraint.collinear")
+    return _created_constraint(context.modeller.add_constraint("collinear", [a, b]))
+
+
+@command("sketch.constraint.symmetry", "cheap", "Make two entities symmetric about a line.",
+         params={"a": "point or curve id", "b": "point or curve id", "line": "line id"},
+         required=("a", "b", "line"),
+         needs=("sketch_open",))
+def _sketch_constraint_symmetry(context: CommandContext,
+                                params: Dict[str, Any]) -> Dict[str, Any]:
+    a, b = _constraint_pair(params, "sketch.constraint.symmetry")
+    line = _required(params, "line")
+    return _created_constraint(context.modeller.add_constraint("symmetry", [a, b, line]))
+
+
+@command("sketch.constraint.fix", "cheap", "Fix points or curves in place.",
+         params={"entity": "point or curve id", "entities": "list[str]",
+                 "fixed": "bool (default true; false is refused)"},
+         needs=("sketch_open",))
+def _sketch_constraint_fix(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    fixed = params.get("fixed", True)
+    if fixed is False:
+        raise CommandError(
+            "this adapter can add a fix relation but cannot remove one; delete and "
+            "redraw the entity, or report review_required",
+            review_required=True,
+        )
+    entities = params.get("entities")
+    if entities is None:
+        entity = params.get("entity")
+        if entity is None:
+            raise CommandError("sketch.constraint.fix needs entity or entities")
+        entities = [entity]
+    if isinstance(entities, str):
+        entities = [entities]
+    if not entities:
+        raise CommandError("sketch.constraint.fix needs entity or entities")
+    created = [context.modeller.add_constraint("fixed", [entity]) for entity in entities]
+    return {"created": {"constraints": [item["solidworks"] for item in created]},
+            "constraint": "fixed",
+            "entities": [entity for item in created for entity in item["entities"]]}
+
+
+@command("sketch.auto_constrain", "cheap",
+         "Infer coincident and horizontal/vertical relations from measured geometry.",
+         params={"tolerance": "mm (default 0.01)", "angle_tolerance": "deg (default 1)",
+                 "dimensions": "bool (must be false: this adapter does not solve for dimensions)"},
+         needs=("sketch_open",))
+def _sketch_auto_constrain(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    if params.get("dimensions", True) is not False:
+        raise CommandError(
+            "sketch.auto_constrain cannot add the driving dimensions that make a profile "
+            "fully constrained; pass dimensions: false and dimension the profile explicitly",
+            review_required=True,
+        )
+    tolerance = context.length(params.get("tolerance", 0.01), "auto-constrain tolerance")
+    angle = context.angle(params.get("angle_tolerance", 1.0), "auto-constrain angle tolerance")
+    result = context.modeller.auto_constrain(tolerance, angle)
+    return result
 
 
 @command("sketch.dimension", "cheap", "Add and drive a sketch dimension.",

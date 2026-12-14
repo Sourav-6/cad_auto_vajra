@@ -150,19 +150,25 @@ class FakeSketchManager:
 
     def CreateLine(self, x1, y1, z1, x2, y2, z2):
         self.log.add('CreateLine', x1, y1, z1, x2, y2, z2)
-        segment = FakeSegment(self.log)
+        segment = FakeSegment(self.log, points=(None, (x1, y1, z1), (x2, y2, z2)))
         self.ActiveSketch.segments.append(segment)
         return segment
 
     def CreateCornerRectangle(self, x1, y1, z1, x2, y2, z2):
         self.log.add('CreateCornerRectangle', x1, y1, z1, x2, y2, z2)
-        segments = [FakeSegment(self.log) for _ in range(4)]
+        corners = [(x1, y1, z1), (x2, y1, z1), (x2, y2, z2), (x1, y2, z2)]
+        segments = [FakeSegment(self.log, points=(None, corners[i], corners[(i + 1) % 4]))
+                    for i in range(4)]
         self.ActiveSketch.segments.extend(segments)
         return segments
 
     def CreateCenterRectangle(self, xc, yc, zc, x1, y1, z1):
         self.log.add('CreateCenterRectangle', xc, yc, zc, x1, y1, z1)
-        segments = [FakeSegment(self.log) for _ in range(6)]
+        corners = [(x1, y1, z1), (2 * xc - x1, y1, zc), (2 * xc - x1, 2 * yc - y1, zc),
+                   (x1, 2 * yc - y1, zc)]
+        segments = [FakeSegment(self.log, points=(None, corners[i], corners[(i + 1) % 4]))
+                    for i in range(4)]
+        segments.extend(FakeSegment(self.log) for _ in range(2))
         self.ActiveSketch.segments.extend(segments)
         return segments
 
@@ -379,6 +385,10 @@ class FakeDoc:
 
     def EditDelete(self):
         self.log.add('EditDelete')
+        return True
+
+    def SketchAddConstraints(self, flag):
+        self.log.add('SketchAddConstraints', flag)
         return True
 
 
@@ -687,6 +697,61 @@ class ComAdapterTests(unittest.TestCase):
         self.assertNotIn(line['line'], self.doc._entities)
         self.assertNotIn(line['line'] + '.start', self.doc._entities)
 
+    # -- W1b wave B: relations --------------------------------------------
+    def test_add_constraint_selects_entities_then_calls_modeldoc(self):
+        self.doc.create_sketch('XY', 0.0, 'RelationSketch')
+        first = self.doc.sketch_line([0.0, 0.0], [10.0, 0.0])
+        second = self.doc.sketch_line([0.0, 0.0], [0.0, 10.0])
+        result = self.doc.add_constraint('coincident',
+                                         [first['points'][0], second['points'][0]])
+        self.assertEqual(result['solidworks'], 'sgCOINCIDENT')
+        self.assertEqual(self.com.log.args_for('SketchAddConstraints'), [('sgCOINCIDENT',)])
+        appends = [call[1][0] for call in self.com.log.calls
+                   if call[0] in ('point.Select4', 'segment.Select4')]
+        self.assertEqual(appends, [False, True])
+        self.assertEqual(self.com.log.args_for('ClearSelection2')[-1], (True,))
+
+    def test_unknown_constraint_is_refused(self):
+        self.doc.create_sketch('XY', 0.0, 'UnknownRelation')
+        with self.assertRaises(api.SolidWorksError) as ctx:
+            self.doc.add_constraint('magnetic', ['p1'])
+        self.assertIn('unknown sketch constraint', str(ctx.exception))
+
+    def test_missing_sketch_add_constraints_is_reported(self):
+        self.doc.create_sketch('XY', 0.0, 'NoAddConstraints')
+        setattr(self.doc.doc, 'SketchAddConstraints', None)
+        with self.assertRaises(api.SolidWorksError) as ctx:
+            self.doc.add_constraint('coincident', ['p1', 'p2'])
+        self.assertIn('SketchAddConstraints', str(ctx.exception))
+
+    def test_line_direction_is_inferred_from_geometry(self):
+        self.doc.create_sketch('XY', 0.0, 'DirectionSketch')
+        flat = self.doc.sketch_line([0.0, 0.0], [10.0, 0.05])
+        upright = self.doc.sketch_line([0.0, 0.0], [0.05, 10.0])
+        self.assertEqual(self.doc.constrain_line_direction(flat['line'])['constraint'],
+                         'horizontal')
+        self.assertEqual(self.doc.constrain_line_direction(upright['line'])['constraint'],
+                         'vertical')
+        self.assertEqual(self.com.log.args_for('SketchAddConstraints'),
+                         [('sgHORIZONTAL',), ('sgVERTICAL',)])
+
+    def test_line_direction_mode_overrides_geometry(self):
+        self.doc.create_sketch('XY', 0.0, 'ForcedDirection')
+        line = self.doc.sketch_line([0.0, 0.0], [10.0, 0.0])
+        self.doc.constrain_line_direction(line['line'], 'vertical')
+        self.assertEqual(self.com.log.args_for('SketchAddConstraints'), [('sgVERTICAL',)])
+
+    def test_auto_constrain_welds_a_rounded_rectangle(self):
+        self.doc.create_sketch('XY', 0.0, 'RoundedRelations')
+        self.doc.sketch_rectangle_rounded([-40.0, -25.0], [40.0, 25.0], 10.0)
+        result = self.doc.auto_constrain()
+        flags = [call[0] for call in self.com.log.args_for('SketchAddConstraints')]
+        self.assertEqual(flags.count('sgHORIZONTAL'), 2)
+        self.assertEqual(flags.count('sgVERTICAL'), 2)
+        self.assertEqual(flags.count('sgCOINCIDENT'), 10)
+        self.assertEqual(result['count'], 14)
+        self.assertEqual(result['already_related'], 0)
+
 
 # ---------------------------------------------------------------------------
 # Translator tests
@@ -786,6 +851,22 @@ class RecordingModeller:
     def delete_entities(self, entities):
         self.calls.append(('delete_entities', tuple(entities)))
         return {'deleted': list(entities)}
+
+    def add_constraint(self, kind, entities):
+        self.calls.append(('add_constraint', kind, tuple(entities)))
+        return {'constraint': kind, 'solidworks': api.SW_CONSTRAINT_FLAGS[kind],
+                'entities': list(entities)}
+
+    def constrain_line_direction(self, line_id, mode=None):
+        self.calls.append(('constrain_line_direction', line_id, mode))
+        kind = mode or 'horizontal'
+        return {'constraint': kind, 'solidworks': api.SW_CONSTRAINT_FLAGS[kind],
+                'entities': [line_id]}
+
+    def auto_constrain(self, tolerance, angle_tolerance):
+        self.calls.append(('auto_constrain', tolerance, angle_tolerance))
+        return {'constraints': [], 'count': 0, 'already_related': 0,
+                'fully_constrained': True, 'constrained_status': 3}
 
     def add_dimension(self, entities, kind, value, label=''):
         self.calls.append(('add_dimension', tuple(entities), kind, value, label))
@@ -989,6 +1070,94 @@ class TranslatorTests(unittest.TestCase):
         with self.assertRaises(commands.CommandError):
             self.run_command('sketch.delete', {'entities': []})
 
+    # -- W1b wave B: relations --------------------------------------------
+    def test_horizontal_vertical_line_and_points(self):
+        self.run_command('sketch.create', {'plane': 'XY'})
+        self.run_command('sketch.constraint.horizontal_vertical', {'line': 'l1'})
+        self.run_command('sketch.constraint.horizontal_vertical',
+                         {'line': 'l2', 'mode': 'vertical'})
+        result = self.run_command('sketch.constraint.horizontal_vertical',
+                                  {'points': ['p1', 'p2'], 'mode': 'vertical'})
+        direction = [call for call in self.modeller.calls
+                     if call[0] == 'constrain_line_direction']
+        points = [call for call in self.modeller.calls if call[0] == 'add_constraint'][-1]
+        self.assertEqual(direction[0][1:], ('l1', None))
+        self.assertEqual(direction[1][1:], ('l2', 'vertical'))
+        self.assertEqual(points[1:], ('vertical', ('p1', 'p2')))
+        self.assertEqual(result['constraint'], 'vertical')
+
+    def test_horizontal_vertical_rejects_a_bad_mode(self):
+        with self.assertRaises(commands.CommandError):
+            self.run_command('sketch.constraint.horizontal_vertical',
+                             {'line': 'l1', 'mode': 'diagonal'})
+
+    def test_pair_relations_select_both_entities(self):
+        self.run_command('sketch.create', {'plane': 'XY'})
+        for command_id, kind in (('sketch.constraint.coincident', 'coincident'),
+                                 ('sketch.constraint.tangent', 'tangent'),
+                                 ('sketch.constraint.parallel', 'parallel'),
+                                 ('sketch.constraint.perpendicular', 'perpendicular'),
+                                 ('sketch.constraint.concentric', 'concentric'),
+                                 ('sketch.constraint.collinear', 'collinear'),
+                                 ('sketch.constraint.midpoint', 'midpoint')):
+            result = self.run_command(command_id, {'a': 'p1', 'b': 'l1'})
+            self.assertEqual(result['created']['constraints'],
+                             [api.SW_CONSTRAINT_FLAGS[kind]])
+        calls = [call for call in self.modeller.calls if call[0] == 'add_constraint']
+        self.assertEqual([call[1] for call in calls],
+                         ['coincident', 'tangent', 'parallel', 'perpendicular',
+                          'concentric', 'collinear', 'midpoint'])
+        for call in calls:
+            self.assertEqual(call[2], ('p1', 'l1'))
+
+    def test_pair_relation_needs_both_ids(self):
+        with self.assertRaises(commands.CommandError):
+            self.run_command('sketch.constraint.coincident', {'a': 'p1'})
+
+    def test_midpoint_accepts_point_and_line_names(self):
+        self.run_command('sketch.create', {'plane': 'XY'})
+        self.run_command('sketch.constraint.midpoint', {'point': 'p1', 'line': 'l1'})
+        call = [c for c in self.modeller.calls if c[0] == 'add_constraint'][0]
+        self.assertEqual(call[2], ('p1', 'l1'))
+
+    def test_symmetry_selects_a_b_then_the_line(self):
+        self.run_command('sketch.create', {'plane': 'XY'})
+        self.run_command('sketch.constraint.symmetry', {'a': 'l1', 'b': 'l2', 'line': 'l3'})
+        call = [c for c in self.modeller.calls if c[0] == 'add_constraint'][0]
+        self.assertEqual(call[1], 'symmetry')
+        self.assertEqual(call[2], ('l1', 'l2', 'l3'))
+
+    def test_equal_chains_each_curve_to_the_first(self):
+        self.run_command('sketch.create', {'plane': 'XY'})
+        result = self.run_command('sketch.constraint.equal',
+                                  {'curves': ['l1', 'l2', 'l3']})
+        calls = [c for c in self.modeller.calls if c[0] == 'add_constraint']
+        self.assertEqual([call[2] for call in calls],
+                         [('l1', 'l2'), ('l1', 'l3')])
+        self.assertEqual(result['entities'], ['l1', 'l2', 'l1', 'l3'])
+
+    def test_fix_adds_but_refuses_to_unfix(self):
+        self.run_command('sketch.create', {'plane': 'XY'})
+        self.run_command('sketch.constraint.fix', {'entities': ['p1', 'l1']})
+        calls = [c for c in self.modeller.calls if c[0] == 'add_constraint']
+        self.assertEqual([call[2] for call in calls], [('p1',), ('l1',)])
+        with self.assertRaises(commands.CommandError) as ctx:
+            self.run_command('sketch.constraint.fix', {'entity': 'p1', 'fixed': False})
+        self.assertTrue(ctx.exception.review_required)
+
+    def test_auto_constrain_requires_dimensions_false(self):
+        self.run_command('sketch.create', {'plane': 'XY'})
+        with self.assertRaises(commands.CommandError) as ctx:
+            self.run_command('sketch.auto_constrain', {})
+        self.assertTrue(ctx.exception.review_required)
+        result = self.run_command('sketch.auto_constrain',
+                                  {'tolerance': '0.02 mm', 'angle_tolerance': '2 deg',
+                                   'dimensions': False})
+        call = [c for c in self.modeller.calls if c[0] == 'auto_constrain'][0]
+        self.assertAlmostEqual(call[1], 0.02)
+        self.assertAlmostEqual(call[2], 2.0)
+        self.assertTrue(result['fully_constrained'])
+
 
 # ---------------------------------------------------------------------------
 # MCP server tests
@@ -1071,7 +1240,7 @@ class McpServerTests(unittest.TestCase):
                            'params': {}})['result']['serverInfo']
         self.assertEqual(info['kernel'], 'solidworks')
         manifest = info['capabilities']
-        self.assertEqual(manifest['manifest_version'], 2)
+        self.assertEqual(manifest['manifest_version'], 3)
         self.assertEqual(manifest['command_count'], len(commands.supported_command_ids()))
         self.assertIn('solid.extrude', manifest['commands'])
         self.assertEqual(manifest['tiers'], ['cheap'])
