@@ -114,7 +114,7 @@ def _active_job_ids():
         return frozenset(
             entry.get('job_id')
             for entry in ACTIVE_BUILDS.values()
-            if entry.get('job_id')
+            if entry.get('job_id') and not entry['cancel_event'].is_set()
         )
 
 
@@ -139,12 +139,35 @@ def _stop_active_build(build_id=None):
             else list(ACTIVE_BUILDS.items())
         )
         for _, entry in targets:
+            entry['job_id'] = None
             entry['cancel_event'].set()
             stopped += 1
             if entry.get('proc') is not None:
                 procs_to_kill.append(entry['proc'])
     for proc in procs_to_kill:
         _kill_proc_tree(proc)
+    return stopped
+
+
+def _stop_active_builds_for_job(job_id):
+    """Cancel and detach any active build registered to a single job folder without blocking."""
+    if not job_id:
+        return 0
+    procs_to_kill = []
+    stopped = 0
+    with ACTIVE_BUILDS_LOCK:
+        for entry in ACTIVE_BUILDS.values():
+            if entry.get('job_id') == job_id:
+                entry['job_id'] = None
+                entry['cancel_event'].set()
+                stopped += 1
+                if entry.get('proc') is not None:
+                    procs_to_kill.append(entry['proc'])
+    if procs_to_kill:
+        def _cleanup_procs():
+            for proc in procs_to_kill:
+                _kill_proc_tree(proc)
+        threading.Thread(target=_cleanup_procs, daemon=True).start()
     return stopped
 
 
@@ -177,19 +200,41 @@ except ImportError:
     api_agent_bridge = None
 
 
-def _resolve_drawing_path(filename):
-    """Find an uploaded or workspace drawing file by name."""
+def _resolve_drawing_path(filename, job_dir=None):
+    """Find an input drawing file scoped strictly to the current job folder or uploads."""
     if not filename:
         return None
-    candidates = [
+    name_only = Path(filename).name
+    candidates = []
+    if job_dir:
+        candidates.append(Path(job_dir) / 'inputs' / name_only)
+        candidates.append(Path(job_dir) / name_only)
+    candidates.extend([
         UPLOADS_DIR / filename,
+        UPLOADS_DIR / name_only,
         WORKSPACE_DIR / filename,
-        Path(filename),
-    ]
+        WORKSPACE_DIR / name_only,
+    ])
+    raw_cand = Path(filename)
+    if raw_cand.is_file():
+        try:
+            jobs_resolved = JOBS_DIR.resolve()
+            cand_resolved = raw_cand.resolve()
+            if not cand_resolved.is_relative_to(jobs_resolved) or (job_dir and cand_resolved.is_relative_to(Path(job_dir).resolve())):
+                candidates.append(raw_cand)
+        except OSError:
+            pass
     for cand in candidates:
         if cand.exists() and cand.is_file():
             return cand
-    for matched in WORKSPACE_DIR.rglob(os.path.basename(filename)):
+    output_resolved = OUTPUT_DIR.resolve()
+    for matched in WORKSPACE_DIR.rglob(name_only):
+        try:
+            resolved = matched.resolve()
+            if resolved.is_relative_to(output_resolved):
+                continue
+        except OSError:
+            continue
         if matched.is_file():
             return matched
     return None
@@ -257,8 +302,14 @@ def _read_json_file(path):
         return None
 
 
-def _session_drawings(checkpoint, evidence):
+def _session_drawings(checkpoint, evidence, job_dir=None):
     names = []
+    if job_dir:
+        inputs_dir = Path(job_dir) / 'inputs'
+        if inputs_dir.is_dir():
+            for p in sorted(inputs_dir.iterdir(), key=lambda x: x.name.lower()):
+                if p.is_file() and not p.name.lower().endswith('.pdf.png'):
+                    names.append(p.name)
     for raw in checkpoint.get('drawing_paths') or []:
         name = Path(str(raw)).name
         if name and name not in names:
@@ -272,6 +323,115 @@ def _session_drawings(checkpoint, evidence):
             if name and name not in names:
                 names.append(name)
     return names
+
+
+def _compute_pdf_preview_scale(page, target_long_px=4400, min_dpi=240, max_dpi=450, max_px=5400):
+    """Pick a high-DPI raster scale for a PDF page within safe pixel limits."""
+    rect = page.rect
+    long_pt = max(1.0, float(rect.width), float(rect.height))
+    scale = target_long_px / long_pt
+    scale = max(min_dpi / 72.0, min(max_dpi / 72.0, scale))
+    if long_pt * scale > float(max_px):
+        scale = float(max_px) / long_pt
+    return max(0.5, scale)
+
+
+def _render_pdf_page_pixmap(page, target_long_px=4400):
+    """Render a PyMuPDF page cleanly at high DPI without alpha halo."""
+    import fitz
+    scale = _compute_pdf_preview_scale(page, target_long_px=target_long_px)
+    return page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+
+
+def _resolve_pdf_file(file_param, job_id=''):
+    """Safely resolve a PDF path under UPLOADS_DIR or OUTPUT_DIR (handles .pdf.png URLs)."""
+    raw = urllib.parse.unquote(str(file_param or '').strip()).split('?', 1)[0]
+    if not raw:
+        return None
+    if raw.lower().endswith('.pdf.png'):
+        raw = raw[:-4]
+    if not raw.lower().endswith('.pdf'):
+        return None
+
+    candidates = []
+    rel = raw.lstrip('/')
+    uploads_resolved = UPLOADS_DIR.resolve()
+    output_resolved = OUTPUT_DIR.resolve()
+
+    if rel.startswith('uploads/'):
+        candidates.append((uploads_resolved, UPLOADS_DIR / rel[len('uploads/'):]))
+    elif rel.startswith('output/'):
+        candidates.append((output_resolved, OUTPUT_DIR / rel[len('output/'):]))
+    else:
+        job_dir = _resolve_session_dir(job_id) if job_id else None
+        if job_dir is not None:
+            candidates.append((output_resolved, job_dir / 'inputs' / Path(rel).name))
+        candidates.append((uploads_resolved, UPLOADS_DIR / Path(rel).name))
+
+    for root_dir, cand in candidates:
+        try:
+            resolved = cand.resolve()
+            if resolved.is_relative_to(root_dir) and resolved.is_file() and resolved.suffix.lower() == '.pdf':
+                return resolved
+        except OSError:
+            continue
+    return None
+
+
+def _archive_session_inputs(job_dir, drawing_paths):
+    """Persist input drawing files and their PNG previews inside job_dir/inputs/."""
+    if not job_dir or not drawing_paths:
+        return []
+    inputs_dir = Path(job_dir) / 'inputs'
+    inputs_dir.mkdir(parents=True, exist_ok=True)
+    archived = []
+    for raw in drawing_paths:
+        src = Path(raw)
+        if not src.is_file():
+            continue
+        try:
+            dest = inputs_dir / src.name
+            if src.resolve() != dest.resolve():
+                shutil.copyfile(str(src), str(dest))
+            archived.append(dest.name)
+            preview_src = Path(str(src) + '.png')
+            if preview_src.is_file():
+                preview_dest = inputs_dir / preview_src.name
+                if preview_src.resolve() != preview_dest.resolve():
+                    shutil.copyfile(str(preview_src), str(preview_dest))
+        except OSError:
+            continue
+    return archived
+
+
+def _session_inputs(job_dir):
+    """List archived input files stored under job_dir/inputs/."""
+    inputs_dir = Path(job_dir) / 'inputs'
+    if not inputs_dir.is_dir():
+        return []
+    items = []
+    for p in sorted(inputs_dir.iterdir(), key=lambda x: x.name.lower()):
+        if not p.is_file() or p.name.lower().endswith('.pdf.png'):
+            continue
+        url = '/output/jobs/' + urllib.parse.quote(Path(job_dir).name) + '/inputs/' + urllib.parse.quote(p.name)
+        preview_file = inputs_dir / f'{p.name}.png'
+        if preview_file.is_file():
+            preview_url = '/output/jobs/' + urllib.parse.quote(Path(job_dir).name) + '/inputs/' + urllib.parse.quote(preview_file.name)
+        elif p.suffix.lower() in ('.png', '.jpg', '.jpeg'):
+            preview_url = url
+        else:
+            preview_url = ''
+        try:
+            size = p.stat().st_size
+        except OSError:
+            size = 0
+        items.append({
+            'name': p.name,
+            'url': url,
+            'preview_url': preview_url,
+            'size_bytes': size,
+        })
+    return items
 
 
 def _session_name(job_dir, checkpoint, meta=None):
@@ -298,6 +458,33 @@ def _write_session_meta(job_dir, **fields):
     except OSError:
         return None
     return payload
+
+
+def _mark_session_interrupted(job_dir, engine='', backend='', cancelled=False, reason=''):
+    """Ensure session.json and checkpoint.json never remain stuck in 'running' after failure/disconnect."""
+    if not job_dir:
+        return
+    final_status = 'stopped' if cancelled else 'failed'
+    now_str = time.strftime('%Y-%m-%dT%H:%M:%S')
+    _write_session_meta(
+        job_dir,
+        status=final_status,
+        engine=engine or None,
+        backend=backend or None,
+        updated_at=now_str,
+    )
+    cp_path = Path(job_dir) / 'checkpoint.json'
+    if cp_path.is_file():
+        cp = _read_json_file(cp_path)
+        if isinstance(cp, dict) and str(cp.get('status') or '').strip().lower() == 'running':
+            cp['status'] = final_status
+            if reason and not cp.get('failure_reason'):
+                cp['failure_reason'] = str(reason)[:300]
+            cp['updated_at'] = now_str
+            try:
+                cp_path.write_text(json.dumps(cp, indent=2, ensure_ascii=False), encoding='utf-8')
+            except OSError:
+                pass
 
 
 def _write_session_name(job_dir, name):
@@ -444,12 +631,12 @@ def _session_summary(job_dir, active_ids=frozenset()):
     if active:
         status = 'running'
     elif status == 'running':
-        # A checkpoint still marked running with no live build in this server was interrupted.
+        # No live build in this server owns this session folder -> interrupted immediately.
         try:
             checkpoint_age = time.time() - (job_dir / 'checkpoint.json').stat().st_mtime
         except OSError:
-            checkpoint_age = 900
-        if checkpoint_age >= 900:
+            checkpoint_age = 999
+        if checkpoint_age >= 3:
             status = 'stopped'
 
     updated_at = str(checkpoint.get('updated_at') or '').strip()
@@ -464,10 +651,13 @@ def _session_summary(job_dir, active_ids=frozenset()):
             updated_at = time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(newest))
 
     outputs = _session_outputs(job_dir)
-    preview_url = next(
-        (o['url'] for o in outputs if o['name'].lower().endswith('.png') and 'overview' in o['name'].lower()),
-        '',
-    )
+    input_files = _session_inputs(job_dir)
+    preview_url = next((f['preview_url'] for f in input_files if f.get('preview_url')), '')
+    if not preview_url:
+        preview_url = next(
+            (o['url'] for o in outputs if o['name'].lower().endswith('.png') and 'overview' in o['name'].lower()),
+            '',
+        )
     if not preview_url:
         preview_url = next((o['url'] for o in outputs if o['name'].lower().endswith('.png')), '')
     if not preview_url:
@@ -500,6 +690,9 @@ def _session_summary(job_dir, active_ids=frozenset()):
         for doc in (evidence.get('documents') or [])
         if doc.get('name') and doc.get('size_bytes')
     }
+    for f in input_files:
+        if f.get('name') and f.get('size_bytes'):
+            drawing_sizes[f['name']] = int(f['size_bytes'])
 
     return {
         'id': job_dir.name,
@@ -518,8 +711,10 @@ def _session_summary(job_dir, active_ids=frozenset()):
         'partial': bool(checkpoint.get('partial_sc_path') and Path(checkpoint['partial_sc_path']).is_file()),
         'failure_reason': str(checkpoint.get('failure_reason') or ''),
         'updated_at': updated_at,
-        'drawings': _session_drawings(checkpoint, evidence)[:12],
+        'drawings': _session_drawings(checkpoint, evidence, job_dir=job_dir)[:12],
         'drawing_sizes': drawing_sizes,
+        'input_files': input_files,
+        'prompt': str(meta.get('prompt') or checkpoint.get('prompt') or ''),
         'outputs': outputs,
         'completed_outputs': checkpoint.get('completed_outputs') or [],
         'preview_url': preview_url,
@@ -851,6 +1046,10 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             self.send_json(job if job else {'ok': False, 'error': 'Conversion job not found'}, 200 if job else 404)
         elif path == '/api/analyze':
             self.handle_analyze(parsed.query)
+        elif path == '/api/preview_3d':
+            self.handle_preview_3d(parsed.query)
+        elif path == '/api/pdf_preview':
+            self.handle_pdf_preview(parsed.query)
         elif path == '/api/open_folder':
             self.handle_open_folder()
         elif path == '/api/resumable_jobs':
@@ -873,9 +1072,15 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 elif rel_name.endswith('.sc'):
                     self.send_header('Content-Type', 'application/octet-stream')
                     self.send_header('Content-Disposition', f'attachment; filename="{rel_name}"')
-                elif rel_name.endswith('.png'):
+                elif rel_name.lower().endswith('.png'):
                     self.send_header('Content-Type', 'image/png')
-                elif rel_name.endswith('.json'):
+                elif rel_name.lower().endswith(('.jpg', '.jpeg')):
+                    self.send_header('Content-Type', 'image/jpeg')
+                elif rel_name.lower().endswith('.pdf'):
+                    self.send_header('Content-Type', 'application/pdf')
+                elif rel_name.lower().endswith('.dxf'):
+                    self.send_header('Content-Type', 'application/dxf')
+                elif rel_name.lower().endswith('.json'):
                     self.send_header('Content-Type', 'application/json')
                 else:
                     self.send_header('Content-Type', 'text/plain; charset=utf-8')
@@ -1097,6 +1302,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         body = self.rfile.read(length) if length > 0 else b'{}'
         req = json.loads(body.decode('utf-8'))
         files = req.get('files', [])
+        upload_session_id = str(req.get('session_id') or '').strip()
+        upload_session_dir = _resolve_session_dir(upload_session_id) if upload_session_id else None
         saved = []
         errors = []
 
@@ -1127,12 +1334,15 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                         import fitz
                         with fitz.open(str(dest)) as doc:
                             if len(doc) > 0:
-                                pix = doc[0].get_pixmap(dpi=150)
+                                pix = _render_pdf_page_pixmap(doc[0], target_long_px=4400)
                                 png_name = f"{name}.png"
                                 pix.save(str(UPLOADS_DIR / png_name))
                                 preview_url = f'/uploads/{png_name}'
                     except Exception as pe:
                         print(f"Notice: PDF preview rendering: {pe}")
+
+                if upload_session_dir is not None:
+                    _archive_session_inputs(upload_session_dir, [dest])
 
                 detected_title = "Engineering Drawing"
                 feature_count = 0
@@ -1390,16 +1600,22 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     return
                 import importlib
                 importlib.reload(api_agent_bridge)
-                drawing_paths = [p for p in (_resolve_drawing_path(fn) for fn in selected_filenames) if p]
+                drawing_paths = [
+                    p for p in (_resolve_drawing_path(fn, job_dir=requested_session_dir) for fn in selected_filenames)
+                    if p
+                ]
                 base_label = Path(primary_filename).stem if primary_filename else (prompt[:40] or 'custom_model')
                 slug_suffix = '_multi' if len(drawing_paths) > 1 else ''
                 slug = 'api_' + (re.sub(r'[^a-zA-Z0-9_-]', '_', base_label.lower()).strip('_') or 'model') + slug_suffix
-                sc_path = OUTPUT_DIR / f"{slug}.sc"
-                step_path = OUTPUT_DIR / f"{slug}.step"
                 job_dir = requested_session_dir or _new_job_dir(slug)
+                sc_path = job_dir / f"{slug}.sc"
+                step_path = job_dir / f"{slug}.step"
+                archived_inputs = _archive_session_inputs(job_dir, drawing_paths)
+                if archived_inputs:
+                    drawing_paths = [job_dir / 'inputs' / name for name in archived_inputs]
                 if session_name:
                     _write_session_name(job_dir, session_name)
-                _write_session_meta(job_dir, engine=engine, backend=kernel)
+                _write_session_meta(job_dir, engine=engine, backend=kernel, prompt=prompt)
                 args, is_live, _ = get_backend_args(kernel)
                 res_api = api_agent_bridge.build_with_api(
                     file_paths=drawing_paths,
@@ -1449,10 +1665,10 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     'body_count': res_api.get('body_count'),
                     'validation': validation,
                     'usage': res_api.get('usage'),
-                    'step_file': f'/output/{slug}.step',
-                    'sc_file': f'/output/{slug}.sc',
-                    'step_url': _output_url((res_api.get('artifacts') or {}).get('step_path')) if (res_api.get('artifacts') or {}).get('step_path') else (f'/output/{slug}.step' if (res_api.get('ok') and step_path.exists()) else ''),
-                    'sc_url': _output_url((res_api.get('artifacts') or {}).get('sc_path')) if (res_api.get('artifacts') or {}).get('sc_path') else (f'/output/{slug}.sc' if (res_api.get('ok') and sc_path.exists()) else ''),
+                    'step_file': _output_url(step_path),
+                    'sc_file': _output_url(sc_path),
+                    'step_url': _output_url((res_api.get('artifacts') or {}).get('step_path')) if (res_api.get('artifacts') or {}).get('step_path') else (_output_url(step_path) if (res_api.get('ok') and step_path.exists()) else ''),
+                    'sc_url': _output_url((res_api.get('artifacts') or {}).get('sc_path')) if (res_api.get('artifacts') or {}).get('sc_path') else (_output_url(sc_path) if (res_api.get('ok') and sc_path.exists()) else ''),
                     'evidence_url': _output_url(res_api.get('evidence_path')),
                     'validation_url': _output_url(res_api.get('validation_path')),
                     'elapsed_s': elapsed
@@ -1461,16 +1677,22 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             if engine == 'codex' and codex_acp_bridge:
                 import importlib
                 importlib.reload(codex_acp_bridge)
-                drawing_paths = [p for p in (_resolve_drawing_path(fn) for fn in selected_filenames) if p]
+                drawing_paths = [
+                    p for p in (_resolve_drawing_path(fn, job_dir=requested_session_dir) for fn in selected_filenames)
+                    if p
+                ]
                 base_label = Path(primary_filename).stem if primary_filename else (prompt[:40] or 'custom_model')
                 slug_suffix = '_multi' if len(drawing_paths) > 1 else ''
                 slug = 'codex_' + (re.sub(r'[^a-zA-Z0-9_-]', '_', base_label.lower()).strip('_') or 'model') + slug_suffix
-                sc_path = OUTPUT_DIR / f"{slug}.sc"
-                step_path = OUTPUT_DIR / f"{slug}.step"
                 job_dir = requested_session_dir or _new_job_dir(slug)
+                sc_path = job_dir / f"{slug}.sc"
+                step_path = job_dir / f"{slug}.step"
+                archived_inputs = _archive_session_inputs(job_dir, drawing_paths)
+                if archived_inputs:
+                    drawing_paths = [job_dir / 'inputs' / name for name in archived_inputs]
                 if session_name:
                     _write_session_name(job_dir, session_name)
-                _write_session_meta(job_dir, engine=engine, backend=kernel)
+                _write_session_meta(job_dir, engine=engine, backend=kernel, prompt=prompt)
                 args, is_live, _ = get_backend_args(kernel)
                 codex_model = model if model and model.startswith('gpt-') else 'gpt-6.2-astra'
                 res_codex = codex_acp_bridge.build_with_codex_acp(
@@ -1521,10 +1743,10 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     'body_count': res_codex.get('body_count'),
                     'validation': validation,
                     'usage': res_codex.get('usage'),
-                    'step_file': f'/output/{slug}.step',
-                    'sc_file': f'/output/{slug}.sc',
-                    'step_url': _output_url((res_codex.get('artifacts') or {}).get('step_path')) if (res_codex.get('artifacts') or {}).get('step_path') else (f'/output/{slug}.step' if (res_codex.get('ok') and step_path.exists()) else ''),
-                    'sc_url': _output_url((res_codex.get('artifacts') or {}).get('sc_path')) if (res_codex.get('artifacts') or {}).get('sc_path') else (f'/output/{slug}.sc' if (res_codex.get('ok') and sc_path.exists()) else ''),
+                    'step_file': _output_url(step_path),
+                    'sc_file': _output_url(sc_path),
+                    'step_url': _output_url((res_codex.get('artifacts') or {}).get('step_path')) if (res_codex.get('artifacts') or {}).get('step_path') else (_output_url(step_path) if (res_codex.get('ok') and step_path.exists()) else ''),
+                    'sc_url': _output_url((res_codex.get('artifacts') or {}).get('sc_path')) if (res_codex.get('artifacts') or {}).get('sc_path') else (_output_url(sc_path) if (res_codex.get('ok') and sc_path.exists()) else ''),
                     'evidence_url': _output_url(res_codex.get('evidence_path')),
                     'validation_url': _output_url(res_codex.get('validation_path')),
                     'elapsed_s': elapsed
@@ -1553,13 +1775,15 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 steps, part_title = [], "Dynamic Model"
 
             slug = re.sub(r'[^a-zA-Z0-9_-]', '_', part_title.split('(')[0].strip().lower()).strip('_') or 'custom_model'
-            sc_path = OUTPUT_DIR / f"{slug}.sc"
-            step_path = OUTPUT_DIR / f"{slug}.step"
             job_dir = requested_session_dir
+            sc_path = (job_dir / f"{slug}.sc") if job_dir is not None else (OUTPUT_DIR / f"{slug}.sc")
+            step_path = (job_dir / f"{slug}.step") if job_dir is not None else (OUTPUT_DIR / f"{slug}.step")
             if job_dir is not None:
+                local_drawings = [p for p in (_resolve_drawing_path(fn, job_dir=job_dir) for fn in selected_filenames) if p]
+                _archive_session_inputs(job_dir, local_drawings)
                 if session_name:
                     _write_session_name(job_dir, session_name)
-                _write_session_meta(job_dir, engine=engine, backend=kernel)
+                _write_session_meta(job_dir, engine=engine, backend=kernel, prompt=prompt)
 
             all_cmds = []
             for _, cmds in steps:
@@ -1621,10 +1845,10 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 'live': is_live,
                 'volume_mm3': measured_vol,
                 'closed': is_closed,
-                'step_file': f'/output/{slug}.step',
-                'sc_file': f'/output/{slug}.sc',
-                'step_url': f'/output/{slug}.step',
-                'sc_url': f'/output/{slug}.sc',
+                'step_file': _output_url(step_path),
+                'sc_file': _output_url(sc_path),
+                'step_url': _output_url(step_path),
+                'sc_url': _output_url(sc_path),
                 'elapsed_s': elapsed
             })
         except Exception as e:
@@ -1659,6 +1883,196 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             self.send_json({'ok': True, 'sessions': sessions, 'active_builds': len(_active_job_ids())})
         except Exception as exc:
             self.send_json({'ok': False, 'error': str(exc)}, status=500)
+
+    def handle_preview_3d(self, query=""):
+        params = urllib.parse.parse_qs(query)
+        job_id = str(params.get('job_id', [''])[0] or '').strip()
+        sc_param = str(params.get('sc', [''])[0] or '').strip()
+        view = str(params.get('view', ['iso'])[0] or 'iso').strip().lower()
+        if view not in ('iso', 'top', 'front', 'right', 'back', 'left', 'bottom'):
+            view = 'iso'
+
+        sc_file = None
+        job_dir = _resolve_session_dir(job_id) if job_id else None
+        if sc_param:
+            rel_sc = urllib.parse.unquote(sc_param).lstrip('/')
+            if rel_sc.startswith('output/'):
+                rel_sc = rel_sc[len('output/'):]
+            cand = (OUTPUT_DIR / rel_sc).resolve()
+            if cand.is_relative_to(OUTPUT_DIR.resolve()) and cand.is_file() and cand.suffix.lower() == '.sc':
+                sc_file = cand
+        if sc_file is None and job_dir is not None:
+            cp = _read_json_file(job_dir / 'checkpoint.json') or {}
+            cp_sc = str(cp.get('sc_path') or '').strip()
+            if cp_sc:
+                cand = Path(cp_sc).resolve()
+                if cand.is_relative_to(OUTPUT_DIR.resolve()) and cand.is_file() and cand.suffix.lower() == '.sc':
+                    sc_file = cand
+            if sc_file is None:
+                sc_candidates = sorted(
+                    [p for p in job_dir.glob('*.sc') if p.is_file() and p.name != 'partial.sc'],
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )
+                if sc_candidates:
+                    sc_file = sc_candidates[0]
+                elif (job_dir / 'partial.sc').is_file():
+                    sc_file = job_dir / 'partial.sc'
+
+        if sc_file is None or not sc_file.is_file():
+            self.send_json({'ok': False, 'error': 'No .sc model found for 3D preview'}, 404)
+            return
+
+        cache_root = (job_dir / 'renders') if job_dir is not None else (OUTPUT_DIR / '_renders')
+        try:
+            mtime_int = int(sc_file.stat().st_mtime)
+        except OSError:
+            mtime_int = 0
+        safe_stem = re.sub(r'[^A-Za-z0-9_.-]', '_', sc_file.stem)[:64] or 'model'
+        cache_file = cache_root / f"{safe_stem}_{view}_{mtime_int}.png"
+
+        png_bytes = None
+        if cache_file.is_file() and cache_file.stat().st_size > 0:
+            try:
+                png_bytes = cache_file.read_bytes()
+            except OSError:
+                png_bytes = None
+
+        if png_bytes is None:
+            try:
+                args, _, _ = get_solidcraft_args()
+                cli_exe = args[0]
+                payload = '\n'.join([
+                    json.dumps({
+                        'jsonrpc': '2.0',
+                        'id': 1,
+                        'method': 'initialize',
+                        'params': {
+                            'protocolVersion': '2024-11-05',
+                            'capabilities': {},
+                            'clientInfo': {'name': 'solidflow-preview', 'version': '1.0'},
+                        },
+                    }),
+                    json.dumps({
+                        'jsonrpc': '2.0',
+                        'id': 2,
+                        'method': 'tools/call',
+                        'params': {'name': 'open', 'arguments': {'path': str(sc_file)}},
+                    }),
+                    json.dumps({
+                        'jsonrpc': '2.0',
+                        'id': 3,
+                        'method': 'tools/call',
+                        'params': {
+                            'name': 'screenshot',
+                            'arguments': {'source': 'model', 'view': view, 'width': 760, 'height': 500},
+                        },
+                    }),
+                ]) + '\n'
+                res = subprocess.run(
+                    [cli_exe, 'mcp', '--headless', '--allow-any-path'],
+                    input=payload,
+                    capture_output=True,
+                    text=True,
+                    encoding='utf-8',
+                    timeout=25,
+                )
+                for raw_line in (res.stdout or '').splitlines():
+                    try:
+                        msg = json.loads(raw_line)
+                    except Exception:
+                        continue
+                    if msg.get('id') == 3 and isinstance(msg.get('result'), dict):
+                        for item in (msg['result'].get('content') or []):
+                            if isinstance(item, dict) and item.get('data'):
+                                png_bytes = base64.b64decode(item['data'])
+                                break
+            except Exception as exc:
+                self.send_json({'ok': False, 'error': f'3D preview render failed: {exc}'}, 500)
+                return
+
+            if png_bytes:
+                try:
+                    cache_root.mkdir(parents=True, exist_ok=True)
+                    cache_file.write_bytes(png_bytes)
+                except OSError:
+                    pass
+
+        if not png_bytes:
+            self.send_json({'ok': False, 'error': 'SolidCraft did not return an image'}, 500)
+            return
+
+        self.send_response(200)
+        self.send_header('Content-Type', 'image/png')
+        self.send_header('Content-Length', str(len(png_bytes)))
+        self.send_header('Cache-Control', 'no-cache')
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.end_headers()
+        self.wfile.write(png_bytes)
+
+    def handle_pdf_preview(self, query=""):
+        params = urllib.parse.parse_qs(query)
+        file_param = str(params.get('file', [''])[0] or '').strip()
+        job_id = str(params.get('job_id', [''])[0] or '').strip()
+        try:
+            page_num = max(1, int(params.get('page', ['1'])[0] or 1))
+        except (TypeError, ValueError):
+            page_num = 1
+
+        pdf_file = _resolve_pdf_file(file_param, job_id=job_id)
+        if pdf_file is None or not pdf_file.is_file():
+            self.send_json({'ok': False, 'error': 'Source PDF file not found'}, 404)
+            return
+
+        has_crop = all(k in params for k in ('u0', 'v0', 'u1', 'v1'))
+        try:
+            import fitz
+            with fitz.open(str(pdf_file)) as doc:
+                if len(doc) < 1:
+                    self.send_json({'ok': False, 'error': 'PDF has no pages'}, 400)
+                    return
+                page_idx = max(0, min(len(doc) - 1, page_num - 1))
+                page = doc[page_idx]
+                page_count = len(doc)
+
+                if has_crop:
+                    u0 = max(0.0, min(0.999, float(params['u0'][0])))
+                    v0 = max(0.0, min(0.999, float(params['v0'][0])))
+                    u1 = max(u0 + 0.001, min(1.0, float(params['u1'][0])))
+                    v1 = max(v0 + 0.001, min(1.0, float(params['v1'][0])))
+                    req_w = min(2800.0, max(64.0, float(params.get('w', ['1200'])[0] or 1200)))
+                    req_h = min(2400.0, max(64.0, float(params.get('h', ['900'])[0] or 900)))
+                    r = page.rect
+                    clip = fitz.Rect(
+                        r.x0 + u0 * r.width,
+                        r.y0 + v0 * r.height,
+                        r.x0 + u1 * r.width,
+                        r.y0 + v1 * r.height,
+                    )
+                    sx = req_w / max(1.0, clip.width)
+                    sy = req_h / max(1.0, clip.height)
+                    scale = max(1.5, min(24.0, max(sx, sy)))
+                    if clip.width * scale > 2800.0:
+                        scale = 2800.0 / max(1.0, clip.width)
+                    if clip.height * scale > 2400.0:
+                        scale = 2400.0 / max(1.0, clip.height)
+                    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip, alpha=False)
+                else:
+                    pix = _render_pdf_page_pixmap(page, target_long_px=4400)
+
+                png_bytes = pix.tobytes('png')
+        except Exception as exc:
+            self.send_json({'ok': False, 'error': f'PDF render failed: {exc}'}, 500)
+            return
+
+        self.send_response(200)
+        self.send_header('Content-Type', 'image/png')
+        self.send_header('Content-Length', str(len(png_bytes)))
+        self.send_header('Cache-Control', 'public, max-age=600')
+        self.send_header('X-Pdf-Pages', str(page_count))
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.end_headers()
+        self.wfile.write(png_bytes)
 
     def handle_create_session(self):
         try:
@@ -1808,16 +2222,28 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         self.send_header('Access-Control-Allow-Origin', '*')
         self.end_headers()
 
+        emit_lock = threading.Lock()
+        client_disconnected = threading.Event()
+
         def emit(event_type, data):
-            try:
-                if event_type == 'heartbeat':
-                    self.wfile.write(b": keepalive\n\n")
-                else:
-                    payload = json.dumps({'type': event_type, **data})
-                    self.wfile.write(f"data: {payload}\n\n".encode('utf-8'))
-                self.wfile.flush()
-            except Exception:
-                pass
+            if client_disconnected.is_set():
+                return
+            with emit_lock:
+                if client_disconnected.is_set():
+                    return
+                try:
+                    if event_type == 'heartbeat':
+                        self.wfile.write(b": keepalive\n\n")
+                    else:
+                        payload = json.dumps({'type': event_type, **data})
+                        self.wfile.write(f"data: {payload}\n\n".encode('utf-8'))
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError, ValueError):
+                    client_disconnected.set()
+                    cancel_event.set()
+                    threading.Thread(target=_stop_active_build, args=(build_id,), daemon=True).start()
+                except Exception:
+                    pass
 
         try:
             emit('started', {'build_id': build_id, 'engine': engine, 'backend': kernel})
@@ -1869,9 +2295,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         if session_id and requested_session_dir is None:
             emit('log', {'text': f'[SESSION] Unknown session {session_id}; creating a new one.', 'level': 'warning'})
         elif requested_session_dir is not None and requested_session_dir.name in _active_job_ids():
-            emit('log', {'text': '[SESSION] That session is already building. Stop it before starting another build.', 'level': 'warning'})
-            emit('complete', {'ok': False, 'error': 'Session already building', 'job_id': requested_session_dir.name})
-            return
+            _stop_active_builds_for_job(requested_session_dir.name)
+            emit('log', {'text': '[SESSION] Replaced lingering build in this session folder; starting build.', 'level': 'muted'})
 
         combo_error = _kernel_combination_error(kernel, engine)
         if combo_error:
@@ -1930,25 +2355,31 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                         resume_job_dir = cand_dir
                         prev_cp = api_agent_bridge.load_checkpoint(cand_dir)
 
-                drawing_paths = [p for p in (_resolve_drawing_path(fn) for fn in selected_filenames) if p]
+                drawing_paths = [
+                    p for p in (_resolve_drawing_path(fn, job_dir=resume_job_dir or requested_session_dir) for fn in selected_filenames)
+                    if p
+                ]
                 if not drawing_paths and prev_cp:
                     drawing_paths = [Path(p) for p in (prev_cp.get('drawing_paths') or []) if Path(p).exists()]
                 base_label = Path(primary_filename).stem if primary_filename else (prompt[:40] or 'custom_model')
                 slug_suffix = '_multi' if len(drawing_paths) > 1 else ''
                 slug = 'api_' + (re.sub(r'[^a-zA-Z0-9_-]', '_', base_label.lower()).strip('_') or 'model') + slug_suffix
-                if prev_cp and prev_cp.get('sc_path'):
+                job_dir = resume_job_dir or requested_session_dir or _new_job_dir(slug)
+                if prev_cp and prev_cp.get('sc_path') and Path(prev_cp['sc_path']).resolve().is_relative_to(job_dir.resolve()):
                     sc_path = Path(prev_cp['sc_path'])
                     step_path = Path(prev_cp.get('step_path') or sc_path.with_suffix('.step'))
                     slug = sc_path.stem
                 else:
-                    sc_path = OUTPUT_DIR / f"{slug}.sc"
-                    step_path = OUTPUT_DIR / f"{slug}.step"
-                job_dir = resume_job_dir or requested_session_dir or _new_job_dir(slug)
+                    sc_path = job_dir / f"{slug}.sc"
+                    step_path = job_dir / f"{slug}.step"
                 _set_build_job(build_id, job_dir.name)
+                archived_inputs = _archive_session_inputs(job_dir, drawing_paths)
+                if archived_inputs:
+                    drawing_paths = [job_dir / 'inputs' / name for name in archived_inputs]
                 if not resume_job_dir:
                     if session_name:
                         _write_session_name(job_dir, session_name)
-                    _write_session_meta(job_dir, engine=engine, backend=kernel)
+                _write_session_meta(job_dir, engine=engine, backend=kernel, status='running', prompt=prompt)
                 emit('started', {'build_id': build_id, 'engine': engine, 'backend': kernel, 'job_id': job_dir.name, 'resumed': bool(resume_job_dir)})
                 args, is_live, dest_desc = backend_args, backend_live, backend_desc
                 emit('log', {'text': f'[API] Target {dest_desc} ({len(drawing_paths)} input file(s))', 'level': 'muted'})
@@ -2038,6 +2469,14 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     'validation_url': _output_url(res_api.get('validation_path')),
                 })
             except Exception as api_err:
+                if 'job_dir' in locals() and job_dir is not None:
+                    _mark_session_interrupted(
+                        job_dir,
+                        engine=engine,
+                        backend=kernel,
+                        cancelled=cancel_event.is_set(),
+                        reason=str(api_err),
+                    )
                 if cancel_event.is_set():
                     emit('log', {'text': '[API] Build stopped by user.', 'level': 'warning'})
                     emit('complete', {'ok': False, 'cancelled': True, 'resumable': True, 'job_id': job_dir.name if 'job_dir' in locals() else None})
@@ -2074,25 +2513,31 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                         resume_job_dir = cand_dir
                         prev_cp = codex_acp_bridge.load_checkpoint(cand_dir)
 
-                drawing_paths = [p for p in (_resolve_drawing_path(fn) for fn in selected_filenames) if p]
+                drawing_paths = [
+                    p for p in (_resolve_drawing_path(fn, job_dir=resume_job_dir or requested_session_dir) for fn in selected_filenames)
+                    if p
+                ]
                 if not drawing_paths and prev_cp:
                     drawing_paths = [Path(p) for p in (prev_cp.get('drawing_paths') or []) if Path(p).exists()]
                 base_label = Path(primary_filename).stem if primary_filename else (prompt[:40] or 'custom_model')
                 slug_suffix = '_multi' if len(drawing_paths) > 1 else ''
                 slug = 'codex_' + (re.sub(r'[^a-zA-Z0-9_-]', '_', base_label.lower()).strip('_') or 'model') + slug_suffix
-                if prev_cp and prev_cp.get('sc_path'):
+                job_dir = resume_job_dir or requested_session_dir or _new_job_dir(slug)
+                if prev_cp and prev_cp.get('sc_path') and Path(prev_cp['sc_path']).resolve().is_relative_to(job_dir.resolve()):
                     sc_path = Path(prev_cp['sc_path'])
                     step_path = Path(prev_cp.get('step_path') or sc_path.with_suffix('.step'))
                     slug = sc_path.stem
                 else:
-                    sc_path = OUTPUT_DIR / f"{slug}.sc"
-                    step_path = OUTPUT_DIR / f"{slug}.step"
-                job_dir = resume_job_dir or requested_session_dir or _new_job_dir(slug)
+                    sc_path = job_dir / f"{slug}.sc"
+                    step_path = job_dir / f"{slug}.step"
                 _set_build_job(build_id, job_dir.name)
+                archived_inputs = _archive_session_inputs(job_dir, drawing_paths)
+                if archived_inputs:
+                    drawing_paths = [job_dir / 'inputs' / name for name in archived_inputs]
                 if not resume_job_dir:
                     if session_name:
                         _write_session_name(job_dir, session_name)
-                    _write_session_meta(job_dir, engine=engine, backend=kernel)
+                _write_session_meta(job_dir, engine=engine, backend=kernel, status='running', prompt=prompt)
                 emit('started', {'build_id': build_id, 'engine': engine, 'backend': kernel, 'job_id': job_dir.name, 'resumed': bool(resume_job_dir)})
                 args, is_live, dest_desc = backend_args, backend_live, backend_desc
                 emit('log', {'text': f'[CODEX] Target {dest_desc} ({len(drawing_paths)} input file(s))', 'level': 'muted'})
@@ -2136,12 +2581,18 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                         'usage': res_codex.get('usage'),
                     })
                     return
-                _copy_latest_outputs(sc_path, step_path)
+                if res_codex.get('ok'):
+                    _copy_latest_outputs(sc_path, step_path)
 
                 if job_dir is not None:
+                    has_out = bool((res_codex.get('artifacts') or {}).get('sc_path')) or sc_path.exists()
+                    final_status = (
+                        'completed' if res_codex.get('ok')
+                        else ('review_required' if res_codex.get('review_required') and has_out else 'failed')
+                    )
                     _write_session_meta(
                         job_dir,
-                        status='completed' if res_codex.get('ok') else 'failed',
+                        status=final_status,
                         engine=engine,
                         backend=kernel,
                         part_name=res_codex.get('part_name') or '',
@@ -2183,6 +2634,14 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     'validation_url': _output_url(res_codex.get('validation_path')),
                 })
             except Exception as codex_err:
+                if 'job_dir' in locals() and job_dir is not None:
+                    _mark_session_interrupted(
+                        job_dir,
+                        engine=engine,
+                        backend=kernel,
+                        cancelled=cancel_event.is_set(),
+                        reason=str(codex_err),
+                    )
                 if cancel_event.is_set():
                     emit('log', {'text': '[CODEX] Build stopped by user.', 'level': 'warning'})
                     emit('complete', {'ok': False, 'cancelled': True, 'resumable': True, 'job_id': job_dir.name if 'job_dir' in locals() else None})
@@ -2252,8 +2711,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 selected_filenames = [Path(p).name for p in cp_drawings if Path(p).exists()]
             partial_sc = prev_checkpoint.get('partial_sc_path') or '' 
         else:
-            sc_path = OUTPUT_DIR / f"{slug}.sc"
-            step_path = OUTPUT_DIR / f"{slug}.step"
+            sc_path = (requested_session_dir / f"{slug}.sc") if requested_session_dir is not None else (OUTPUT_DIR / f"{slug}.sc")
+            step_path = (requested_session_dir / f"{slug}.step") if requested_session_dir is not None else (OUTPUT_DIR / f"{slug}.step")
 
         # Count how many feature-steps were already completed in a prior attempt.
         # completed_outputs lists saved artifacts; each .sc or .step (other than the
@@ -2277,9 +2736,11 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             if job_dir and job_dir.is_dir() and job_dir.parent == (OUTPUT_DIR / 'jobs').resolve():
                 _set_build_job(build_id, job_dir.name)
         if job_dir is not None:
+            local_drawings = [p for p in (_resolve_drawing_path(fn, job_dir=job_dir) for fn in selected_filenames) if p]
+            _archive_session_inputs(job_dir, local_drawings)
             if session_name:
                 _write_session_name(job_dir, session_name)
-            _write_session_meta(job_dir, engine=engine, backend=kernel)
+            _write_session_meta(job_dir, engine=engine, backend=kernel, status='running', prompt=prompt)
 
         start_metrics = {
             'part_name': part_title,

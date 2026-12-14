@@ -792,6 +792,46 @@ def _system_prompt(cfg: Dict[str, Any]) -> str:
     )
 
 
+def _has_user_confirmation(prompt: str) -> bool:
+    text = (prompt or "").lower()
+    if not text.strip():
+        return False
+    markers = (
+        "[confirmation]",
+        "proceed using",
+        "best engineering judgment",
+        "unattached reference",
+        "omit non-geometric",
+        "use rubber r2",
+        "distinct dimensional configuration",
+        "without missing",
+        "ignore missing",
+    )
+    return any(marker in text for marker in markers)
+
+
+def _summary_indicates_blocker(summary_text: str) -> bool:
+    if not summary_text or not summary_text.strip():
+        return False
+    cleaned_lines = []
+    for raw_line in summary_text.lower().splitlines():
+        line = raw_line.strip()
+        if re.match(r"^[-*]?\s*unresolved(\s+(dimensions|items|details))?\s*:\s*(none|n/a|nil|no)\b", line):
+            continue
+        if re.match(r"^[-*]?\s*review[_\s]required\s*:\s*(no|false|none)\b", line):
+            continue
+        cleaned_lines.append(line)
+    cleaned = "\n".join(cleaned_lines)
+    return (
+        ("review required" in cleaned)
+        or ("review_required" in cleaned)
+        or ("could not" in cleaned and "model" in cleaned)
+        or ("cannot model" in cleaned)
+        or ("not modeled" in cleaned)
+        or bool(re.search(r"\bunresolved\b", cleaned))
+    )
+
+
 def _evidence_summary(evidence: Dict[str, Any]) -> str:
     if not isinstance(evidence, dict):
         return "- (No structured evidence available)"
@@ -837,6 +877,15 @@ def _initial_user_message(cfg: Dict[str, Any], prompt: str, ctx: Dict[str, Any],
     text_lines = [
         "=== CAD TASK ===",
         f"User notes: {prompt or '(none provided)'}",
+    ]
+    if _has_user_confirmation(prompt):
+        text_lines.extend([
+            "",
+            "=== USER CONFIRMATION OVERRIDE ===",
+            "The user has already reviewed missing references/ambiguities and confirmed how to proceed in User notes above.",
+            "Do NOT stop to mark review-required for missing external references; proceed using visible dimensions and sound engineering judgment, and list assumptions cleanly.",
+        ])
+    text_lines.extend([
         f"Input drawings ({len(names)}): {', '.join(names) or 'text specification only'}",
         f"Workspace job folder: {job_dir}",
         f"Evidence manifest: {evidence_path if evidence_path else '(not generated)'}",
@@ -845,7 +894,7 @@ def _initial_user_message(cfg: Dict[str, Any], prompt: str, ctx: Dict[str, Any],
         "Detected drawing facts:",
         _evidence_summary(evidence),
         "",
-    ]
+    ])
     excerpt = str(ctx.get("text") or "").strip()
     if excerpt:
         text_lines.append("Extracted drawing text and callouts (full copy is in evidence.json):")
@@ -954,7 +1003,10 @@ def build_with_api(
 
     evidence: Dict[str, Any] = {}
     evidence_path: Optional[Path] = job_dir / "evidence.json"
-    if resume_job_dir and evidence_path.is_file():
+    prev_names = {Path(p).name for p in ((prev_checkpoint or {}).get("drawing_paths") or []) if p}
+    cur_names = {p.name for p in resolved_paths}
+    reuse_evidence = bool(resume_job_dir and evidence_path.is_file() and (not cur_names or not prev_names or cur_names == prev_names))
+    if reuse_evidence:
         try:
             evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
         except Exception:
@@ -966,7 +1018,7 @@ def build_with_api(
                 job_dir,
                 dpi=240,
                 render_crops=True,
-                search_dirs=[workspace, workspace / "frontend" / "uploads"],
+                search_dirs=[job_dir / "inputs", workspace / "frontend" / "uploads", workspace],
             )
         except Exception:
             evidence = {}
@@ -1323,16 +1375,14 @@ def build_with_api(
         verified = bool(body_count > 0 and has_artifacts and is_closed and (measured_vol or 0) > 0)
         if not verified and not findings:
             findings.append("The build could not be fully verified.")
-        review_required = (not verified) or bool(findings)
-        needs_input = bool((not verified) and final_text.strip())
+        user_confirmed = _has_user_confirmation(prompt)
         summary_text = final_text[-4000:] if final_text else ""
-        if summary_text:
-            summary_lower = summary_text.lower()
-            if any(token in summary_lower for token in ("review required", "unresolved", "could not", "not modeled")):
-                if verified:
-                    findings.append("The model summary reports unresolved or review-required details.")
-                verified = False
-                review_required = True
+        if _summary_indicates_blocker(summary_text) and not (user_confirmed and verified):
+            if verified:
+                findings.append("The model summary reports unresolved or review-required details.")
+            verified = False
+        review_required = (not verified) or bool(findings)
+        needs_input = bool((not verified) and summary_text.strip() and not user_confirmed)
 
         status = "completed" if (verified and not review_required) else "failed"
         final_state = checkpoint_state({
