@@ -654,6 +654,46 @@ def load_checkpoint(job_dir):
 # Codex ACP build (codex-acp CLI over stdio JSON-RPC)
 # ----------------------------------------------------------------------------
 
+def _has_user_confirmation(prompt: str) -> bool:
+    text = (prompt or "").lower()
+    if not text.strip():
+        return False
+    markers = (
+        "[confirmation]",
+        "proceed using",
+        "best engineering judgment",
+        "unattached reference",
+        "omit non-geometric",
+        "use rubber r2",
+        "distinct dimensional configuration",
+        "without missing",
+        "ignore missing",
+    )
+    return any(marker in text for marker in markers)
+
+
+def _summary_indicates_blocker(summary_text: str) -> bool:
+    if not summary_text or not summary_text.strip():
+        return False
+    cleaned_lines = []
+    for raw_line in summary_text.lower().splitlines():
+        line = raw_line.strip()
+        if re.match(r"^[-*]?\s*unresolved(\s+(dimensions|items|details))?\s*:\s*(none|n/a|nil|no)\b", line):
+            continue
+        if re.match(r"^[-*]?\s*review[_\s]required\s*:\s*(no|false|none)\b", line):
+            continue
+        cleaned_lines.append(line)
+    cleaned = "\n".join(cleaned_lines)
+    return (
+        ("review required" in cleaned)
+        or ("review_required" in cleaned)
+        or ("could not" in cleaned and "model" in cleaned)
+        or ("cannot model" in cleaned)
+        or ("not modeled" in cleaned)
+        or bool(re.search(r"\bunresolved\b", cleaned))
+    )
+
+
 def build_with_codex_acp(
     file_path=None,
     file_paths=None,
@@ -726,25 +766,62 @@ def build_with_codex_acp(
     job_dir = Path(job_dir).resolve()
     job_dir.mkdir(parents=True, exist_ok=True)
     evidence_path = job_dir / "evidence.json"
-    if resume_job_dir and evidence_path.is_file():
+    prev_names = {Path(p).name for p in ((prev_checkpoint or {}).get("drawing_paths") or []) if p}
+    cur_names = {p.name for p in resolved_paths}
+    reuse_evidence = bool(resume_job_dir and evidence_path.is_file() and (not cur_names or not prev_names or cur_names == prev_names))
+    if reuse_evidence:
         evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
     else:
         import drawing_evidence
 
-        evidence = drawing_evidence.write_evidence_manifest(resolved_paths, job_dir, dpi=240, render_crops=True, search_dirs=[workspace_dir, workspace_dir / "frontend" / "uploads"])
+        evidence = drawing_evidence.write_evidence_manifest(resolved_paths, job_dir, dpi=240, render_crops=True, search_dirs=[job_dir / "inputs", workspace_dir / "frontend" / "uploads", workspace_dir])
 
     ctx = _prepare_multi_drawing_context(resolved_paths)
     provisional_title = (f"Codex ACP: {ctx['names'][0]}" + (f" (+{len(ctx['names']) - 1} files)" if len(ctx["names"]) > 1 else "")) if ctx["names"] else f"Codex ACP: {prompt[:40] or 'Custom Model'}"
     emit("metrics", {"job_id": job_dir.name, "part_name": provisional_title, "phase": "modeling"})
 
+    output_dir = Path(sc_path).parent if sc_path else job_dir
+    prev_completed = list((prev_checkpoint or {}).get("completed_outputs") or [])
+    prev_usage = (prev_checkpoint or {}).get("cumulative_usage") or {}
+    partial_sc_path = job_dir / "partial.sc"
+    run_started_at = time.time()
+    checkpoint_state = {
+        "job_id": job_dir.name,
+        "job_dir": str(job_dir),
+        "engine": "codex",
+        "backend": backend or "solidcraft",
+        "drawing_paths": [str(p) for p in resolved_paths],
+        "prompt": prompt,
+        "model": codex_model,
+        "reasoning": reasoning_effort,
+        "fast_mode": fast_mode,
+        "sc_path": str(sc_path) if sc_path else "",
+        "step_path": str(step_path) if step_path else "",
+        "acp_session_id": (prev_checkpoint or {}).get("acp_session_id"),
+        "completed_outputs": prev_completed,
+        "partial_sc_path": str(partial_sc_path) if partial_sc_path.exists() else "",
+        "status": "running",
+        "failure_reason": "",
+        "cumulative_usage": prev_usage,
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    }
+    _write_checkpoint(job_dir, checkpoint_state)
+
+    user_confirmed = _has_user_confirmation(prompt)
     missing_references = list(evidence.get("missing_references") or [])
-    if missing_references:
+    if missing_references and not user_confirmed:
+        checkpoint_state["status"] = "review_required"
+        checkpoint_state["failure_reason"] = "Missing referenced drawing(s): " + ", ".join(missing_references)
+        checkpoint_state["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        _write_checkpoint(job_dir, checkpoint_state)
         validation = {"ok": False, "review_required": True, "needs_input": True, "missing_references": missing_references, "artifacts": {"ok": False, "checks": [], "findings": []}, "checks": [], "requirements": {"total": 0, "passed": 0, "failed": 0, "unchecked": 0, "items": []}, "findings": ["Missing referenced drawing(s): " + ", ".join(missing_references)], "evidence_path": str(evidence_path), "job_dir": str(job_dir)}
         validation["validation_path"] = str(job_dir / "validation.json")
         (job_dir / "validation.json").write_text(json.dumps(validation, indent=2, ensure_ascii=False), encoding="utf-8")
         emit("validation", validation)
         emit("log", {"text": "[CODEX] Stopped before modeling: missing referenced drawing(s): " + ", ".join(missing_references), "level": "warning"})
-        return {"ok": False, "part_name": f"Codex ACP: {evidence.get('root_document') or 'Drawing set'}", "features": 0, "volume_mm3": None, "closed": False, "body_count": 0, "review_required": True, "needs_input": True, "missing_references": missing_references, "validation": validation, "evidence_path": str(evidence_path), "job_dir": str(job_dir), "completed_outputs": []}
+        return {"ok": False, "resumable": True, "part_name": f"Codex ACP: {evidence.get('root_document') or 'Drawing set'}", "features": 0, "volume_mm3": None, "closed": False, "body_count": 0, "review_required": True, "needs_input": True, "missing_references": missing_references, "validation": validation, "evidence_path": str(evidence_path), "job_dir": str(job_dir), "completed_outputs": []}
+    if missing_references and user_confirmed:
+        emit("log", {"text": "[CODEX] User confirmed proceeding without missing reference(s): " + ", ".join(missing_references), "level": "cherry"})
 
     mcp_command = solidcraft_args[0]
     mcp_args = list(solidcraft_args[1:])
@@ -774,8 +851,8 @@ def build_with_codex_acp(
     def send_json(obj):
         proc.stdin.write(json.dumps(obj) + "\n"); proc.stdin.flush()
 
-    text_buffer = []; tool_calls_count = 0; final_agent_messages = []
-    usage_stats = {"model": codex_model, "context_used": 0, "context_size": 0, "total_tokens": 0, "input_tokens": 0, "output_tokens": 0, "thought_tokens": 0}
+    text_buffer = []; tool_calls_count = 0; final_agent_messages = []; session_id = None
+    usage_stats = {"model": codex_model, "context_used": 0, "context_size": 0, "total_tokens": 0, "input_tokens": 0, "cached_tokens": 0, "output_tokens": 0, "thought_tokens": 0}
 
     def flush_text_buffer():
         if text_buffer:
@@ -790,17 +867,28 @@ def build_with_codex_acp(
         nonlocal tool_calls_count
         last_activity = time.time(); last_heartbeat = time.time()
         while True:
-            if cancel_event and cancel_event.is_set(): raise RuntimeError("Cancelled by user")
+            if cancel_event and cancel_event.is_set():
+                if session_id:
+                    try:
+                        send_json({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session_id}})
+                    except Exception:
+                        pass
+                raise RuntimeError("Cancelled by user")
             now = time.time(); rem_total = max_deadline - now; rem_idle = idle_timeout_s - (now - last_activity)
             if rem_total <= 0: raise TimeoutError(f"Codex ACP exceeded {timeout_s}s overall build limit.")
             if rem_idle <= 0: raise TimeoutError(f"Codex ACP produced no output for {idle_timeout_s}s.")
+            if time.time() - last_heartbeat >= 10.0:
+                last_heartbeat = time.time()
+                emit("heartbeat", {"elapsed_s": int(last_heartbeat - start_time)})
             try:
-                raw = msg_queue.get(timeout=min(1.0, rem_total, rem_idle)); last_activity = time.time()
+                raw = msg_queue.get(timeout=min(0.4, rem_total, rem_idle)); last_activity = time.time()
             except queue.Empty:
+                if cancel_event and cancel_event.is_set(): raise RuntimeError("Cancelled by user")
                 if proc.poll() is not None: raise RuntimeError(f"codex-acp exited unexpectedly ({proc.returncode}): {' | '.join(stderr_lines[-3:])}")
-                if time.time() - last_heartbeat >= 15.0: last_heartbeat = time.time(); emit("heartbeat", {"elapsed_s": int(last_heartbeat - start_time)})
                 continue
-            if raw is None: raise RuntimeError(f"codex-acp closed stdout unexpectedly: {' | '.join(stderr_lines[-3:])}")
+            if raw is None:
+                if cancel_event and cancel_event.is_set(): raise RuntimeError("Cancelled by user")
+                raise RuntimeError(f"codex-acp closed stdout unexpectedly: {' | '.join(stderr_lines[-3:])}")
             try: msg = json.loads(raw)
             except Exception: continue
             if msg.get("id") == target_id and "method" not in msg:
@@ -843,6 +931,12 @@ def build_with_codex_acp(
                     if status in ("completed", "failed"):
                         title = upd.get("title", upd.get("toolCallId", "tool"))
                         emit("log", {"text": f"  -> {title}: {status}", "level": "success" if status == "completed" else "warning"})
+                        if status == "completed" and any(k in title.lower() for k in ("save", "export")):
+                            seed = [c["path"] for c in prev_completed if c.get("path")]
+                            checkpoint_state["completed_outputs"] = _scan_saved_artifacts(output_dir, run_started_at, seed_paths=seed)
+                            checkpoint_state["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+                            _write_checkpoint(job_dir, checkpoint_state)
+                            emit("checkpoint", {"job_id": job_dir.name, "completed_outputs": checkpoint_state["completed_outputs"]})
 
     try:
         emit("stage", {"stage": 1, "status": "in-progress", "label": f"Starting Codex ACP + {product_name} MCP"})
@@ -918,8 +1012,19 @@ def build_with_codex_acp(
             "- Build order/stability: fillet outside edges before shell (except shell-removed edges or curved-face fillet cases per skill). Use primitives (`solid.box`/`solid.cylinder`/`solid.hole`) only when simple and fully parameterized.\n"
         )
 
+        override_block = ""
+        if user_confirmed:
+            override_block = (
+                "=== USER CONFIRMATION OVERRIDE (HIGHEST PRIORITY) ===\n"
+                "The designer has ALREADY reviewed the missing references/ambiguities and confirmed how to proceed in User Notes below.\n"
+                "Follow those instructions, use best engineering judgment for any unattached reference details or minor ambiguities, DO NOT stop again to request confirmation or reject the build as review_required, and make sure to build, verify (`measure`), `save` to the native save path, and `export` `.step`.\n"
+                "List any engineering assumptions clearly in your final reply without labeling the run as failed or review_required.\n"
+                "=== END USER CONFIRMATION OVERRIDE ===\n\n"
+            )
+
         instructions = (
             f"You are an expert CAD engineer modeling a precise 3D mechanical part in {product_name} using the `{server_name}` MCP tools.\n\n"
+            f"{override_block}"
             f"{resume_block}"
             f"Input Drawings ({len(ctx['names'])} file(s)): {file_label}\n"
             f"Local Drawing File Paths (you may crop zoomed detail/section views with PyMuPDF `fitz` at 400 DPI if any callouts are small):\n{disk_paths_lines}\n"
@@ -930,10 +1035,10 @@ def build_with_codex_acp(
             f"Save Paths (MUST save & export before finishing):\n- Native {product_name} ({native_suffix}): {sc_path}\n- AP242 STEP (.step): {step_path}\n\n"
             f"Extracted Drawing Text & Callouts (full copy is in evidence.json):\n{extracted_excerpt}\n\n"
             "Required Workflow:\n"
-            f"1. Read `{evidence_path}` before modeling. Do not infer the part identity from a filename. Use the dimension tokens, resolved references, notes, and crops in that manifest.\n"
+            f"1. Read `{evidence_path}` before modeling. Do not infer the part identity from a filename. Use the dimension tokens, resolved references, notes, and crops in that manifest. Inspect ONLY `{job_dir}` for this job's evidence, crops, and history — do NOT browse or reuse artifacts from other folders under `output/jobs/`.\n"
             f"2. Read `{skill_files[0]}` and `{skill_files[1]}` (or call `{server_name}` `skill_reference`) so every command, plane, axis, and coordinate convention is exact.\n"
             f"3. Call `{server_name}` `new_design` with {{}} to clear the canvas.\n"
-            "4. Carefully read EVERY view (top, front, side, sections A-A/B-B, detail views, notes, units) across ALL attached files. Use the high-resolution crops for any small or ambiguous callout. If a referenced external drawing is missing, stop and report review_required instead of guessing.\n"
+            "4. Carefully read EVERY view (top, front, side, sections A-A/B-B, detail views, notes, units) across ALL attached files. Use the high-resolution crops for any small or ambiguous callout. If a referenced external drawing is missing and User Notes do NOT confirm proceeding, stop and report review_required instead of guessing; if User Notes confirm proceeding (e.g. `[Confirmation]`), model using the attached sheets and sound engineering judgment without stopping.\n"
             "4b. Tabulated drawings: if the drawing contains a dimension/configuration table with multiple part numbers (e.g. P/N rows) and the user prompt does NOT restrict to one specific part number, do NOT stop to ask for part-number selection. Build each distinct dimensional configuration one by one (reuse the parameterized design via `set_parameter` when topology is shared, or `new_design` if topology changes; if two P/N rows have identical dimensions and differ only in material/compound/marking, do not rebuild from scratch), verify with `measure {}`, and save/export each unique geometry inside `{job_dir}/<PART_NUMBER>{native_suffix}` and `{job_dir}/<PART_NUMBER>.step`. Finish by leaving the first/base part number saved/exported to the primary paths below so the studio export buttons and validation inspect it.\n"
             f"4d. Job isolation: ONLY read and write artifacts for this run inside `{job_dir}`. Do NOT inspect, validate, or reuse pre-existing `{native_suffix}`/`.step` files in `output/` or other job folders.\n"
             "5. If the evidence says the drawing is an assembly, create one closed body per component and keep the components separate. Do not merge a bonded component into its parent body. Preserve assembly notes such as bond-only-on-flat-surface constraints in the report.\n"
@@ -963,10 +1068,14 @@ def build_with_codex_acp(
         p_result = prompt_res.get("result", {})
         usage_obj = p_result.get("usage") or {}
         if usage_obj:
-            usage_stats["total_tokens"] = int(usage_obj.get("totalTokens") or 0); usage_stats["input_tokens"] = int(usage_obj.get("inputTokens") or 0); usage_stats["output_tokens"] = int(usage_obj.get("outputTokens") or 0); usage_stats["thought_tokens"] = int(usage_obj.get("thoughtTokens") or 0)
+            usage_stats["total_tokens"] = int(usage_obj.get("totalTokens") or 0)
+            usage_stats["input_tokens"] = int(usage_obj.get("inputTokens") or 0)
+            usage_stats["cached_tokens"] = int(usage_obj.get("cachedReadTokens") or usage_obj.get("cachedInputTokens") or 0)
+            usage_stats["output_tokens"] = int(usage_obj.get("outputTokens") or 0)
+            usage_stats["thought_tokens"] = int(usage_obj.get("thoughtTokens") or 0)
         quota_models = (p_result.get("_meta") or {}).get("quota", {}).get("model_usage") or []
         if quota_models: usage_stats["model"] = quota_models[0].get("model") or usage_stats["model"]
-        if usage_stats["total_tokens"]: emit("log", {"text": f"[CODEX USAGE] Model: {usage_stats['model']} | Total: {usage_stats['total_tokens']:,} tokens (in: {usage_stats['input_tokens']:,}, out: {usage_stats['output_tokens']:,}, reasoning: {usage_stats['thought_tokens']:,})", "level": "cherry"})
+        if usage_stats["total_tokens"]: emit("log", {"text": f"[CODEX USAGE] Model: {usage_stats['model']} | Total: {usage_stats['total_tokens']:,} tokens (in: {usage_stats['input_tokens']:,}, cached: {usage_stats['cached_tokens']:,}, out: {usage_stats['output_tokens']:,}, reasoning: {usage_stats['thought_tokens']:,})", "level": "cherry"})
         emit("usage", usage_stats)
         emit("stage", {"stage": 2, "status": "completed", "label": "Codex Modeling Complete"})
         if is_solidworks and proc is not None:
@@ -1003,16 +1112,40 @@ def build_with_codex_acp(
             findings.append(f"Only pre-existing output artifacts were found; no fresh {native_suffix}/.step was confirmed for this run.")
         stop_reason = prompt_res.get("result", {}).get("stopReason", "end_turn")
         summary_text = "\n\n".join(final_agent_messages)[-4000:] if final_agent_messages else ""
-        summary_lower = summary_text.lower()
-        if ("review required" in summary_lower) or ("could not" in summary_lower and "model" in summary_lower) or ("not modeled" in summary_lower) or ("unresolved" in summary_lower):
+        if _summary_indicates_blocker(summary_text) and not (user_confirmed and verified):
             if verified:
                 findings.append("Codex summary indicates unresolved/review-required details; designer review is required.")
             verified = False
         review_required = (not verified) or bool(findings)
         emit("stage", {"stage": 3, "status": "completed" if verified and not review_required else "warning", "label": "Output Verified" if verified and not review_required else "Output Verification Incomplete"})
-        needs_input = bool((not verified) and summary_text.strip())
+        prev_failure = (prev_checkpoint or {}).get("failure_reason") or ""
+        cur_reason = "; ".join(findings[:3])
+        repeated_same_block = bool(user_confirmed and prev_failure and cur_reason and prev_failure == cur_reason)
+        needs_input = bool((not verified) and summary_text.strip() and not repeated_same_block)
+        val_obj = {
+            "ok": bool(verified and not findings),
+            "review_required": bool(review_required),
+            "needs_input": needs_input,
+            "findings": findings,
+            "checks": [],
+            "artifacts": {"ok": has_artifacts, "checks": [], "findings": [] if has_artifacts else [f"No {native_suffix}/.step artifact was produced for this run."]},
+            "requirements": {"total": 0, "passed": 0, "failed": 0, "unchecked": 0, "items": []},
+        }
+        val_json_path = job_dir / "validation.json"
+        val_obj["validation_path"] = str(val_json_path)
+        val_json_path.write_text(json.dumps(val_obj, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        checkpoint_state["acp_session_id"] = session_id
+        checkpoint_state["completed_outputs"] = completed_outputs or [{"name": Path(p).name, "path": str(p), "kind": Path(p).suffix.lstrip('.').lower()} for p in artifact_paths]
+        checkpoint_state["status"] = "completed" if verified else ("review_required" if review_required and has_artifacts else "failed")
+        checkpoint_state["failure_reason"] = "" if verified else "; ".join(findings[:3])
+        checkpoint_state["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        _write_checkpoint(job_dir, checkpoint_state)
+
         result = {
             "ok": bool(verified),
+            "job_id": job_dir.name,
+            "resumable": not bool(verified),
             "review_required": bool(review_required),
             "needs_input": needs_input,
             "part_name": provisional_title,
@@ -1024,18 +1157,28 @@ def build_with_codex_acp(
             "summary": summary_text,
             "usage": usage_stats,
             "evidence_path": str(evidence_path),
+            "validation_path": str(val_json_path),
             "job_dir": str(job_dir),
-            "completed_outputs": completed_outputs or [{"name": Path(p).name, "path": str(p), "kind": Path(p).suffix.lstrip('.').lower()} for p in artifact_paths],
+            "completed_outputs": checkpoint_state["completed_outputs"],
             "artifacts": {"sc_path": str(sc_path) if sc_path and Path(sc_path).exists() else None, "step_path": str(step_path) if step_path and Path(step_path).exists() else None},
-            "validation": {"ok": bool(verified and not findings), "review_required": bool(review_required), "findings": findings, "checks": [], "artifacts": {"ok": has_artifacts, "checks": [], "findings": [] if has_artifacts else [f"No {native_suffix}/.step artifact was produced for this run."]}, "requirements": {"total": 0, "passed": 0, "failed": 0, "unchecked": 0, "items": []}},
+            "validation": val_obj,
         }
         if findings:
             emit("log", {"text": "[CODEX] Review required: " + " ".join(findings[:3]), "level": "warning"})
         return result
     except Exception as e:
+        flush_text_buffer()
+        checkpoint_state["completed_outputs"] = _scan_saved_artifacts(output_dir, run_started_at, seed_paths=[c["path"] for c in prev_completed if c.get("path")])
+        checkpoint_state["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         if str(e) == "Cancelled by user" or (cancel_event and cancel_event.is_set()):
+            checkpoint_state["status"] = "stopped"
+            checkpoint_state["failure_reason"] = "Stopped by user"
+            _write_checkpoint(job_dir, checkpoint_state)
             emit("log", {"text": "[CODEX] Build cancelled by user", "level": "warning"})
-            return {"ok": False, "cancelled": True, "resumable": True, "part_name": provisional_title, "job_dir": str(job_dir), "completed_outputs": []}
+            return {"ok": False, "cancelled": True, "resumable": True, "job_id": job_dir.name, "part_name": provisional_title, "job_dir": str(job_dir), "completed_outputs": checkpoint_state["completed_outputs"], "usage": usage_stats}
+        checkpoint_state["status"] = "timed_out" if isinstance(e, TimeoutError) else "failed"
+        checkpoint_state["failure_reason"] = str(e)[:300]
+        _write_checkpoint(job_dir, checkpoint_state)
         raise
     finally:
         _kill_process_tree(proc)
