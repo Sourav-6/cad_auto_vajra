@@ -3617,6 +3617,9 @@
     let liveOpsTotal = 0;
     let stopRequested = false;
     let validationLogged = false;
+    let clarificationJobId = null;
+    let clarificationDoubtText = '';
+    const dismissedClarifications = new Set();
 
     const SESSION_OPEN_KEY = 'solidflow.sessions.open';
     const SESSION_ACTIVE_KEY = 'solidflow.sessions.active';
@@ -3628,6 +3631,7 @@
       stopped: 'Stopped',
       timed_out: 'Timed out',
       review_required: 'Review required',
+      needs_input: 'Needs input',
       archived: 'Archived'
     };
 
@@ -3822,6 +3826,10 @@
       return SESSION_STATUS_LABELS[status] || (status ? String(status).replace(/_/g, ' ') : 'Session');
     }
 
+    function sessionDisplayStatus(session) {
+      return session && session.needs_input ? 'needs_input' : (session ? session.status : '');
+    }
+
     function getSession(id) {
       return sessions.find(s => s.id === id) || null;
     }
@@ -3841,7 +3849,7 @@
     }
 
     function sessionMetaLine(session) {
-      const bits = [sessionStatusLabel(session.status)];
+      const bits = [sessionStatusLabel(sessionDisplayStatus(session))];
       bits.push(engineLabelFor(session));
       const when = formatSessionTime(session.updated_at);
       if (when) bits.push(when);
@@ -4024,7 +4032,7 @@
 
         const meta = document.createElement('span');
         meta.className = 'session-history-meta';
-        meta.innerText = sessionStatusLabel(session.status);
+        meta.innerText = sessionStatusLabel(sessionDisplayStatus(session));
 
         item.append(dot, name, meta);
         list.appendChild(item);
@@ -4129,7 +4137,7 @@
       }
       updateBuildButtonForSession();
       if (!activeBuildId) {
-        closeClarificationModal();
+        syncClarificationForSession(session);
         syncPipelineFromSession(session);
         if (viewportMode !== '2d') refresh3dPreview(false);
       }
@@ -4138,7 +4146,11 @@
         resetMetrics();
         const statusEl = document.getElementById('metricStatus');
         if (statusEl) {
-          if (session.status === 'review_required') {
+          if (session.needs_input) {
+            statusEl.style.color = 'var(--warn-text)';
+            statusEl.innerText = 'Needs Input';
+            setApproveReviewVisible(false);
+          } else if (session.status === 'review_required') {
             statusEl.style.color = 'var(--warn-text)';
             statusEl.innerText = 'Review Required';
             setApproveReviewVisible(true);
@@ -4177,7 +4189,7 @@
       }
       if (options.log !== false) {
         const engineLabel = engineLabelFor(session);
-        appendLog(`[SESSION] Restored ${session.title} (${sessionStatusLabel(session.status).toLowerCase()}, ${engineLabel})`, 'cherry');
+        appendLog(`[SESSION] Restored ${session.title} (${sessionStatusLabel(sessionDisplayStatus(session)).toLowerCase()}, ${engineLabel})`, 'cherry');
       }
       updateBuildButtonForSession();
     }
@@ -4413,10 +4425,12 @@
         const promptInput = document.getElementById('designPrompt');
         if (promptInput) promptInput.value = '';
       }
+      if (options.clearClarification) {
+        resetClarification();
+      }
       if (!activeBuildId) {
         clearExports();
         setApproveReviewVisible(false);
-        closeClarificationModal();
         resetPipelineRail();
       }
       resetZoom();
@@ -4434,7 +4448,7 @@
       writeStoredActiveSession(null);
       toggleSessionHistory(false);
       resetMetrics();
-      resetSessionWorkspace({ clearPrompt: true });
+      resetSessionWorkspace({ clearPrompt: true, clearClarification: true });
       renderSessionBar();
     }
 
@@ -4476,7 +4490,7 @@
       writeStoredActiveSession(session.id);
       toggleSessionHistory(false);
       resetMetrics();
-      resetSessionWorkspace({ clearPrompt: true });
+      resetSessionWorkspace({ clearPrompt: true, clearClarification: true });
       renderSessionBar();
       appendLog(`[SESSION] New session "${pendingSessionName}" created. Add a drawing or describe the part, then build.`, 'muted');
       const promptInput = document.getElementById('designPrompt');
@@ -5827,6 +5841,7 @@
           metricStatus.innerText = 'Completed';
         }
         setApproveReviewVisible(false);
+        resetClarification();
         appendLog('[REVIEW] Approved by user. Status marked Completed.', 'success');
         showToast('Model approved & marked Completed', 'success', 3000);
         await loadSessions();
@@ -6039,23 +6054,79 @@
       return 'Proceed using your best engineering judgment for any ambiguous or unlisted details, omit non-geometric callouts, and build, verify, save, and export the 3D model while listing your assumptions.';
     }
 
-    function showClarificationModal(doubtText) {
+    function showClarificationModal(doubtText, options = {}) {
       const modal = document.getElementById('clarificationModal');
       const doubtEl = document.getElementById('clarifyDoubtText');
       const inputEl = document.getElementById('clarificationInput');
       if (!modal || !doubtEl) return;
-      doubtEl.innerText = (doubtText || 'The model stopped and requires confirmation in the Specifications panel before continuing.').trim();
-      if (inputEl) {
-        inputEl.value = suggestClarificationPrompt(doubtText);
+      const jobId = String(options.jobId || activeSessionId || lastResumableJobId || '');
+      if (jobId && dismissedClarifications.has(jobId)) return;
+      const text = (doubtText || 'The model stopped and requires confirmation in the Specifications panel before continuing.').trim();
+      const sameRequest = Boolean(clarificationJobId && clarificationJobId === jobId);
+      clarificationJobId = jobId || clarificationJobId;
+      clarificationDoubtText = text;
+      doubtEl.innerText = text;
+      if (inputEl && (!sameRequest || !inputEl.value.trim())) {
+        inputEl.value = suggestClarificationPrompt(text);
       }
+      if (modal.dataset) modal.dataset.jobId = clarificationJobId || '';
       modal.classList.add('open');
-      modal.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      if (inputEl) setTimeout(() => inputEl.focus({ preventScroll: true }), 120);
+      if (!sameRequest) {
+        modal.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        if (inputEl) setTimeout(() => inputEl.focus({ preventScroll: true }), 120);
+      }
+    }
+
+    function clearClarificationState() {
+      clarificationJobId = null;
+      clarificationDoubtText = '';
     }
 
     function closeClarificationModal() {
       const modal = document.getElementById('clarificationModal');
       if (modal) modal.classList.remove('open');
+      if (clarificationJobId) dismissedClarifications.add(clarificationJobId);
+      clearClarificationState();
+    }
+
+    function resetClarification() {
+      const modal = document.getElementById('clarificationModal');
+      if (modal) modal.classList.remove('open');
+      clearClarificationState();
+    }
+
+    function presentNeedsInput(data) {
+      const findings = (data && data.validation && data.validation.findings) || [];
+      const text = (data && (data.clarification || (data.validation && data.validation.clarification) || data.summary))
+        || findings.join('\n')
+        || (data && data.error)
+        || '';
+      const jobId = String((data && (data.job_id || data.session_id)) || lastResumableJobId || activeSessionId || '');
+      if (jobId) dismissedClarifications.delete(jobId);
+      showClarificationModal(text, { jobId });
+    }
+
+    function syncClarificationForSession(session) {
+      if (!session) return;
+      const modal = document.getElementById('clarificationModal');
+      const isOpen = Boolean(modal && modal.classList.contains('open'));
+      const jobId = String(session.id || '');
+      if (session.needs_input) {
+        if (jobId && dismissedClarifications.has(jobId)) {
+          if (isOpen && clarificationJobId && clarificationJobId !== jobId) resetClarification();
+          return;
+        }
+        if (isOpen && clarificationJobId === jobId) return;
+        const text = session.clarification
+          || (Array.isArray(session.findings) && session.findings[0])
+          || session.failure_reason
+          || '';
+        showClarificationModal(text, { jobId });
+        return;
+      }
+      if (isOpen && clarificationJobId && clarificationJobId !== jobId) {
+        resetClarification();
+      }
     }
 
     function deduplicatePromptLines(text) {
@@ -6090,7 +6161,8 @@
         }
       }
       switchInspectorTab('specs');
-      closeClarificationModal();
+      if (clarificationJobId) dismissedClarifications.delete(clarificationJobId);
+      resetClarification();
       if (andContinue) {
         const session = getSession(activeSessionId);
         if (session && session.resumable) {
@@ -6244,7 +6316,9 @@
       bar.style.width = '5%';
       resetPipelineRail();
       setPipelineStage(1, 'is-active');
-      closeClarificationModal();
+      const clarificationTarget = String(resumeJobId || pendingSessionId || activeSessionId || '');
+      if (clarificationTarget) dismissedClarifications.delete(clarificationTarget);
+      resetClarification();
 
       const metricStatus = document.getElementById('metricStatus');
       validationLogged = false;
@@ -6410,7 +6484,8 @@
                 appendLog(`[${reviewRequired ? 'REVIEW' : 'ERROR'}] ${data.error || findings[0] || (reviewRequired ? 'Build requires review' : 'Build failed')}`, 'warning');
                 if (data.needs_input) {
                   playTactileSound('warn');
-                  showClarificationModal(data.summary || findings.join('\n') || data.error || '');
+                  setApproveReviewVisible(false);
+                  presentNeedsInput(data);
                 } else if (reviewRequired) {
                   playTactileSound('warn');
                   appendLog('[REVIEW] Review required. Edit Specs/confirmation and click Build to run a new attempt in this session (no auto-rebuild).', 'warning');
@@ -6460,6 +6535,7 @@
               }
 
               logValidation(data.validation);
+              if (data.needs_input) presentNeedsInput(data);
               playTactileSound('success');
               appendLog(`[DONE] ${data.part_name} exported (.sc / .step).`, 'success');
               appendLogLink('[EVIDENCE]', data.evidence_url);
@@ -6588,25 +6664,32 @@
           features: data.features
         }, { final: true });
         if (metricStatus) {
-          if (data.ok === false) {
-            metricStatus.style.color = 'var(--err-text)';
-            metricStatus.innerText = 'Failed';
-          } else if (data.needs_input) {
+          if (data.needs_input) {
             metricStatus.style.color = 'var(--warn-text)';
             metricStatus.innerText = 'Needs Input';
+            setApproveReviewVisible(false);
           } else if (data.review_required) {
             metricStatus.style.color = 'var(--warn-text)';
             metricStatus.innerText = 'Review Required';
             setApproveReviewVisible(true);
+          } else if (data.ok === false) {
+            metricStatus.style.color = 'var(--err-text)';
+            metricStatus.innerText = 'Failed';
+            setApproveReviewVisible(false);
           } else {
             metricStatus.style.color = data.closed === false ? 'var(--warn-text)' : 'var(--ok-text)';
             metricStatus.innerText = data.closed === false ? 'Open Shell' : 'Watertight';
+            setApproveReviewVisible(false);
           }
         }
         logValidation(data.validation);
+        if (data.needs_input) presentNeedsInput(data);
         appendLogLink('[EVIDENCE]', data.evidence_url);
         appendLogLink('[VALIDATION]', data.validation_url);
-        if (data.ok === false) {
+        if (data.needs_input) {
+          const findings = (data.validation && data.validation.findings) || [];
+          appendLog(`[REVIEW] ${findings[0] || data.error || data.message || 'Build requires input'}`, 'warning');
+        } else if (data.ok === false) {
           const findings = (data.validation && data.validation.findings) || [];
           appendLog(`[ERROR] ${data.error || findings[0] || 'Build failed validation'}`, 'warning');
         } else {

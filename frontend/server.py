@@ -628,6 +628,12 @@ def _session_summary(job_dir, active_ids=frozenset()):
     evidence = _read_json_file(job_dir / 'evidence.json') or {}
     validation = _read_json_file(job_dir / 'validation.json') or {}
     meta = _read_json_file(job_dir / 'session.json') or {}
+    findings = [str(f) for f in (validation.get('findings') or []) if str(f).strip()]
+    needs_input = bool(validation.get('needs_input'))
+    clarification = str(validation.get('clarification') or '').strip() if needs_input else ''
+    if needs_input and not clarification:
+        clarification = '\n'.join(findings[:3]).strip() or str(checkpoint.get('failure_reason') or '').strip()
+    clarification = clarification[:2000]
     status = _session_status(checkpoint, validation, meta)
     active = job_dir.name in active_ids
     if active:
@@ -710,6 +716,9 @@ def _session_summary(job_dir, active_ids=frozenset()):
         'volume_mm3': meta.get('volume_mm3', checkpoint.get('volume_mm3')),
         'features': meta.get('features', checkpoint.get('features')),
         'resumable': bool(checkpoint) and status in ('stopped', 'failed', 'timed_out', 'review_required'),
+        'needs_input': needs_input,
+        'clarification': clarification,
+        'findings': findings[:6],
         'partial': bool(checkpoint.get('partial_sc_path') and Path(checkpoint['partial_sc_path']).is_file()),
         'failure_reason': str(checkpoint.get('failure_reason') or ''),
         'updated_at': updated_at,
@@ -1687,6 +1696,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     'ok': bool(res_api.get('ok')),
                     'review_required': review_required,
                     'needs_input': needs_input,
+                    'summary': res_api.get('summary') or '',
+                    'clarification': str(validation.get('clarification') or ''),
                     'part_name': res_api.get('part_name', 'API Model'),
                     'message': message,
                     'features': res_api.get('features', 1),
@@ -1765,6 +1776,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     'ok': bool(res_codex.get('ok')),
                     'review_required': review_required,
                     'needs_input': needs_input,
+                    'summary': res_codex.get('summary') or '',
+                    'clarification': str(validation.get('clarification') or ''),
                     'part_name': res_codex.get('part_name', 'Codex ACP Model'),
                     'message': message,
                     'features': res_codex.get('features', 1),

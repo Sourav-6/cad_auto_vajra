@@ -1463,6 +1463,7 @@ def build_with_api(
             "ok": bool(verified and not review_required),
             "review_required": bool(review_required),
             "needs_input": bool(needs_input),
+            "clarification": summary_text.strip()[-2000:] if needs_input else "",
             "source": "api",
             "findings": findings,
             "checks": [],

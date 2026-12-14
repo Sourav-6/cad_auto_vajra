@@ -1126,6 +1126,7 @@ def build_with_codex_acp(
             "ok": bool(verified and not findings),
             "review_required": bool(review_required),
             "needs_input": needs_input,
+            "clarification": summary_text.strip()[-2000:] if needs_input else "",
             "findings": findings,
             "checks": [],
             "artifacts": {"ok": has_artifacts, "checks": [], "findings": [] if has_artifacts else [f"No {native_suffix}/.step artifact was produced for this run."]},
