@@ -5,12 +5,21 @@ version) and a matching 64-bit Python with ``pywin32`` installed::
 
     python scripts/smoke_solidworks.py
     python scripts/smoke_solidworks.py --output-dir output/smoke_solidworks
+    python scripts/smoke_solidworks.py --probe
+    python scripts/smoke_solidworks.py --case wave-a
+
+``--probe`` prints the SolidWorks build, the part template and the adapter
+version without building anything (M0 check). ``--case wave-a`` builds the
+rounded-corner plate that exercises arcs, and a failed volume usually means the
+sketch profile is open rather than that the arcs were created wrongly.
 
 It drives the same MCP tool surface the bridges use:
 
 1. 40 x 30 x 20 mm box -> 24,000 mm3, one closed body, save, export, reopen.
 2. 80 x 50 x 6 mm plate, four through Ø6 holes and a 3 mm edge fillet -> the
    measured volume drops by the hole and fillet volumes.
+3. ``--case wave-a``: 80 x 50 x 6 mm plate with 10 mm rounded corners ->
+   (80*50 - (4 - pi)*10^2) * 6 = 23,484.96 mm3.
 
 Exit codes: 0 pass, 2 SolidWorks/pywin32 unavailable, 1 geometry or assertion
 failure. A JSON report is written next to the artifacts.
@@ -91,7 +100,84 @@ def step(name: str, details: Dict[str, Any], report: list) -> None:
     print(f"[ok] {name}: {json.dumps(details, default=str)}")
 
 
-def run(output_dir: Path, fillet: bool = True) -> Dict[str, Any]:
+def probe() -> Dict[str, Any]:
+    """Report the SolidWorks build and template the machine will use (M0 check)."""
+    session = api.SolidWorksSession()
+    try:
+        session.connect()
+        info: Dict[str, Any] = {
+            "adapter": api.ADAPTER_VERSION,
+            "solidworks_version": session.version,
+            "session_template": session.template or "",
+            "visible": session.visible,
+        }
+        try:
+            info["default_part_template"] = str(
+                session.app.GetUserPreferenceStringValue(api.SW_DEFAULT_TEMPLATE_PART) or ""
+            )
+        except Exception as exc:  # noqa: BLE001 - report, do not fail the probe
+            info["default_part_template"] = f"<unreadable: {exc}>"
+        return info
+    finally:
+        try:
+            session.exit()
+        except Exception:
+            pass
+
+
+def run_wave_a(output_dir: Path) -> Dict[str, Any]:
+    """Wave A: arcs, ellipse and rounded-rectangle profile through the real COM calls."""
+    srv = server.SolidWorksServer()
+    report: list = []
+    outputs: Dict[str, str] = {}
+
+    try:
+        call(srv, "new_design", {})
+        call(srv, "batch", {"commands": [
+            {"command": "sketch.create", "params": {"plane": "XY", "name": "RoundedSketch"}},
+            {"command": "sketch.rectangle.rounded",
+             "params": {"p0": [-40, -25], "p1": [40, 25], "radius": 10}},
+            {"command": "sketch.solve", "params": {}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "solid.extrude",
+             "params": {"distance": 6, "operation": "new", "name": "RoundedPlate"}},
+        ]})
+        plate = measure(srv)
+        area = 80.0 * 50.0 - (4.0 - math.pi) * 10.0 ** 2
+        expected = area * 6.0
+        require(close(volume_of(plate), expected, tolerance=0.02),
+                f"rounded plate volume {volume_of(plate):.1f} mm3 is not "
+                f"{expected:.1f} mm3 (open profile or wrong arc sweep)")
+        step("rounded_plate", {"volume_mm3": volume_of(plate),
+                               "expected_mm3": expected,
+                               "radius_mm": 10.0}, report)
+
+        plate_native = output_dir / "SmokeRoundedPlate.sldprt"
+        plate_step = output_dir / "SmokeRoundedPlate.step"
+        call(srv, "save", {"path": str(plate_native)})
+        call(srv, "export", {"path": str(plate_step)})
+        outputs["rounded_plate_sldprt"] = str(plate_native)
+        outputs["rounded_plate_step"] = str(plate_step)
+
+        return {
+            "ok": True,
+            "case": "wave-a",
+            "adapter": api.ADAPTER_VERSION,
+            "volume_mm3": volume_of(plate),
+            "outputs": outputs,
+            "steps": report,
+        }
+    finally:
+        try:
+            call(srv, "close_design", {})
+        except Exception:
+            pass
+
+
+def run(output_dir: Path, fillet: bool = True, case: str = "all") -> Dict[str, Any]:
+    if case == "wave-a":
+        return run_wave_a(output_dir)
+
     srv = server.SolidWorksServer()
     report: list = []
     outputs: Dict[str, str] = {}
@@ -244,13 +330,29 @@ def main(argv: Optional[list] = None) -> int:
         Path(__file__).resolve().parent.parent / "output" / "smoke_solidworks"))
     parser.add_argument("--no-fillet", action="store_true",
                         help="skip the edge fillet (use when the pick is under review)")
+    parser.add_argument("--case", default="all", choices=("all", "wave-a"),
+                        help="which acceptance part to build (default: the M2 box and plate)")
+    parser.add_argument("--probe", action="store_true",
+                        help="only report the SolidWorks version and part template, then exit")
     args = parser.parse_args(argv)
 
     output_dir = Path(args.output_dir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    if args.probe:
+        try:
+            info = probe()
+        except api.SolidWorksUnavailable as exc:
+            print(f"[unavailable] {exc}", file=sys.stderr)
+            return 2
+        except Exception as exc:  # noqa: BLE001 - surface COM failures plainly
+            print(f"[fail] {type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(info, indent=2, default=str))
+        return 0
+
     try:
-        result = run(output_dir, fillet=not args.no_fillet)
+        result = run(output_dir, fillet=not args.no_fillet, case=args.case)
     except api.SolidWorksUnavailable as exc:
         print(f"[unavailable] {exc}", file=sys.stderr)
         return 2
@@ -261,7 +363,9 @@ def main(argv: Optional[list] = None) -> int:
         print(f"[fail] {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 
-    report_path = output_dir / "smoke_solidworks.json"
+    report_name = ("smoke_solidworks.json" if args.case == "all"
+                   else f"smoke_solidworks_{args.case.replace('-', '_')}.json")
+    report_path = output_dir / report_name
     report_path.write_text(json.dumps(result, indent=2, default=str), encoding="utf-8")
     print(f"[done] {result['volume_mm3']:.1f} mm3; report: {report_path}")
     return 0

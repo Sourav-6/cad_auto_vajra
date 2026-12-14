@@ -33,7 +33,11 @@ Parameters: `parameters.add`, `parameters.change`, `set_parameter`,
 `parameters.list`.
 
 Sketches: `sketch.create`, `sketch.line`, `sketch.circle.center`,
-`sketch.rectangle.two_point`, `sketch.rectangle.center`, `sketch.point`,
+`sketch.circle.two_point`, `sketch.circle.three_point`,
+`sketch.rectangle.two_point`, `sketch.rectangle.center`,
+`sketch.rectangle.three_point`, `sketch.rectangle.rounded`, `sketch.arc.center_point`,
+`sketch.arc.three_point`, `sketch.ellipse`, `sketch.point`,
+`sketch.construction`, `sketch.centerline`, `sketch.delete`,
 `sketch.dimension`, `sketch.draw.dimensioned`, `sketch.finish`,
 `sketch.solve`, `sketch.inspect`.
 
@@ -42,7 +46,7 @@ Solids: `solid.extrude` (operations `new`, `join`, `cut`, `auto`; directions
 `solid.chamfer`.
 
 Unsupported (loft, sweep, hole wizard, shell, patterns, mirror, draft, rib,
-surfaces, freeform, reference geometry, splines, arcs) fail with
+surfaces, freeform, reference geometry, splines, constraints) fail with
 `... is not supported by the SolidWorks backend` and are marked
 `review_required`. Never substitute a rough box for a feature the drawings
 require: report the gap instead.
@@ -59,9 +63,32 @@ require: report the gap instead.
    finishing. A partly constrained profile is fragile under parameter changes.
 5. `sketch.finish`, then `solid.extrude`.
 
-Sketch ids follow SolidCraft: `l1`… for lines, `c1`… for circles, `p1`… for
-points. Rectangle results also return `sides` (`bottom`, `right`, `top`,
-`left`) and `corners`; use those names in dimension requests.
+Sketch ids follow SolidCraft: `l1`… for lines, `c1`… for circles, `a1`… for
+arcs, `e1`… for ellipses, `p1`… for points. Rectangle results also return
+`sides` (`bottom`, `right`, `top`, `left`) and `corners`; use those names in
+dimension requests. Arcs add `a1.center`, `a1.start`, `a1.end`.
+
+## Arcs, ellipses and derived profiles
+
+- `sketch.arc.center_point` takes `center`, `start` and either `end` (the two
+  radii must match) or `sweep` in degrees; a negative `sweep` (or
+  `clockwise: true`) draws the other way round.
+- `sketch.arc.three_point` takes `start`, `end` and `through`; the arc is the
+  circle through all three, so collinear points are refused.
+- `sketch.circle.two_point` takes two diameter ends; `sketch.circle.three_point`
+  takes three points on the circle.
+- `sketch.rectangle.three_point` takes one edge (`p0`, `p1`) and a point on the
+  opposite edge; `sketch.rectangle.rounded` takes two corners and `radius`, and
+  must be less than half the shorter side.
+- `sketch.ellipse` takes `center`, a `major` axis end and either a `minor` axis
+  point or `minor_radius`; the minor axis must be shorter than the major.
+  Construction axes are drawn with `axes: true` (the default).
+- A profile assembled from several curves must be closed before it will
+  extrude. If a multi-curve profile is rejected as open, say so and stop; do not
+  bridge it with approximating geometry.
+- `sketch.construction` marks curves as reference geometry, `sketch.centerline`
+  marks lines as centre lines, and `sketch.delete` removes entities by id
+  (`entities: [...]`).
 
 ## Features and picks
 

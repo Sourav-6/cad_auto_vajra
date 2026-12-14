@@ -1,4 +1,4 @@
-"""Tests for the SolidWorks adapter, translator and MCP server.
+﻿"""Tests for the SolidWorks adapter, translator and MCP server.
 
 No SolidWorks installation or pywin32 is required: the COM layer is replaced by
 a small fake object graph that records every call, and the command translator is
@@ -72,15 +72,32 @@ class FakeSketchPoint:
 
 
 class FakeSegment:
-    def __init__(self, log):
+    def __init__(self, log, points=None):
         self.log = log
         self.ConstructionGeometry = False
+        # (center, start, end), each an (x, y, z) tuple, when the fake knows them
+        self._points = points or (None, None, None)
 
     def Select4(self, append, data):
         self.log.add('segment.Select4', append)
 
     def Select(self, append):
         self.log.add('segment.Select', append)
+
+    def _point(self, index):
+        values = self._points[index]
+        if values is None:
+            return FakeSketchPoint(0.0, 0.0, 0.0, self.log)
+        return FakeSketchPoint(values[0], values[1], values[2], self.log)
+
+    def GetCenterPoint2(self):
+        return self._point(0)
+
+    def GetStartPoint2(self):
+        return self._point(1)
+
+    def GetEndPoint2(self):
+        return self._point(2)
 
 
 class FakeSketch:
@@ -152,6 +169,19 @@ class FakeSketchManager:
     def CreateCircleByRadius(self, x, y, z, radius):
         self.log.add('CreateCircleByRadius', x, y, z, radius)
         segment = FakeSegment(self.log)
+        self.ActiveSketch.segments.append(segment)
+        return segment
+
+    def Create3PointArc(self, x1, y1, z1, x2, y2, z2, x3, y3, z3):
+        self.log.add('Create3PointArc', x1, y1, z1, x2, y2, z2, x3, y3, z3)
+        # centre is not part of the API call; the fake reports the through point
+        segment = FakeSegment(self.log, points=(None, (x1, y1, z1), (x2, y2, z2)))
+        self.ActiveSketch.segments.append(segment)
+        return segment
+
+    def CreateEllipse2(self, xc, yc, zc, x1, y1, z1, x2, y2, z2):
+        self.log.add('CreateEllipse2', xc, yc, zc, x1, y1, z1, x2, y2, z2)
+        segment = FakeSegment(self.log, points=((xc, yc, zc), (x1, y1, z1), (x2, y2, z2)))
         self.ActiveSketch.segments.append(segment)
         return segment
 
@@ -347,6 +377,10 @@ class FakeDoc:
     def ForceRebuild3(self, flag):
         self.log.add('ForceRebuild3', flag)
 
+    def EditDelete(self):
+        self.log.add('EditDelete')
+        return True
+
 
 class FakeApp:
     def __init__(self, log):
@@ -541,6 +575,118 @@ class ComAdapterTests(unittest.TestCase):
         values = self.com.log.args_for('SetSystemValue3')
         self.assertAlmostEqual(values[-1][0], math.radians(45.0))
 
+    # -- W1 wave A: sketch geometry ---------------------------------------
+    def test_arc_from_centre_creates_through_point_arc(self):
+        self.doc.create_sketch('XY', 0.0, 'ArcSketch')
+        result = self.doc.sketch_arc_center([0.0, 0.0], [10.0, 0.0], [0.0, 10.0])
+        args = self.com.log.args_for('Create3PointArc')[0]
+        self.assertAlmostEqual(args[0], 0.010)
+        self.assertAlmostEqual(args[3], 0.0)
+        self.assertAlmostEqual(args[4], 0.010)
+        self.assertAlmostEqual(args[6], 0.010 * math.cos(math.radians(45.0)), places=6)
+        self.assertAlmostEqual(args[7], 0.010 * math.sin(math.radians(45.0)), places=6)
+        self.assertAlmostEqual(result['radius_mm'], 10.0)
+        self.assertAlmostEqual(result['sweep_deg'], 90.0)
+        self.assertEqual(result['points'][0], 'a1.center')
+
+    def test_arc_sweep_computes_the_end_point(self):
+        self.doc.create_sketch('XY', 0.0, 'SweepSketch')
+        result = self.doc.sketch_arc_center([0.0, 0.0], [10.0, 0.0], sweep=90.0)
+        args = self.com.log.args_for('Create3PointArc')[0]
+        self.assertAlmostEqual(args[3], 0.0, places=9)
+        self.assertAlmostEqual(args[4], 0.010, places=9)
+        self.assertAlmostEqual(result['sweep_deg'], 90.0)
+
+    def test_arc_clockwise_sweep_is_negative(self):
+        self.doc.create_sketch('XY', 0.0, 'ClockwiseSketch')
+        result = self.doc.sketch_arc_center([0.0, 0.0], [10.0, 0.0],
+                                           sweep=-90.0)
+        args = self.com.log.args_for('Create3PointArc')[0]
+        self.assertAlmostEqual(args[3], 0.0, places=9)
+        self.assertAlmostEqual(args[4], -0.010, places=9)
+        self.assertLess(result['sweep_deg'], 0.0)
+
+    def test_arc_rejects_end_points_at_another_radius(self):
+        self.doc.create_sketch('XY', 0.0, 'BadArcSketch')
+        with self.assertRaises(api.SolidWorksError):
+            self.doc.sketch_arc_center([0.0, 0.0], [10.0, 0.0], [0.0, 5.0])
+
+    def test_three_point_arc_uses_the_circumcircle(self):
+        self.doc.create_sketch('XY', 0.0, 'ThreePointSketch')
+        result = self.doc.sketch_arc_three_point([10.0, 0.0], [0.0, 10.0],
+                                                 [7.0710678, 7.0710678])
+        args = self.com.log.args_for('Create3PointArc')[0]
+        self.assertAlmostEqual(args[0], 0.010, places=6)
+        self.assertAlmostEqual(args[3], 0.0, places=9)
+        self.assertAlmostEqual(args[4], 0.010, places=6)
+        self.assertAlmostEqual(args[6], 0.0070710678, places=6)
+        self.assertAlmostEqual(result['radius_mm'], 10.0, places=5)
+
+    def test_collinear_three_point_arc_is_refused(self):
+        self.doc.create_sketch('XY', 0.0, 'CollinearSketch')
+        with self.assertRaises(api.SolidWorksError) as ctx:
+            self.doc.sketch_arc_three_point([0.0, 0.0], [20.0, 0.0], [10.0, 0.0])
+        self.assertIn('collinear', str(ctx.exception))
+
+    def test_two_point_circle_uses_the_midpoint(self):
+        self.doc.create_sketch('XY', 0.0, 'TwoPointCircle')
+        result = self.doc.sketch_circle_two_point([-5.0, 0.0], [5.0, 0.0])
+        args = self.com.log.args_for('CreateCircleByRadius')[0]
+        self.assertAlmostEqual(args[0], 0.0)
+        self.assertAlmostEqual(args[1], 0.0)
+        self.assertAlmostEqual(args[3], 0.005)
+        self.assertAlmostEqual(result['radius_mm'], 5.0)
+
+    def test_three_point_circle_uses_the_circumcircle(self):
+        self.doc.create_sketch('XY', 0.0, 'ThreePointCircle')
+        self.doc.sketch_circle_three_point([0.0, 5.0], [5.0, 0.0], [0.0, -5.0])
+        args = self.com.log.args_for('CreateCircleByRadius')[0]
+        self.assertAlmostEqual(args[0], 0.0, places=9)
+        self.assertAlmostEqual(args[1], 0.0, places=9)
+        self.assertAlmostEqual(args[3], 0.005, places=6)
+
+    def test_ellipse_uses_measured_axes(self):
+        self.doc.create_sketch('XY', 0.0, 'EllipseSketch')
+        result = self.doc.sketch_ellipse([0.0, 0.0], [20.0, 0.0], minor_radius=10.0)
+        args = self.com.log.args_for('CreateEllipse2')[0]
+        self.assertAlmostEqual(args[3], 0.020)
+        self.assertAlmostEqual(args[6], 0.0, places=9)
+        self.assertAlmostEqual(args[7], 0.010)
+        self.assertAlmostEqual(result['minor_radius_mm'], 10.0)
+
+    def test_ellipse_rejects_a_minor_axis_longer_than_the_major(self):
+        self.doc.create_sketch('XY', 0.0, 'FatEllipseSketch')
+        with self.assertRaises(api.SolidWorksError) as ctx:
+            self.doc.sketch_ellipse([0.0, 0.0], [10.0, 0.0], minor_radius=20.0)
+        self.assertIn('minor axis', str(ctx.exception))
+
+    def test_construction_and_centerline_toggle_the_segment_flag(self):
+        self.doc.create_sketch('XY', 0.0, 'ConstructionSketch')
+        line = self.doc.sketch_line([0.0, 0.0], [10.0, 0.0])
+        self.doc.set_construction([line['line']])
+        self.assertTrue(self.doc._entities[line['line']].obj.ConstructionGeometry)
+        result = self.doc.set_construction([line['line']], False)
+        self.assertFalse(result['construction'])
+        self.assertFalse(self.doc._entities[line['line']].obj.ConstructionGeometry)
+        self.doc.set_centerline([line['line']])
+        self.assertTrue(self.doc._entities[line['line']].extra['centerline'])
+
+    def test_centerline_refuses_circles(self):
+        self.doc.create_sketch('XY', 0.0, 'CircleCenterline')
+        circle = self.doc.sketch_circle([0.0, 0.0], 5.0)
+        with self.assertRaises(api.SolidWorksError):
+            self.doc.set_centerline([circle['circle']])
+
+    def test_delete_selects_entities_and_forgets_them(self):
+        self.doc.create_sketch('XY', 0.0, 'DeleteSketch')
+        line = self.doc.sketch_line([0.0, 0.0], [10.0, 0.0])
+        self.doc.delete_entities([line['line']])
+        args = self.com.log.args_for('EditDelete')
+        self.assertEqual(len(args), 1)
+        self.assertIn('segment.Select4', self.com.log.names())
+        self.assertNotIn(line['line'], self.doc._entities)
+        self.assertNotIn(line['line'] + '.start', self.doc._entities)
+
 
 # ---------------------------------------------------------------------------
 # Translator tests
@@ -578,6 +724,68 @@ class RecordingModeller:
     def sketch_point(self, point):
         self.calls.append(('sketch_point', point))
         return {'point': 'p1'}
+
+    def sketch_arc_center(self, center, start, end=None, sweep=None, clockwise=False,
+                          construction=False):
+        self.calls.append(('sketch_arc_center', center, start, end, sweep, clockwise,
+                           construction))
+        return {'arc': 'a1', 'points': ['a1.center', 'a1.start', 'a1.end'],
+                'radius_mm': 10.0, 'sweep_deg': 90.0 if sweep is None else sweep}
+
+    def sketch_arc_three_point(self, start, end, through, construction=False):
+        self.calls.append(('sketch_arc_three_point', start, end, through, construction))
+        return {'arc': 'a1', 'points': ['a1.center', 'a1.start', 'a1.end'],
+                'radius_mm': 12.5}
+
+    def sketch_circle_two_point(self, p0, p1, construction=False):
+        self.calls.append(('sketch_circle_two_point', p0, p1, construction))
+        return {'circle': 'c1', 'center': 'c1.center', 'radius_mm': 5.0}
+
+    def sketch_circle_three_point(self, p0, p1, p2, construction=False):
+        self.calls.append(('sketch_circle_three_point', p0, p1, p2, construction))
+        return {'circle': 'c1', 'center': 'c1.center', 'radius_mm': 5.0}
+
+    def sketch_rectangle_three_point(self, p0, p1, p2, construction=False):
+        self.calls.append(('sketch_rectangle_three_point', p0, p1, p2, construction))
+        return {
+            'lines': ['l1', 'l2', 'l3', 'l4'],
+            'points': ['p1', 'p2', 'p3', 'p4'],
+            'sides': {'bottom': 'l1', 'right': 'l2', 'top': 'l3', 'left': 'l4'},
+            'corners': {'bottom_left': 'p1', 'bottom_right': 'p2',
+                        'top_right': 'p3', 'top_left': 'p4'},
+        }
+
+    def sketch_rectangle_rounded(self, p0, p1, radius, construction=False):
+        self.calls.append(('sketch_rectangle_rounded', p0, p1, radius, construction))
+        return {
+            'lines': ['l1', 'l2', 'l3', 'l4'],
+            'points': ['p1', 'p2'],
+            'sides': {'bottom': 'l1', 'right': 'l2', 'top': 'l3', 'left': 'l4'},
+            'arcs': {'bottom_left': 'a1', 'bottom_right': 'a2',
+                     'top_right': 'a3', 'top_left': 'a4'},
+            'diagonal': 'l5',
+            'centre': 'p5',
+            'radius_mm': radius,
+        }
+
+    def sketch_ellipse(self, center, major, minor=None, minor_radius=None, axes=True,
+                       construction=False):
+        self.calls.append(('sketch_ellipse', center, major, minor, minor_radius, axes,
+                           construction))
+        return {'ellipse': 'e1', 'curves': ['e1', 'l1', 'l2'], 'points': ['p1'],
+                'center': 'p1', 'major_radius_mm': 20.0, 'minor_radius_mm': 10.0}
+
+    def set_construction(self, curves, value=None):
+        self.calls.append(('set_construction', tuple(curves), value))
+        return {'curves': list(curves), 'construction': True if value is None else value}
+
+    def set_centerline(self, curves, value=None):
+        self.calls.append(('set_centerline', tuple(curves), value))
+        return {'curves': list(curves), 'centerline': True if value is None else value}
+
+    def delete_entities(self, entities):
+        self.calls.append(('delete_entities', tuple(entities)))
+        return {'deleted': list(entities)}
 
     def add_dimension(self, entities, kind, value, label=''):
         self.calls.append(('add_dimension', tuple(entities), kind, value, label))
@@ -702,6 +910,85 @@ class TranslatorTests(unittest.TestCase):
         self.assertEqual(fillet[2], 5.0)
         self.assertEqual(chamfer[2], 1.0)
 
+    # -- W1 wave A: sketch geometry ---------------------------------------
+    def test_arc_from_centre_and_sweep(self):
+        self.run_command('parameters.add', {'name': 'A', 'expression': '90 deg',
+                                            'unit': 'deg'})
+        self.run_command('sketch.create', {'plane': 'XY'})
+        result = self.run_command('sketch.arc.center_point', {
+            'center': [0, 0], 'start': [10, 0], 'sweep': 'A',
+        })
+        call = [c for c in self.modeller.calls if c[0] == 'sketch_arc_center'][0]
+        self.assertEqual(call[1], [0, 0])
+        self.assertEqual(call[2], [10, 0])
+        self.assertIsNone(call[3])
+        self.assertEqual(call[4], 90.0)
+        self.assertFalse(call[5])
+        self.assertEqual(result['created']['curves'], ['a1'])
+        self.assertEqual(result['sweep_deg'], 90.0)
+
+    def test_arc_needs_end_or_sweep(self):
+        self.run_command('sketch.create', {'plane': 'XY'})
+        with self.assertRaises(commands.CommandError):
+            self.run_command('sketch.arc.center_point', {'center': [0, 0],
+                                                          'start': [10, 0]})
+
+    def test_arc_three_point_and_circles_pass_points_through(self):
+        self.run_command('sketch.create', {'plane': 'XY'})
+        self.run_command('sketch.arc.three_point', {
+            'start': [10, 0], 'end': [0, 10], 'through': [7.07, 7.07],
+        })
+        self.run_command('sketch.circle.two_point', {'p0': [-5, 0], 'p1': [5, 0]})
+        self.run_command('sketch.circle.three_point', {
+            'p0': [0, 5], 'p1': [5, 0], 'p2': [0, -5],
+        })
+        three_point_arc = [c for c in self.modeller.calls
+                           if c[0] == 'sketch_arc_three_point'][0]
+        two_point_circle = [c for c in self.modeller.calls
+                            if c[0] == 'sketch_circle_two_point'][0]
+        three_point_circle = [c for c in self.modeller.calls
+                              if c[0] == 'sketch_circle_three_point'][0]
+        self.assertEqual(three_point_arc[3], [7.07, 7.07])
+        self.assertEqual(two_point_circle[1:3], ([-5, 0], [5, 0]))
+        self.assertEqual(three_point_circle[3], [0, -5])
+
+    def test_rounded_rectangle_resolves_radius_in_mm(self):
+        self.run_command('parameters.add', {'name': 'R', 'expression': '2.5 mm'})
+        self.run_command('sketch.create', {'plane': 'XY'})
+        result = self.run_command('sketch.rectangle.rounded', {
+            'p0': [-20, -10], 'p1': [20, 10], 'radius': 'R',
+        })
+        call = [c for c in self.modeller.calls if c[0] == 'sketch_rectangle_rounded'][0]
+        self.assertEqual(call[3], 2.5)
+        self.assertEqual(len(result['created']['curves']), 8)
+
+    def test_ellipse_needs_minor_input(self):
+        self.run_command('sketch.create', {'plane': 'XY'})
+        with self.assertRaises(commands.CommandError):
+            self.run_command('sketch.ellipse', {'center': [0, 0], 'major': [20, 0]})
+        self.run_command('sketch.ellipse', {
+            'center': [0, 0], 'major': [20, 0], 'minor_radius': '10 mm',
+        })
+        call = [c for c in self.modeller.calls if c[0] == 'sketch_ellipse'][0]
+        self.assertEqual(call[4], 10.0)
+
+    def test_construction_centerline_and_delete(self):
+        self.run_command('sketch.create', {'plane': 'XY'})
+        self.run_command('sketch.construction', {'curves': 'l1'})
+        self.run_command('sketch.centerline', {'curves': ['l2'], 'value': True})
+        self.run_command('sketch.delete', {'entities': ['l3']})
+        construction = [c for c in self.modeller.calls if c[0] == 'set_construction'][0]
+        centerline = [c for c in self.modeller.calls if c[0] == 'set_centerline'][0]
+        deleted = [c for c in self.modeller.calls if c[0] == 'delete_entities'][0]
+        self.assertEqual(construction[1], ('l1',))
+        self.assertIsNone(construction[2])
+        self.assertEqual(centerline[1:], (('l2',), True))
+        self.assertEqual(deleted[1], ('l3',))
+
+    def test_sketch_delete_requires_entities(self):
+        with self.assertRaises(commands.CommandError):
+            self.run_command('sketch.delete', {'entities': []})
+
 
 # ---------------------------------------------------------------------------
 # MCP server tests
@@ -784,7 +1071,7 @@ class McpServerTests(unittest.TestCase):
                            'params': {}})['result']['serverInfo']
         self.assertEqual(info['kernel'], 'solidworks')
         manifest = info['capabilities']
-        self.assertEqual(manifest['manifest_version'], 1)
+        self.assertEqual(manifest['manifest_version'], 2)
         self.assertEqual(manifest['command_count'], len(commands.supported_command_ids()))
         self.assertIn('solid.extrude', manifest['commands'])
         self.assertEqual(manifest['tiers'], ['cheap'])
@@ -878,7 +1165,7 @@ class McpServerTests(unittest.TestCase):
 
 
 class EndToEndFakeComTests(unittest.TestCase):
-    """The whole stack (MCP → translator → adapter → fake COM) without SolidWorks."""
+    """The whole stack (MCP â†’ translator â†’ adapter â†’ fake COM) without SolidWorks."""
 
     def setUp(self):
         self.com = FakeCom()

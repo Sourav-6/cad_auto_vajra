@@ -46,19 +46,30 @@ calls are rejected.
 | --- | --- |
 | `sketch.create` | `plane` (`XY`/`XZ`/`YZ`), `offset?`, `name?` |
 | `sketch.line` | `p0`, `p1` (2D mm), `construction?` |
-| `sketch.circle.center` | `center` (2D mm), `radius` xor `diameter` |
-| `sketch.rectangle.two_point` | `p0`, `p1` |
-| `sketch.rectangle.center` | `center`, `corner` |
+| `sketch.circle.center` | `center` (2D mm), `radius` xor `diameter`, `construction?` |
+| `sketch.circle.two_point` | `p0`, `p1` (diameter ends), `construction?` |
+| `sketch.circle.three_point` | `p0`, `p1`, `p2` (points on the circle), `construction?` |
+| `sketch.arc.center_point` | `center`, `start`, `end` xor `sweep` (deg), `clockwise?`, `construction?` |
+| `sketch.arc.three_point` | `start`, `end`, `through`, `construction?` |
+| `sketch.rectangle.two_point` | `p0`, `p1`, `construction?` |
+| `sketch.rectangle.center` | `center`, `corner`, `construction?` |
+| `sketch.rectangle.three_point` | `p0`, `p1`, `p2`, `construction?` |
+| `sketch.rectangle.rounded` | `p0`, `p1`, `radius`, `construction?` |
+| `sketch.ellipse` | `center`, `major`, `minor` xor `minor_radius`, `axes?`, `construction?` |
 | `sketch.point` | `point` |
+| `sketch.construction` | `curves` (id or list), `value?` (toggles when omitted) |
+| `sketch.centerline` | `curves` (line ids), `value?` |
+| `sketch.delete` | `entities` (id or list) |
 | `sketch.dimension` | `entities` (id or list), `type`, `value`, `name?` |
 | `sketch.draw.dimensioned` | `command`, `params`, `dimensions` |
 | `sketch.solve` | – |
 | `sketch.finish` | – |
 | `sketch.inspect` | `sketch?` |
 
-Sketch ids: `l1…` lines, `c1…` circles, `p1…` points. Lines add
-`l1.start`/`l1.end`, circles add `c1.center`; those can be dimensioned.
-Rectangles return `sides` (`bottom`, `right`, `top`, `left`) and `corners`
+Sketch ids: `l1…` lines, `c1…` circles, `a1…` arcs, `e1…` ellipses, `p1…`
+points. Lines add `l1.start`/`l1.end`, circles add `c1.center`, arcs add
+`a1.center`/`a1.start`/`a1.end`; those can be dimensioned. Rectangles return
+`sides` (`bottom`, `right`, `top`, `left`) and `corners`
 (`bottom_left`, `bottom_right`, `top_right`, `top_left`).
 
 Dimension types: `length` (one line), `diameter` (one circle), `horizontal`
@@ -147,6 +158,27 @@ Batch 2 — four through holes, diameters and positions driven by parameters:
 Dimension labels default to `D1`, `D2`, … Bind a label to a parameter by
 creating the same dimension again with `"name": "HX"` when you will re-drive
 it, or rely on `parameters.change` recomputing the bound expression.
+
+## Worked example: 80 × 50 × 6 plate with 10 mm rounded corners
+
+Expected area `80·50 − (4 − π)·10² = 3,914.159 mm²`, volume
+**23,484.96 mm³** at `T = 6 mm`; bbox unchanged.
+
+```json
+{"commands": [
+  {"command": "sketch.create", "params": {"plane": "XY", "name": "RoundedSketch"}},
+  {"command": "sketch.rectangle.rounded",
+   "params": {"p0": [-40, -25], "p1": [40, 25], "radius": 10}},
+  {"command": "sketch.solve", "params": {}},
+  {"command": "sketch.finish", "params": {}},
+  {"command": "solid.extrude", "params": {"distance": 6, "operation": "new", "name": "RoundedPlate"}}
+]}
+```
+
+The four side lines and four arcs must form one closed loop. If the extrude
+reports an open profile, the sketch needs coincident relations at the eight
+corners; report that instead of approximating the shape with a plain
+rectangle.
 
 Then `measure {}` and check volume, bbox and `closed`.
 

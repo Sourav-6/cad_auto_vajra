@@ -51,6 +51,30 @@ class SmokeCliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertFalse(run.call_args.kwargs['fillet'])
 
+    def test_case_is_forwarded_and_gets_its_own_report(self):
+        result = {'ok': True, 'volume_mm3': 23484.96, 'outputs': {}, 'steps': []}
+        with mock.patch.object(smoke, 'run', return_value=result) as run:
+            code = smoke.main(['--output-dir', str(self.out), '--case', 'wave-a'])
+        self.assertEqual(code, 0)
+        self.assertEqual(run.call_args.kwargs['case'], 'wave-a')
+        report = self.out / 'smoke_solidworks_wave_a.json'
+        self.assertTrue(report.exists())
+
+    def test_probe_reports_and_does_not_build(self):
+        info = {'solidworks_version': '2026', 'default_part_template': 'C:/t.prtdot'}
+        with mock.patch.object(smoke, 'probe', return_value=info) as probe:
+            with mock.patch.object(smoke, 'run') as run:
+                code = smoke.main(['--output-dir', str(self.out), '--probe'])
+        self.assertEqual(code, 0)
+        probe.assert_called_once_with()
+        run.assert_not_called()
+
+    def test_probe_unavailable_returns_exit_2(self):
+        with mock.patch.object(smoke, 'probe',
+                               side_effect=api.SolidWorksUnavailable('no com')):
+            code = smoke.main(['--output-dir', str(self.out), '--probe'])
+        self.assertEqual(code, 2)
+
 
 if __name__ == '__main__':
     unittest.main()

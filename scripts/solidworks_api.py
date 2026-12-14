@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-ADAPTER_VERSION = "0.1.0"
+ADAPTER_VERSION = "0.2.0"
 KERNEL = "solidworks"
 
 # SolidWorks enumerations used by this adapter (values from swconst).
@@ -501,8 +501,72 @@ class SolidWorksSession:
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# Sketch geometry helpers (pure maths in millimetres)
+# ---------------------------------------------------------------------------
+
+
+def circumcircle(p0: Sequence[float], p1: Sequence[float], p2: Sequence[float]
+                 ) -> Tuple[Tuple[float, float], float]:
+    """Centre and radius of the circle through three 2D points."""
+    ax, ay = float(p0[0]), float(p0[1])
+    bx, by = float(p1[0]), float(p1[1])
+    cx, cy = float(p2[0]), float(p2[1])
+    d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    if abs(d) <= 1e-12:
+        raise SolidWorksError("the three points are collinear; they define no circle")
+    a2 = ax * ax + ay * ay
+    b2 = bx * bx + by * by
+    c2 = cx * cx + cy * cy
+    ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d
+    uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d
+    return (ux, uy), math.hypot(ax - ux, ay - uy)
+
+
+def arc_through_point(center: Sequence[float], start: Sequence[float], end: Sequence[float],
+                      clockwise: bool = False
+                      ) -> Tuple[Tuple[float, float], float, float, Tuple[float, float]]:
+    """Return (through point, radius, signed sweep in degrees, centre)."""
+    cx, cy = float(center[0]), float(center[1])
+    sx, sy = float(start[0]), float(start[1])
+    ex, ey = float(end[0]), float(end[1])
+    radius = math.hypot(sx - cx, sy - cy)
+    if radius <= 1e-9:
+        raise SolidWorksError("an arc start point must not coincide with its centre")
+    if abs(math.hypot(ex - cx, ey - cy) - radius) > 1e-6:
+        raise SolidWorksError(
+            "an arc start and end must be the same distance from the centre"
+        )
+    a0 = math.atan2(sy - cy, sx - cx)
+    a1 = math.atan2(ey - cy, ex - cx)
+    sweep = a1 - a0
+    if clockwise:
+        while sweep >= -1e-12:
+            sweep -= 2.0 * math.pi
+    else:
+        while sweep <= 1e-12:
+            sweep += 2.0 * math.pi
+    mid = a0 + sweep / 2.0
+    through = (cx + radius * math.cos(mid), cy + radius * math.sin(mid))
+    return through, radius, math.degrees(sweep), (cx, cy)
+
+
+def arc_end_from_sweep(center: Sequence[float], start: Sequence[float], sweep_deg: float
+                       ) -> Tuple[float, float]:
+    """End point of an arc that starts at ``start`` and sweeps ``sweep_deg`` about ``center``."""
+    cx, cy = float(center[0]), float(center[1])
+    sx, sy = float(start[0]), float(start[1])
+    radius = math.hypot(sx - cx, sy - cy)
+    if radius <= 1e-9:
+        raise SolidWorksError("an arc start point must not coincide with its centre")
+    a0 = math.atan2(sy - cy, sx - cx)
+    a1 = a0 + math.radians(float(sweep_deg))
+    return (cx + radius * math.cos(a1), cy + radius * math.sin(a1))
+
+
 @dataclass
 class _SketchEntity:
+
     id: str
     kind: str                 # line | circle | point
     obj: Any
@@ -528,7 +592,7 @@ class SolidWorksDocument:
         self._sketch_offset = 0.0
         self._entities: Dict[str, _SketchEntity] = {}
         self._last_sketch_name = ""
-        self._counters = {"l": 0, "c": 0, "a": 0, "p": 0}
+        self._counters = {"l": 0, "c": 0, "a": 0, "e": 0, "p": 0}
         self._dimensions: Dict[str, Any] = {}
         self._dimension_kinds: Dict[str, str] = {}
         self._features: List[str] = []
@@ -704,7 +768,7 @@ class SolidWorksDocument:
         except Exception as exc:
             raise SolidWorksError(f"could not read the sketch transform: {exc}") from exc
         self._entities = {}
-        self._counters = {"l": 0, "c": 0, "a": 0, "p": 0}
+        self._counters = {"l": 0, "c": 0, "a": 0, "e": 0, "p": 0}
         return {"sketch": name, "plane": plane, "offset_mm": float(offset_mm)}
 
     def _sketch_uv(self, x_mm: float, y_mm: float, z_mm: float) -> Tuple[float, float]:
@@ -792,13 +856,16 @@ class SolidWorksDocument:
                                      {"start": start_id, "end": end_id, "construction": construction}))
         return {"line": line_id, "points": [start_id, end_id]}
 
-    def sketch_circle(self, center: Sequence[float], radius_mm: float) -> Dict[str, Any]:
+    def sketch_circle(self, center: Sequence[float], radius_mm: float,
+                      construction: bool = False) -> Dict[str, Any]:
         self._require_sketch()
         uc, vc = float(center[0]), float(center[1])
         u, v = self._uv(uc, vc)
         arc = self.sm.CreateCircleByRadius(mm_to_m(u), mm_to_m(v), 0.0, mm_to_m(radius_mm))
         if arc is None:
             raise SolidWorksError("SolidWorks CreateCircleByRadius returned nothing")
+        if construction:
+            self._set_construction_flag(arc, True)
         circle_id = self._next_id("c")
         center_point = None
         for getter in ("GetCenterPoint2", "GetCenterPoint"):
@@ -812,7 +879,8 @@ class SolidWorksDocument:
             _SketchEntity(f"{circle_id}.center", "point", center_point, uc, vc)
         )
         self._register(_SketchEntity(circle_id, "circle", arc, uc, vc,
-                                     {"radius": float(radius_mm), "center": center_id}))
+                                     {"radius": float(radius_mm), "center": center_id,
+                                      "construction": bool(construction)}))
         return {"circle": circle_id, "center": center_id}
 
     def sketch_rectangle(self, p0: Sequence[float], p1: Sequence[float],
@@ -887,6 +955,335 @@ class SolidWorksDocument:
             _SketchEntity(self._next_id("p"), "point", sketch_point, u, v)
         )
         return {"point": point_id}
+
+    # -- arcs, circles and rectangles from points --------------------------
+    @staticmethod
+    def _set_construction_flag(obj: Any, value: bool) -> None:
+        if obj is None:
+            raise SolidWorksError("cannot set construction geometry on a missing entity")
+        try:
+            obj.ConstructionGeometry = bool(value)
+        except Exception as exc:
+            raise SolidWorksError(f"could not set construction geometry: {exc}") from exc
+
+    def _create_arc(self, center: Sequence[float], start: Sequence[float],
+                    end: Sequence[float], through: Sequence[float]) -> Any:
+        """Create an arc through three measured points (start, end, through)."""
+        c = self._uv(*center)
+        s = self._uv(*start)
+        e = self._uv(*end)
+        t = self._uv(*through)
+        try:
+            segment = self.sm.Create3PointArc(
+                mm_to_m(s[0]), mm_to_m(s[1]), 0.0,
+                mm_to_m(e[0]), mm_to_m(e[1]), 0.0,
+                mm_to_m(t[0]), mm_to_m(t[1]), 0.0,
+            )
+        except Exception as exc:
+            raise SolidWorksError(f"SolidWorks could not create the arc: {exc}") from exc
+        if segment is None:
+            raise SolidWorksError("SolidWorks Create3PointArc returned nothing")
+        return segment
+
+    def _register_arc(self, segment: Any, center: Sequence[float], start: Sequence[float],
+                      end: Sequence[float], construction: bool) -> Dict[str, Any]:
+        arc_id = self._next_id("a")
+        cu, cv = float(center[0]), float(center[1])
+
+        def point_object(*getters: str) -> Any:
+            for getter in getters:
+                try:
+                    found = getattr(segment, getter)()
+                    if found is not None:
+                        return found
+                except Exception:
+                    continue
+            return None
+
+        specs = (
+            ("center", point_object("GetCenterPoint2", "GetCenterPoint"), cu, cv),
+            ("start", point_object("GetStartPoint2", "GetStartPoint"), float(start[0]), float(start[1])),
+            ("end", point_object("GetEndPoint2", "GetEndPoint"), float(end[0]), float(end[1])),
+        )
+        point_ids = []
+        for suffix, obj, u, v in specs:
+            point_ids.append(
+                self._register(_SketchEntity(f"{arc_id}.{suffix}", "point", obj, u, v))
+            )
+        self._register(_SketchEntity(arc_id, "arc", segment, cu, cv,
+                                     {"center": point_ids[0], "start": point_ids[1],
+                                      "end": point_ids[2], "construction": bool(construction)}))
+        return {"arc": arc_id, "points": point_ids}
+
+    def sketch_arc_center(self, center: Sequence[float], start: Sequence[float],
+                          end: Optional[Sequence[float]] = None, sweep: Optional[float] = None,
+                          clockwise: bool = False, construction: bool = False) -> Dict[str, Any]:
+        """Draw an arc from its centre, start point, and either an end point or a sweep."""
+        self._require_sketch()
+        if end is None:
+            if sweep is None:
+                raise SolidWorksError("an arc needs an end point or a sweep")
+            if abs(float(sweep)) >= 360.0:
+                raise SolidWorksError("an arc sweep must be less than a full turn; use a circle")
+            end = arc_end_from_sweep(center, start, float(sweep))
+            clockwise = float(sweep) < 0
+        through, radius, sweep_deg, centre = arc_through_point(center, start, end, clockwise)
+        segment = self._create_arc(centre, start, end, through)
+        if construction:
+            self._set_construction_flag(segment, True)
+        result = self._register_arc(segment, centre, start, end, construction)
+        result.update({"radius_mm": radius, "sweep_deg": sweep_deg})
+        return result
+
+    def sketch_arc_three_point(self, start: Sequence[float], end: Sequence[float],
+                               through: Sequence[float], construction: bool = False) -> Dict[str, Any]:
+        """Draw an arc that starts at ``start``, ends at ``end`` and passes through ``through``."""
+        self._require_sketch()
+        centre, radius = circumcircle(start, through, end)
+        # The through point defines the arc; keep the measured start/end exactly.
+        segment = self._create_arc(centre, start, end, through)
+        if construction:
+            self._set_construction_flag(segment, True)
+        result = self._register_arc(segment, centre, start, end, construction)
+        result.update({"radius_mm": radius})
+        return result
+
+    def sketch_circle_two_point(self, p0: Sequence[float], p1: Sequence[float],
+                                construction: bool = False) -> Dict[str, Any]:
+        """Draw a circle whose diameter runs from ``p0`` to ``p1``."""
+        self._require_sketch()
+        a0, a1 = float(p0[0]), float(p0[1])
+        b0, b1 = float(p1[0]), float(p1[1])
+        radius = math.hypot(b0 - a0, b1 - a1) / 2.0
+        if radius <= 1e-9:
+            raise SolidWorksError("a two-point circle needs two distinct points")
+        center = ((a0 + b0) / 2.0, (a1 + b1) / 2.0)
+        result = self.sketch_circle(center, radius, construction)
+        result.update({"radius_mm": radius})
+        return result
+
+    def sketch_circle_three_point(self, p0: Sequence[float], p1: Sequence[float],
+                                  p2: Sequence[float], construction: bool = False) -> Dict[str, Any]:
+        """Draw the circle that passes through three points."""
+        self._require_sketch()
+        center, radius = circumcircle(p0, p1, p2)
+        result = self.sketch_circle(center, radius, construction)
+        result.update({"radius_mm": radius})
+        return result
+
+    def sketch_rectangle_three_point(self, p0: Sequence[float], p1: Sequence[float],
+                                     p2: Sequence[float],
+                                     construction: bool = False) -> Dict[str, Any]:
+        """Draw the parallelogram given one edge (p0-p1) and a point on the opposite edge."""
+        self._require_sketch()
+        a0, a1 = float(p0[0]), float(p0[1])
+        b0, b1 = float(p1[0]), float(p1[1])
+        c0, c1 = float(p2[0]), float(p2[1])
+        d0, d1 = a0 + (c0 - b0), a1 + (c1 - b1)
+        corners = [(a0, a1), (b0, b1), (c0, c1), (d0, d1)]
+        lines: List[str] = []
+        start_ids: List[str] = []
+        for index in range(4):
+            first = corners[index]
+            second = corners[(index + 1) % 4]
+            drawn = self.sketch_line(first, second, construction)
+            lines.append(drawn["line"])
+            start_ids.append(drawn["points"][0])
+        return {
+            "lines": lines,
+            "points": start_ids,
+            "sides": {"bottom": lines[0], "right": lines[1],
+                      "top": lines[2], "left": lines[3]},
+            "corners": {"bottom_left": start_ids[0], "bottom_right": start_ids[1],
+                        "top_right": start_ids[2], "top_left": start_ids[3]},
+        }
+
+    def sketch_rectangle_rounded(self, p0: Sequence[float], p1: Sequence[float],
+                                 radius_mm: float,
+                                 construction: bool = False) -> Dict[str, Any]:
+        """Draw a rectangle between two corners with all four corners rounded."""
+        self._require_sketch()
+        left, right = sorted((float(p0[0]), float(p1[0])))
+        bottom, top = sorted((float(p0[1]), float(p1[1])))
+        width, height = right - left, top - bottom
+        radius = float(radius_mm)
+        if radius <= 0:
+            raise SolidWorksError("a rounded rectangle needs a radius greater than zero")
+        if 2.0 * radius >= min(width, height) - 1e-9:
+            raise SolidWorksError(
+                "the corner radius must be less than half the shorter side "
+                f"({min(width, height) / 2.0:g} mm)"
+            )
+        centres = {
+            "bottom_left": (left + radius, bottom + radius),
+            "bottom_right": (right - radius, bottom + radius),
+            "top_right": (right - radius, top - radius),
+            "top_left": (left + radius, top - radius),
+        }
+        side_ends = {
+            "bottom": ((left + radius, bottom), (right - radius, bottom)),
+            "right": ((right, bottom + radius), (right, top - radius)),
+            "top": ((right - radius, top), (left + radius, top)),
+            "left": ((left, top - radius), (left, bottom + radius)),
+        }
+        sides: Dict[str, str] = {}
+        for name, (first, second) in side_ends.items():
+            sides[name] = self.sketch_line(first, second, construction)["line"]
+        arcs: Dict[str, str] = {}
+        arc_points: List[str] = []
+        for name, (first, second) in (
+            ("bottom_left", ((left, bottom + radius), (left + radius, bottom))),
+            ("bottom_right", ((right - radius, bottom), (right, bottom + radius))),
+            ("top_right", ((right, top - radius), (right - radius, top))),
+            ("top_left", ((left + radius, top), (left, top - radius))),
+        ):
+            drawn = self.sketch_arc_center(centres[name], first, second,
+                                           construction=construction)
+            arcs[name] = drawn["arc"]
+            arc_points.extend(drawn["points"])
+        diagonal = self.sketch_line(centres["bottom_left"], centres["top_right"], True)["line"]
+        centre_point = self.sketch_point(((left + right) / 2.0, (bottom + top) / 2.0))["point"]
+        return {
+            "lines": list(sides.values()),
+            "sides": sides,
+            "arcs": arcs,
+            "diagonal": diagonal,
+            "centre": centre_point,
+            "points": arc_points + [centre_point],
+            "radius_mm": radius,
+        }
+
+    def sketch_ellipse(self, center: Sequence[float], major: Sequence[float],
+                       minor: Optional[Sequence[float]] = None,
+                       minor_radius: Optional[float] = None, axes: bool = True,
+                       construction: bool = False) -> Dict[str, Any]:
+        """Draw an ellipse from its centre, major-axis end and minor-axis size."""
+        self._require_sketch()
+        cu, cv = float(center[0]), float(center[1])
+        mu, mv = float(major[0]), float(major[1])
+        major_radius = math.hypot(mu - cu, mv - cv)
+        if major_radius <= 1e-9:
+            raise SolidWorksError("an ellipse needs a major axis longer than zero")
+        normal = (-(mv - cv) / major_radius, (mu - cu) / major_radius)
+        if minor is None:
+            if minor_radius is None or float(minor_radius) <= 0:
+                raise SolidWorksError("an ellipse needs a minor point or a positive minor radius")
+            minor_radius = float(minor_radius)
+            minor_point = (cu + normal[0] * minor_radius, cv + normal[1] * minor_radius)
+        else:
+            minor_point = (float(minor[0]), float(minor[1]))
+            offset = ((minor_point[0] - cu) * normal[0]
+                      + (minor_point[1] - cv) * normal[1])
+            minor_radius = abs(offset)
+            if minor_radius <= 1e-9:
+                raise SolidWorksError("the ellipse's minor point must not lie on its major axis")
+            minor_point = (cu + normal[0] * math.copysign(minor_radius, offset),
+                           cv + normal[1] * math.copysign(minor_radius, offset))
+        if minor_radius >= major_radius:
+            raise SolidWorksError(
+                "an ellipse's minor axis must be shorter than its major axis; "
+                "swap the axis points"
+            )
+        c = self._uv(cu, cv)
+        m = self._uv(mu, mv)
+        n = self._uv(*minor_point)
+        ellipse = self.sm.CreateEllipse2(
+            mm_to_m(c[0]), mm_to_m(c[1]), 0.0,
+            mm_to_m(m[0]), mm_to_m(m[1]), 0.0,
+            mm_to_m(n[0]), mm_to_m(n[1]), 0.0,
+        )
+        if ellipse is None:
+            raise SolidWorksError("SolidWorks CreateEllipse2 returned nothing")
+        if construction:
+            self._set_construction_flag(ellipse, True)
+        ellipse_id = self._next_id("e")
+        opposite = (cu + (cu - mu), cv + (cv - mv))
+        minor_ends = ((cu - normal[0] * minor_radius, cv - normal[1] * minor_radius),
+                      (cu + normal[0] * minor_radius, cv + normal[1] * minor_radius))
+        point_ids = [
+            self._register(_SketchEntity(self._next_id("p"), "point", None, cu, cv)),
+            self._register(_SketchEntity(self._next_id("p"), "point", None, mu, mv)),
+            self._register(_SketchEntity(self._next_id("p"), "point", None, *opposite)),
+            self._register(_SketchEntity(self._next_id("p"), "point", None, *minor_ends[0])),
+            self._register(_SketchEntity(self._next_id("p"), "point", None, *minor_ends[1])),
+        ]
+        self._register(_SketchEntity(ellipse_id, "ellipse", ellipse, cu, cv, {
+            "center": point_ids[0], "major_end": point_ids[1],
+            "major_radius": major_radius, "minor_radius": minor_radius,
+            "construction": bool(construction),
+        }))
+        curves = [ellipse_id]
+        if axes:
+            major_axis = self.sketch_line((mu, mv), opposite, True)["line"]
+            minor_axis = self.sketch_line(minor_ends[0], minor_ends[1], True)["line"]
+            curves.extend([major_axis, minor_axis])
+        return {
+            "ellipse": ellipse_id,
+            "curves": curves,
+            "points": point_ids,
+            "center": point_ids[0],
+            "major_radius_mm": major_radius,
+            "minor_radius_mm": minor_radius,
+        }
+
+    # -- curve flags and deletion ------------------------------------------
+    def set_construction(self, entity_ids: Sequence[str],
+                         value: Optional[bool] = None) -> Dict[str, Any]:
+        """Mark curves as construction geometry (or solid lines when ``value`` is false)."""
+        self._require_sketch()
+        entities = [self._entity(entity_id) for entity_id in entity_ids]
+        if not entities:
+            raise SolidWorksError("sketch.construction needs at least one curve")
+        if any(entity.kind == "point" for entity in entities):
+            raise SolidWorksError("construction geometry applies to curves, not points")
+        current = [bool(entity.extra.get("construction")) for entity in entities]
+        target = (not all(current)) if value is None else bool(value)
+        for entity in entities:
+            self._set_construction_flag(entity.obj, target)
+            entity.extra["construction"] = target
+        return {"curves": [entity.id for entity in entities], "construction": target}
+
+    def set_centerline(self, entity_ids: Sequence[str],
+                       value: Optional[bool] = None) -> Dict[str, Any]:
+        """Toggle lines between the centreline (construction) type and solid lines."""
+        self._require_sketch()
+        entities = [self._entity(entity_id) for entity_id in entity_ids]
+        if not entities:
+            raise SolidWorksError("sketch.centerline needs at least one line")
+        if any(entity.kind != "line" for entity in entities):
+            raise SolidWorksError("sketch.centerline applies to lines only")
+        current = [bool(entity.extra.get("centerline")) for entity in entities]
+        target = (not all(current)) if value is None else bool(value)
+        for entity in entities:
+            self._set_construction_flag(entity.obj, target)
+            entity.extra["construction"] = target
+            entity.extra["centerline"] = target
+        return {"curves": [entity.id for entity in entities], "centerline": target}
+
+    def delete_entities(self, entity_ids: Sequence[str]) -> Dict[str, Any]:
+        """Delete sketch entities (curves, points) from the open sketch."""
+        self._require_sketch()
+        entities = [self._entity(entity_id) for entity_id in entity_ids]
+        if not entities:
+            raise SolidWorksError("sketch.delete needs at least one entity")
+        edit_delete = getattr(self.doc, "EditDelete", None)
+        if edit_delete is None:
+            raise SolidWorksError(
+                "this SolidWorks build has no EditDelete on the part document"
+            )
+        self.clear_selection()
+        for index, entity in enumerate(entities):
+            self._select_entity_object(entity.obj, index > 0)
+        edit_delete()
+        removed = []
+        for entity in entities:
+            for child in list(entity.extra.values()):
+                if isinstance(child, str):
+                    self._entities.pop(child, None)
+            if self._entities.pop(entity.id, None) is not None:
+                removed.append(entity.id)
+        return {"deleted": removed}
+
 
     # -- dimensions --------------------------------------------------------
     def _entity(self, entity_id: str) -> _SketchEntity:

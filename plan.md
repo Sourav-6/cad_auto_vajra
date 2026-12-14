@@ -447,8 +447,13 @@ The box proves the protocol; the plate proves sketch → extrude → cut → fil
 
 ### M3 — Designer waves W1–W3 and Codex
 
-- [ ] W1 sketch suite (section 7.2): lines, circles, rectangles, arcs, dimensions, relations,
-      auto-constrain, dof-0 solve.
+- [x] W1a sketch geometry: arcs (centre + sweep / three-point), two- and three-point circles,
+      three-point and rounded rectangles, ellipse, construction/centreline flags, delete;
+      registry ids, fake-COM tests, docs, and a `--case wave-a` smoke (rounded plate).
+- [ ] W1b sketch relations and edits: constraints (coincident, horizontal/vertical, tangent,
+      equal, parallel, perpendicular, concentric, midpoint, collinear, symmetry, fix), auto-constrain,
+      offset/project/mirror/rectangular pattern, trim/move/move-points, polygons, slots, sketch
+      fillet/chamfer/scale, and dof-0 solve enforcement.
 - [ ] W2 prismatic suite: revolve, hole types (Hole Wizard), chamfer, shell, patterns, mirror,
       draft, combine intersect, reference geometry.
 - [ ] W3 medium suite: sweep, loft, rib, emboss, offset/replace/split face, curves, splines.
@@ -510,7 +515,7 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 | M0 Baseline | Done | 2026-12-10 | D1–D6/D11/D12 decided; 8 benchmarks selected with volumes; pywin32 present, SolidWorks not installed here |
 | M1 Kernel plumbing | Done | 2026-12-09 | `376cf64`; 45 tests pass; solidworks-without-adapter verified clear error |
 | M2 Adapter core | In progress | 2026-12-10 | `ea57918`, `495ca51`, `cfb4bb8`, `2bed3ef`, `fd243d1`: adapter, translator, MCP server, backend-aware bridge/UI, SelectByRay picks, smoke script, fake-COM tests (96 pass); real COM smoke pending SolidWorks machine |
-| M3 Waves + Codex | In progress | 2026-12-10 | Registry + capability manifest done; Codex ACP + SolidWorks wired (kernel-aware prompt/save/measure, adapter reopen verification); W1–W3 commands remain |
+| M3 Waves + Codex | In progress | 2026-12-14 | Registry + capability manifest done; Codex ACP + SolidWorks wired (kernel-aware prompt/save/measure, adapter reopen verification); W1a sketch geometry done (`ADAPTER_VERSION 0.2.0`, `MANIFEST_VERSION 2`, 111 tests); W1b relations/edits and W2 remain |
 | M3.5 Surface wave | Not started | — | Gated by D11/D12 |
 | M4 Assemblies / editing | Not started | — | Gated by D3 |
 | M5 Hardening / docs | Not started | — | — |
@@ -522,7 +527,7 @@ Evidence: commit hash, test output, E2E artifact path.
 
 | Tier | Planned commands | State | Evidence |
 |---|---|---|---|
-| Cheap (W1–W2) | sketch suite, cut/join extrude variants, revolve, chamfer, shell, patterns, mirror, draft, combine intersect, reference geometry, sketch relations | Not started | — |
+| Cheap (W1–W2) | sketch suite, cut/join extrude variants, revolve, chamfer, shell, patterns, mirror, draft, combine intersect, reference geometry, sketch relations | In progress | W1a sketch geometry done (`scripts/solidworks_commands.py`, 111 tests); W1b/W2 next |
 | Medium (W3) | Hole Wizard, sweep, rib, emboss, offset/replace/split face, curves, configurations, materials/custom properties | Not started | — |
 | Expensive (W4) | loft, boundary, surfacing, sheet metal, weldments, drawings, mates | Not started | Gated by D11/D12 |
 | Unsupported | freeform | Closed by design | Section 7.3 |
@@ -652,3 +657,20 @@ Regression:
   volume/hole/artifact assertions, JSON report, exit codes for unavailable/failure) and its CLI
   tests. On this machine it exits 2 with `SolidWorks unavailable: ... Invalid class string`;
   the run itself awaits a SolidWorks desktop. 87 tests pass.
+- 2026-12-13 — Merged `sfeatures` into `feat/solidworks` (`9d689c1`), keeping both intents:
+  kernel-aware native paths + session input archiving in `frontend/server.py`, and the
+  kernel-conditional prompt rules plus the user-confirmation override in
+  `scripts/codex_acp_bridge.py`. `tests/test_sessions.py` stays deleted (sfeatures' intent), so
+  the suite is 80 tests, all passing; the merge is not pushed yet.
+- 2026-12-14 — M3 W1a (sketch geometry) implemented: `solidworks_api.py` gained measured
+  circumcircle/arc maths, `Create3PointArc`/`CreateEllipse2` wrappers with entity registration
+  (`a1…`, `e1…`), two- and three-point circles, three-point and rounded rectangles, construction
+  and centreline flags, and `EditDelete`-based deletion (`ADAPTER_VERSION 0.2.0`). The registry
+  adds ten ids (`sketch.arc.center_point`, `sketch.arc.three_point`, `sketch.circle.two_point`,
+  `sketch.circle.three_point`, `sketch.rectangle.three_point`, `sketch.rectangle.rounded`,
+  `sketch.ellipse`, `sketch.construction`, `sketch.centerline`, `sketch.delete`) with
+  `MANIFEST_VERSION 2`; the `sketch.arc.*` wildcard is replaced by the narrower tangent-arc rows.
+  Docs and the smoke script were extended (`--probe` for version/template, `--case wave-a` for the
+  rounded plate = 23,484.96 mm³). 111 tests pass. The open risk on the remote machine is whether
+  SolidWorks welds the eight endpoints of a multi-entity profile; if the extrude reports an open
+  profile, W1b coincident relations are the fix, not a shape approximation.

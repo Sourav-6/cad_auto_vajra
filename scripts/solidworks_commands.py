@@ -30,7 +30,7 @@ from solidworks_api import (
 KERNEL = "solidworks"
 
 #: Bumped whenever a command's parameters, tiers or semantics change.
-MANIFEST_VERSION = 1
+MANIFEST_VERSION = 2
 
 
 class CommandError(SolidWorksError):
@@ -328,7 +328,9 @@ _UNSUPPORTED: Dict[str, str] = {
     "sketch.auto_constrain": "sketch constraints are scheduled for W2",
     "sketch.repair_link": "sketch repair is scheduled for W2",
     "sketch.spline.*": "splines are scheduled for W3",
-    "sketch.arc.*": "arcs are scheduled for W2",
+    "sketch.arc.tangent": "tangent and multi-tangent arcs are scheduled for W2",
+    "sketch.circle.two_tangent": "tangent circles are scheduled for W2",
+    "sketch.circle.three_tangent": "tangent circles are scheduled for W2",
     "sketch.slot.*": "slots are scheduled for W2",
     "sketch.polygon.*": "polygons are scheduled for W2",
     "construct.plane.*": "reference geometry is scheduled for W2",
@@ -643,6 +645,204 @@ def _sketch_point(context: CommandContext, params: Dict[str, Any]) -> Dict[str, 
     result = context.modeller.sketch_point(point)
     context.remember_entities({"points": [result["point"]]})
     return {"created": {"points": [result["point"]]}}
+
+
+@command("sketch.arc.center_point", "cheap",
+         "Draw an arc from its centre, start point and end point (or signed sweep).",
+         params={"center": "[u,v]", "start": "[u,v]", "end": "[u,v]",
+                 "sweep": "deg (instead of end)", "clockwise": "bool",
+                 "construction": "bool"},
+         required=("center", "start"),
+         needs=("sketch_open",))
+def _sketch_arc_center_point(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    center = _required(params, "center")
+    start = _required(params, "start")
+    end = params.get("end")
+    sweep = params.get("sweep")
+    if end is None and sweep is None:
+        raise CommandError("sketch.arc.center_point needs end or sweep")
+    resolved_sweep = None if sweep is None else context.angle(sweep, "arc sweep")
+    result = context.modeller.sketch_arc_center(
+        center, start,
+        end=end,
+        sweep=resolved_sweep,
+        clockwise=bool(params.get("clockwise", False)),
+        construction=bool(params.get("construction", False)),
+    )
+    context.remember_entities({"curves": [result["arc"]], "points": result["points"]})
+    return {
+        "created": {"curves": [result["arc"]], "points": result["points"]},
+        "sweep_deg": result.get("sweep_deg"),
+        "radius_mm": result.get("radius_mm"),
+    }
+
+
+@command("sketch.arc.three_point", "cheap",
+         "Draw an arc through start, end and a point on the arc.",
+         params={"start": "[u,v]", "end": "[u,v]", "through": "[u,v]",
+                 "construction": "bool"},
+         required=("start", "end", "through"),
+         needs=("sketch_open",))
+def _sketch_arc_three_point(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    result = context.modeller.sketch_arc_three_point(
+        _required(params, "start"), _required(params, "end"), _required(params, "through"),
+        construction=bool(params.get("construction", False)),
+    )
+    context.remember_entities({"curves": [result["arc"]], "points": result["points"]})
+    return {
+        "created": {"curves": [result["arc"]], "points": result["points"]},
+        "radius_mm": result.get("radius_mm"),
+    }
+
+
+@command("sketch.circle.two_point", "cheap", "Draw a circle from two diameter ends.",
+         params={"p0": "[u,v]", "p1": "[u,v]", "construction": "bool"},
+         required=("p0", "p1"),
+         needs=("sketch_open",))
+def _sketch_circle_two_point(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    result = context.modeller.sketch_circle_two_point(
+        _required(params, "p0"), _required(params, "p1"),
+        construction=bool(params.get("construction", False)),
+    )
+    context.remember_entities({"circle": result["circle"], "points": [result["center"]]})
+    return {
+        "created": {"curves": [result["circle"]], "points": [result["center"]]},
+        "radius_mm": result.get("radius_mm"),
+    }
+
+
+@command("sketch.circle.three_point", "cheap", "Draw the circle through three points.",
+         params={"p0": "[u,v]", "p1": "[u,v]", "p2": "[u,v]", "construction": "bool"},
+         required=("p0", "p1", "p2"),
+         needs=("sketch_open",))
+def _sketch_circle_three_point(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    result = context.modeller.sketch_circle_three_point(
+        _required(params, "p0"), _required(params, "p1"), _required(params, "p2"),
+        construction=bool(params.get("construction", False)),
+    )
+    context.remember_entities({"circle": result["circle"], "points": [result["center"]]})
+    return {
+        "created": {"curves": [result["circle"]], "points": [result["center"]]},
+        "radius_mm": result.get("radius_mm"),
+    }
+
+
+@command("sketch.rectangle.three_point", "cheap",
+         "Draw a rectangle from one edge and a point on the opposite edge.",
+         params={"p0": "[u,v]", "p1": "[u,v]", "p2": "[u,v]", "construction": "bool"},
+         required=("p0", "p1", "p2"),
+         needs=("sketch_open",))
+def _sketch_rectangle_three_point(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    result = context.modeller.sketch_rectangle_three_point(
+        _required(params, "p0"), _required(params, "p1"), _required(params, "p2"),
+        construction=bool(params.get("construction", False)),
+    )
+    context.remember_entities({"lines": result["lines"], "points": result["points"]})
+    return {
+        "created": {"curves": result["lines"], "points": result["points"]},
+        "sides": result["sides"],
+        "corners": result["corners"],
+    }
+
+
+@command("sketch.rectangle.rounded", "cheap",
+         "Draw a rectangle between two corners with all four corners rounded.",
+         params={"p0": "[u,v]", "p1": "[u,v]", "radius": "mm|expression",
+                 "construction": "bool"},
+         required=("p0", "p1", "radius"),
+         needs=("sketch_open",))
+def _sketch_rectangle_rounded(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    radius = context.length(_required(params, "radius"), "corner radius")
+    result = context.modeller.sketch_rectangle_rounded(
+        _required(params, "p0"), _required(params, "p1"), radius,
+        construction=bool(params.get("construction", False)),
+    )
+    context.remember_entities({"lines": result["lines"], "points": result["points"]})
+    return {
+        "created": {"curves": result["lines"] + list(result["arcs"].values()),
+                    "points": result["points"]},
+        "sides": result["sides"],
+        "arcs": result["arcs"],
+        "diagonal": result["diagonal"],
+        "centre": result["centre"],
+        "radius_mm": radius,
+    }
+
+
+@command("sketch.ellipse", "cheap",
+         "Draw an ellipse from its centre, major-axis end and minor-axis point or radius.",
+         params={"center": "[u,v]", "major": "[u,v]", "minor": "[u,v]",
+                 "minor_radius": "mm|expression", "axes": "bool (optional)",
+                 "construction": "bool"},
+         required=("center", "major"),
+         needs=("sketch_open",))
+def _sketch_ellipse(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    center = _required(params, "center")
+    major = _required(params, "major")
+    minor = params.get("minor")
+    minor_radius = params.get("minor_radius")
+    if minor is None and minor_radius is None:
+        raise CommandError("sketch.ellipse needs minor or minor_radius")
+    resolved = None if minor_radius is None else context.length(minor_radius, "minor radius")
+    result = context.modeller.sketch_ellipse(
+        center, major, minor=minor, minor_radius=resolved,
+        axes=bool(params.get("axes", True)),
+        construction=bool(params.get("construction", False)),
+    )
+    context.remember_entities({"curves": result["curves"], "points": result["points"]})
+    return {
+        "created": {"curves": result["curves"], "points": result["points"]},
+        "center": result["center"],
+        "major_radius_mm": result["major_radius_mm"],
+        "minor_radius_mm": result["minor_radius_mm"],
+    }
+
+
+@command("sketch.construction", "cheap",
+         "Make curves construction geometry, or solid lines when value is false.",
+         params={"curves": "list[str]", "value": "bool (optional, toggles)"},
+         required=("curves",),
+         needs=("sketch_open",))
+def _sketch_construction(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    curves = params.get("curves")
+    if isinstance(curves, str):
+        curves = [curves]
+    if not curves:
+        raise CommandError("sketch.construction needs curves")
+    value = params.get("value")
+    return context.modeller.set_construction(
+        list(curves), None if value is None else bool(value)
+    )
+
+
+@command("sketch.centerline", "cheap",
+         "Toggle lines to the centerline (axis) type, or back to solid lines.",
+         params={"curves": "list[str]", "value": "bool (optional, toggles)"},
+         required=("curves",),
+         needs=("sketch_open",))
+def _sketch_centerline(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    curves = params.get("curves")
+    if isinstance(curves, str):
+        curves = [curves]
+    if not curves:
+        raise CommandError("sketch.centerline needs curves")
+    value = params.get("value")
+    return context.modeller.set_centerline(
+        list(curves), None if value is None else bool(value)
+    )
+
+
+@command("sketch.delete", "cheap", "Delete sketch curves, points or constraints.",
+         params={"entities": "list[str]"},
+         required=("entities",),
+         needs=("sketch_open",))
+def _sketch_delete(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    entities = params.get("entities")
+    if isinstance(entities, str):
+        entities = [entities]
+    if not entities:
+        raise CommandError("sketch.delete needs entities")
+    return context.modeller.delete_entities(list(entities))
 
 
 @command("sketch.dimension", "cheap", "Add and drive a sketch dimension.",
