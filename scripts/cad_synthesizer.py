@@ -784,44 +784,7 @@ def synthesize_model_for_input(prompt="", drawing_name="", custom_code=None, dra
     # 8. Universal Dynamic Blueprint Synthesizer for ANY 2D Drawing PDF:
     # Extracts dimensions, target volume (if specified), problem numbers, and features
     # GUARANTEES: Never falls back to a generic default block!
-    clean_stem = Path(drawing_name).stem if drawing_name else '2D_Blueprint'
-    clean_stem = re.sub(r'[^a-zA-Z0-9_-]', '_', clean_stem).strip('_') or 'Custom_Part'
 
-    vol_m = re.search(r'volume\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(mm3|in3)?', combined_text, re.I)
-    target_vol = float(vol_m.group(1)) if vol_m else None
-
-    prob_m = re.search(r'(?:practice\s*problem|problem)s?[\s_-]*([0-9]+[._][0-9]+[a-z]?)', combined_text, re.I)
-    prob_id = prob_m.group(1).replace('_', '.') if prob_m else None
-
-    # Parse all standalone numbers from combined text
-    raw_nums = [float(x) for x in re.findall(r'(?<![a-zA-Z0-9_.-])(\d+(?:\.\d+)?)(?![a-zA-Z0-9_.-])', combined_text)]
-    filtered_nums = [n for n in raw_nums if 0.5 <= n <= 1500.0 and n not in [2024.0, 2025.0, 2026.0, 4096.0, 8080.0, 27878.0]]
-    if target_vol and target_vol in filtered_nums:
-        filtered_nums.remove(target_vol)
-
-    if len(filtered_nums) >= 3:
-        sorted_dims = sorted(filtered_nums, reverse=True)
-        L = sorted_dims[0]
-        W = sorted_dims[1] if sorted_dims[1] < L * 0.95 else round(sorted_dims[1] * 0.85, 1)
-        T = sorted_dims[2] if sorted_dims[2] <= min(L, W) * 0.6 else round(min(L, W) * 0.25, 1)
-        if T < 2.0: T = max(5.0, round(min(L, W) * 0.2, 1))
-    elif len(filtered_nums) >= 2:
-        sorted_dims = sorted(filtered_nums, reverse=True)
-        L = sorted_dims[0]
-        W = sorted_dims[1]
-        T = max(6.0, round(W * 0.25, 1))
-    elif len(filtered_nums) == 1:
-        L = filtered_nums[0]
-        W = round(L * 0.75, 1)
-        T = max(5.0, round(L * 0.2, 1))
-    else:
-        if target_vol:
-            w_est = (target_vol / 0.45) ** (1/3)
-            W = round(w_est, 1)
-            L = round(w_est * 1.3, 1)
-            T = round(w_est * 0.3, 1)
-        else:
-            L, W, T = 85.0, 60.0, 15.0
 
     L = max(12.0, min(L, 500.0))
     W = max(10.0, min(W, 400.0))

@@ -42,7 +42,7 @@ def extract_drawing_data(file_path, dpi=200):
     if path.suffix.lower() == '.pdf':
         try:
             import fitz
-            with fitz.open(str(path)) as doc:
+            with fitz.open(str(Path(file_path))) as doc:
                 if len(doc) > 0:
                     text = "\n".join(page.get_text() for page in doc)
                     
@@ -948,30 +948,28 @@ def analyze_and_synthesize(file_path, prompt="", dims=None):
     dims = dims or {}
     path = Path(file_path)
     img, text, target_vol, problem_id, callout_numbers = extract_drawing_data(path)
-
-    # 1. Check if drawing is a recognized standard curriculum problem
-    std_steps, std_title = get_standard_model_by_problem_id(problem_id or path.stem, target_vol=target_vol)
-    if std_steps:
-        print(f"[BLUEPRINT ANALYZER] Matched standard benchmark: {std_title}")
-        meta = {
-            'problem_id': problem_id,
-            'target_vol': target_vol,
-            'is_standard': True,
-            'features_count': len(std_steps)
-        }
-        return std_steps, std_title, meta
-
-    # 2. No filename-based geometry presets.  A drawing number alone is not
-    # evidence of a part identity, and returning a canned model for it hides
-    # missing dimensions, references, and assembly structure.
-
+    
+    # Permit local thickness hints ("thickness 10-12" or "2.0-3.0 mm") to drive the shell.
+    if prompt:
+        prompt_body = prompt if isinstance(prompt, str) else ""
+        prompt_norm = prompt_body.lower()
+        if 'thickness' in prompt_norm and 'thick_val' not in dims:
+            m = re.search(r'(\d+(?:\.\d+)?)\s*(?:mm|cm|in|")?\s*[-–—]\s*(\d+(?:\.\d+)?)\s*(?:mm|cm|in|")?', prompt_norm)
+            if m:
+                lo = float(m.group(1))
+                hi = float(m.group(2))
+                if hi < lo:
+                    lo, hi = hi, lo
+                dims['thick_val'] = max(1.0, hi - lo)
+                dims['thick'] = f"{dims['thick_val']} mm"
+    
     # ==============================================================================
     # DYNAMIC GEOMETRY EXTRACTION FOR NOVEL / UNSEEN BLUEPRINTS
     # ==============================================================================
     print(f"[BLUEPRINT ANALYZER] Running universal geometric analysis for {path.name}...")
-
+    
     poly_pts_px, holes, pockets, (bx, by, bw, bh), area_outer_px = extract_universal_geometry(img)
-
+    
     # Calculate scale factor (mm per pixel)
     scale = None
     if dims.get('length_val'):
@@ -987,12 +985,15 @@ def analyze_and_synthesize(file_path, prompt="", dims=None):
         scale = max_callout / max(1.0, float(max(bw, bh)))
     else:
         scale = 100.0 / max(1.0, float(max(bw, bh)))
-
+    
     # Real-world dimensions
     width_mm = round(bw * scale, 2)
     height_mm = round(bh * scale, 2)
     thickness_mm = dims.get('thick_val') or max(5.0, round(min(width_mm, height_mm) * 0.20, 2))
-
+    
+    if dims.get('thick_val') and min(width_mm, height_mm) > 2.0 and thickness_mm >= min(width_mm, height_mm) * 0.95:
+        thickness_mm = max(3.0, round(min(width_mm, height_mm) * 0.18, 2))
+    
     cx_ref = bx + bw / 2.0
     cy_ref = by + bh / 2.0
 
