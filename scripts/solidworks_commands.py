@@ -30,7 +30,7 @@ from solidworks_api import (
 KERNEL = "solidworks"
 
 #: Bumped whenever a command's parameters, tiers or semantics change.
-MANIFEST_VERSION = 3
+MANIFEST_VERSION = 4
 
 
 class CommandError(SolidWorksError):
@@ -307,23 +307,23 @@ _UNSUPPORTED: Dict[str, str] = {
     "solid.pattern.circular": "feature patterns are scheduled for W2",
     "solid.mirror": "mirroring is scheduled for W2",
     "solid.draft": "draft is scheduled for W2",
-    "solid.rib": "ribs are scheduled for W2",
+    "solid.rib": "ribs are scheduled for W3",
     "solid.loft": "lofted features are scheduled for W3",
     "solid.sweep": "swept features are scheduled for W3",
     "solid.boundary_fill": "boundary features are scheduled for W3",
     "solid.emboss": "wrap/emboss is an E-tier feature and is not enabled",
     "solid.combine": "combine is scheduled for W2",
-    "solid.remove": "delete-face is scheduled for W2",
-    "solid.replace_face": "replace-face is scheduled for W2",
+    "solid.remove": "delete-face is scheduled for W3",
+    "solid.replace_face": "replace-face is scheduled for W3",
     "solid.box": "primitive boxes are not translated yet; draw a rectangle and extrude",
     "solid.cylinder": "primitive cylinders are not translated yet; draw a circle and extrude",
     "form.surface": "freeform is not supported by the SolidWorks backend",
-    "sketch.project": "projected/offset sketch entities are scheduled for W2",
-    "sketch.offset": "projected/offset sketch entities are scheduled for W2",
-    "sketch.mirror": "sketch mirroring is scheduled for W2",
-    "sketch.pattern.rectangular": "sketch patterns are scheduled for W2",
-    "sketch.trim": "sketch trimming is scheduled for W2",
-    "sketch.move": "sketch moves are scheduled for W2",
+    "sketch.project": "projected/offset sketch entities are scheduled for W1c",
+    "sketch.offset": "projected/offset sketch entities are scheduled for W1c",
+    "sketch.mirror": "sketch mirroring is scheduled for W1c",
+    "sketch.pattern.rectangular": "sketch patterns are scheduled for W1c",
+    "sketch.trim": "sketch trimming is scheduled for W1c",
+    "sketch.move": "sketch moves are scheduled for W1c",
     "sketch.constraint.curvature": "curvature relations are scheduled for W3",
     "sketch.constraint.polygon": "polygon behaviours are not translated yet; draw the polygon explicitly",
     "sketch.auto_constrain_from_datum": "auto-constrain against a datum is not translated; use sketch.auto_constrain with dimensions:false",
@@ -334,8 +334,6 @@ _UNSUPPORTED: Dict[str, str] = {
     "sketch.arc.tangent": "tangent and multi-tangent arcs are scheduled for W2",
     "sketch.circle.two_tangent": "tangent circles are scheduled for W2",
     "sketch.circle.three_tangent": "tangent circles are scheduled for W2",
-    "sketch.slot.*": "slots are scheduled for W2",
-    "sketch.polygon.*": "polygons are scheduled for W2",
     "construct.plane.*": "reference geometry is scheduled for W2",
     "construct.axis.*": "reference geometry is scheduled for W2",
     "construct.point.*": "reference geometry is scheduled for W2",
@@ -799,6 +797,200 @@ def _sketch_ellipse(context: CommandContext, params: Dict[str, Any]) -> Dict[str
         "major_radius_mm": result["major_radius_mm"],
         "minor_radius_mm": result["minor_radius_mm"],
     }
+
+
+def _polygon_payload(result: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "created": {"curves": result["lines"], "points": result["points"],
+                    "constraints": result["relations"]},
+        "polygon": result["polygon"],
+        "vertices": result["vertices"],
+        "sides": result["sides"],
+        "radius_mm": result.get("radius_mm"),
+    }
+
+
+@command("sketch.polygon.inscribed", "cheap",
+         "Draw a regular polygon about its centre with vertices on the radius.",
+         params={"center": "[u,v]", "radius": "mm|expression", "sides": "int (3..1000)",
+                 "angle": "deg (first vertex, default 0)", "connect": "bool (default true)",
+                 "construction": "bool"},
+         required=("center", "radius", "sides"),
+         needs=("sketch_open",))
+def _sketch_polygon_inscribed(context: CommandContext,
+                              params: Dict[str, Any]) -> Dict[str, Any]:
+    result = context.modeller.sketch_polygon(
+        _required(params, "center"),
+        context.length(_required(params, "radius"), "polygon radius"),
+        _required(params, "sides"),
+        inscribed=True,
+        angle_deg=context.angle(params.get("angle", 0.0), "polygon angle"),
+        construction=bool(params.get("construction", False)),
+        connect=bool(params.get("connect", True)),
+    )
+    context.remember_entities({"lines": result["lines"], "points": result["points"]})
+    payload = _polygon_payload(result)
+    payload["center"] = result["center"]
+    return payload
+
+
+@command("sketch.polygon.circumscribed", "cheap",
+         "Draw a regular polygon about its centre with edge midpoints on the radius.",
+         params={"center": "[u,v]", "radius": "mm|expression", "sides": "int (3..1000)",
+                 "angle": "deg (first edge midpoint, default 0)", "connect": "bool (default true)",
+                 "construction": "bool"},
+         required=("center", "radius", "sides"),
+         needs=("sketch_open",))
+def _sketch_polygon_circumscribed(context: CommandContext,
+                                  params: Dict[str, Any]) -> Dict[str, Any]:
+    result = context.modeller.sketch_polygon(
+        _required(params, "center"),
+        context.length(_required(params, "radius"), "polygon radius"),
+        _required(params, "sides"),
+        inscribed=False,
+        angle_deg=context.angle(params.get("angle", 0.0), "polygon angle"),
+        construction=bool(params.get("construction", False)),
+        connect=bool(params.get("connect", True)),
+    )
+    context.remember_entities({"lines": result["lines"], "points": result["points"]})
+    payload = _polygon_payload(result)
+    payload["center"] = result["center"]
+    return payload
+
+
+@command("sketch.polygon.edge", "cheap",
+         "Draw a regular polygon from one edge, turning counter-clockwise.",
+         params={"p0": "[u,v]", "p1": "[u,v]", "sides": "int (3..1000)",
+                 "connect": "bool (default true)", "construction": "bool"},
+         required=("p0", "p1", "sides"),
+         needs=("sketch_open",))
+def _sketch_polygon_edge(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    result = context.modeller.sketch_polygon_edge(
+        _required(params, "p0"),
+        _required(params, "p1"),
+        _required(params, "sides"),
+        construction=bool(params.get("construction", False)),
+        connect=bool(params.get("connect", True)),
+    )
+    context.remember_entities({"lines": result["lines"], "points": result["points"]})
+    payload = _polygon_payload(result)
+    payload["edge_length_mm"] = result.get("edge_length_mm")
+    return payload
+
+
+def _slot_payload(result: Dict[str, Any], centre_key: str) -> Dict[str, Any]:
+    payload: Dict[str, Any] = {
+        "created": {"curves": result["curves"], "points": result["points"],
+                    "constraints": result["constraints"]},
+        "middle": result["middle"],
+        "radius_mm": result["radius_mm"],
+    }
+    payload[centre_key] = result[centre_key]
+    if "sweep_deg" in result:
+        payload["sweep_deg"] = result["sweep_deg"]
+        payload["centreline_radius_mm"] = result["centreline_radius_mm"]
+    return payload
+
+
+def _remember_slot(context: CommandContext, result: Dict[str, Any]) -> None:
+    context.remember_entities({"curves": result["curves"], "points": result["points"]})
+
+
+@command("sketch.slot.center_to_center", "cheap",
+         "Draw a straight slot between its two arc centres.",
+         params={"p0": "[u,v]", "p1": "[u,v]", "width": "mm|expression",
+                 "connect": "bool (default true)", "construction": "bool"},
+         required=("p0", "p1", "width"),
+         needs=("sketch_open",))
+def _sketch_slot_center_to_center(context: CommandContext,
+                                  params: Dict[str, Any]) -> Dict[str, Any]:
+    result = context.modeller.sketch_slot(
+        _required(params, "p0"), _required(params, "p1"),
+        context.length(params.get("width"), "slot width"),
+        construction=bool(params.get("construction", False)),
+        connect=bool(params.get("connect", True)),
+    )
+    _remember_slot(context, result)
+    return _slot_payload(result, "centre_line")
+
+
+@command("sketch.slot.overall", "cheap",
+         "Draw a straight slot given its overall ends (caps included).",
+         params={"p0": "[u,v]", "p1": "[u,v]", "width": "mm|expression",
+                 "connect": "bool (default true)", "construction": "bool"},
+         required=("p0", "p1", "width"),
+         needs=("sketch_open",))
+def _sketch_slot_overall(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    result = context.modeller.sketch_slot_overall(
+        _required(params, "p0"), _required(params, "p1"),
+        context.length(params.get("width"), "slot width"),
+        construction=bool(params.get("construction", False)),
+        connect=bool(params.get("connect", True)),
+    )
+    _remember_slot(context, result)
+    return _slot_payload(result, "centre_line")
+
+
+@command("sketch.slot.center_point", "cheap",
+         "Draw a straight slot from its middle and one arc centre.",
+         params={"center": "[u,v]", "end": "[u,v]", "width": "mm|expression",
+                 "connect": "bool (default true)", "construction": "bool"},
+         required=("center", "end", "width"),
+         needs=("sketch_open",))
+def _sketch_slot_center_point(context: CommandContext,
+                              params: Dict[str, Any]) -> Dict[str, Any]:
+    result = context.modeller.sketch_slot_center_point(
+        _required(params, "center"), _required(params, "end"),
+        context.length(params.get("width"), "slot width"),
+        construction=bool(params.get("construction", False)),
+        connect=bool(params.get("connect", True)),
+    )
+    _remember_slot(context, result)
+    return _slot_payload(result, "centre_line")
+
+
+@command("sketch.slot.arc_three_point", "cheap",
+         "Draw a curved slot from three points on its centre arc.",
+         params={"start": "[u,v]", "through": "[u,v]", "end": "[u,v]",
+                 "width": "mm|expression", "connect": "bool (default true)",
+                 "construction": "bool"},
+         required=("start", "through", "end", "width"),
+         needs=("sketch_open",))
+def _sketch_slot_arc_three_point(context: CommandContext,
+                                 params: Dict[str, Any]) -> Dict[str, Any]:
+    result = context.modeller.sketch_slot_arc_three_point(
+        _required(params, "start"), _required(params, "through"),
+        _required(params, "end"),
+        context.length(params.get("width"), "slot width"),
+        construction=bool(params.get("construction", False)),
+        connect=bool(params.get("connect", True)),
+    )
+    _remember_slot(context, result)
+    return _slot_payload(result, "centre_arc")
+
+
+@command("sketch.slot.arc_center", "cheap",
+         "Draw a counter-clockwise curved slot from its centre arc.",
+         params={"center": "[u,v]", "start": "[u,v]", "end": "[u,v] (direction)",
+                 "sweep": "deg (0..360, instead of end)", "width": "mm|expression",
+                 "connect": "bool (default true)", "construction": "bool"},
+         required=("center", "start", "width"),
+         needs=("sketch_open",))
+def _sketch_slot_arc_center(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    end = params.get("end")
+    sweep = params.get("sweep")
+    if end is None and sweep is None:
+        raise CommandError("sketch.slot.arc_center needs end or sweep")
+    result = context.modeller.sketch_slot_arc_center(
+        _required(params, "center"), _required(params, "start"),
+        end=end,
+        sweep=None if sweep is None else context.angle(sweep, "slot centre-arc sweep"),
+        width_mm=context.length(params.get("width"), "slot width"),
+        construction=bool(params.get("construction", False)),
+        connect=bool(params.get("connect", True)),
+    )
+    _remember_slot(context, result)
+    return _slot_payload(result, "centre_arc")
 
 
 @command("sketch.construction", "cheap",

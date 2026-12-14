@@ -60,6 +60,15 @@ class SmokeCliTests(unittest.TestCase):
         report = self.out / 'smoke_solidworks_wave_a.json'
         self.assertTrue(report.exists())
 
+    def test_wave_b_builds_the_polygon_slot_case(self):
+        result = {'ok': True, 'volume_mm3': 38038.2, 'outputs': {}, 'steps': []}
+        with mock.patch.object(smoke, 'run', return_value=result) as run:
+            code = smoke.main(['--output-dir', str(self.out), '--case', 'wave-b'])
+        self.assertEqual(code, 0)
+        self.assertEqual(run.call_args.kwargs['case'], 'wave-b')
+        report = self.out / 'smoke_solidworks_wave_b.json'
+        self.assertTrue(report.exists())
+
     def test_probe_reports_and_does_not_build(self):
         info = {'solidworks_version': '2026', 'default_part_template': 'C:/t.prtdot'}
         with mock.patch.object(smoke, 'probe', return_value=info) as probe:

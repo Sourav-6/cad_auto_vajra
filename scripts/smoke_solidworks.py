@@ -12,7 +12,9 @@ version) and a matching 64-bit Python with ``pywin32`` installed::
 version without building anything (M0 check). ``--case wave-a`` builds the
 rounded-corner plate that exercises arcs and auto-constrain; a failed volume
 usually means the profile is still open (relations did not weld the corners)
-rather than that the arcs were created wrongly.
+rather than that the arcs were created wrongly. ``--case wave-b`` builds a
+hexagonal plate with a through slot, which exercises polygons, slots, tangency
+and equal relations in one part.
 
 It drives the same MCP tool surface the bridges use:
 
@@ -176,9 +178,82 @@ def run_wave_a(output_dir: Path) -> Dict[str, Any]:
             pass
 
 
+def run_wave_b(output_dir: Path) -> Dict[str, Any]:
+    """Wave B/C: polygon plus slot profile through the real COM calls."""
+    srv = server.SolidWorksServer()
+    report: list = []
+    outputs: Dict[str, str] = {}
+
+    try:
+        call(srv, "new_design", {})
+        call(srv, "batch", {"commands": [
+            {"command": "sketch.create", "params": {"plane": "XY", "name": "HexPlateSketch"}},
+            {"command": "sketch.polygon.inscribed",
+             "params": {"center": [0, 0], "radius": 40, "sides": 6}},
+            {"command": "sketch.solve", "params": {}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "solid.extrude",
+             "params": {"distance": 10, "operation": "new", "name": "HexPlate"}},
+        ]})
+        plate = measure(srv)
+        hex_area = 1.5 * math.sqrt(3.0) * 40.0 ** 2
+        expected_plate = hex_area * 10.0
+        require(close(volume_of(plate), expected_plate, tolerance=0.02),
+                f"hexagonal plate volume {volume_of(plate):.1f} mm3 is not "
+                f"{expected_plate:.1f} mm3 (polygon did not close)")
+
+        call(srv, "batch", {"commands": [
+            {"command": "sketch.create",
+             "params": {"plane": "XY", "offset": 10, "name": "SlotSketch"}},
+            {"command": "sketch.slot.center_to_center",
+             "params": {"p0": [-10, 0], "p1": [10, 0], "width": 12}},
+            {"command": "sketch.solve", "params": {}},
+            {"command": "sketch.finish", "params": {}},
+            {"command": "solid.extrude",
+             "params": {"through_all": True, "operation": "cut",
+                        "direction": "negative", "name": "Slot"}},
+        ]})
+        slotted = measure(srv)
+        slot_area = 20.0 * 12.0 + math.pi * 6.0 ** 2
+        expected_slot = slot_area * 10.0
+        expected_final = expected_plate - expected_slot
+        require(close(volume_of(slotted), expected_final, tolerance=0.02),
+                f"slotted plate volume {volume_of(slotted):.1f} mm3 is not "
+                f"{expected_final:.1f} mm3 (slot arcs or tangency wrong)")
+        step("hex_plate_slotted", {
+            "volume_mm3": volume_of(slotted),
+            "plate_mm3": expected_plate,
+            "slot_mm3": expected_slot,
+        }, report)
+
+        require(call(srv, "validate", {}).get("ok"), "validate rejected the slotted plate")
+        plate_native = output_dir / "SmokeHexPlate.sldprt"
+        plate_step = output_dir / "SmokeHexPlate.step"
+        call(srv, "save", {"path": str(plate_native)})
+        call(srv, "export", {"path": str(plate_step)})
+        outputs["hex_plate_sldprt"] = str(plate_native)
+        outputs["hex_plate_step"] = str(plate_step)
+
+        return {
+            "ok": True,
+            "case": "wave-b",
+            "adapter": api.ADAPTER_VERSION,
+            "volume_mm3": volume_of(slotted),
+            "outputs": outputs,
+            "steps": report,
+        }
+    finally:
+        try:
+            call(srv, "close_design", {})
+        except Exception:
+            pass
+
+
 def run(output_dir: Path, fillet: bool = True, case: str = "all") -> Dict[str, Any]:
     if case == "wave-a":
         return run_wave_a(output_dir)
+    if case == "wave-b":
+        return run_wave_b(output_dir)
 
     srv = server.SolidWorksServer()
     report: list = []
@@ -332,7 +407,7 @@ def main(argv: Optional[list] = None) -> int:
         Path(__file__).resolve().parent.parent / "output" / "smoke_solidworks"))
     parser.add_argument("--no-fillet", action="store_true",
                         help="skip the edge fillet (use when the pick is under review)")
-    parser.add_argument("--case", default="all", choices=("all", "wave-a"),
+    parser.add_argument("--case", default="all", choices=("all", "wave-a", "wave-b"),
                         help="which acceptance part to build (default: the M2 box and plate)")
     parser.add_argument("--probe", action="store_true",
                         help="only report the SolidWorks version and part template, then exit")

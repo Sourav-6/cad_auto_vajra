@@ -752,6 +752,143 @@ class ComAdapterTests(unittest.TestCase):
         self.assertEqual(result['count'], 14)
         self.assertEqual(result['already_related'], 0)
 
+    # -- W1c wave C: polygons and slots -----------------------------------
+    def test_inscribed_hexagon_welds_corners_and_equalises_sides(self):
+        self.doc.create_sketch('XY', 0.0, 'Hexagon')
+        result = self.doc.sketch_polygon([0.0, 0.0], 10.0, 6)
+        self.assertEqual(len(result['lines']), 6)
+        self.assertEqual(result['sides'], 6)
+        # Six corners welded, five sides made equal to the first, and the centre
+        # point connected to the sketch origin because it is drawn on top of it.
+        flags = [call[0] for call in self.com.log.args_for('SketchAddConstraints')]
+        self.assertEqual(flags.count('sgCOINCIDENT'), 7)
+        self.assertEqual(flags.count('sgEQUAL'), 5)
+        self.assertEqual(len(flags), 12)
+        self.assertIn(result['center'], self.doc._entities)
+        # First vertex sits on the X axis; six edges are one 10 mm radius apart.
+        first = self.com.log.args_for('CreateLine')[0]
+        self.assertAlmostEqual(first[0], 0.010, places=9)
+        self.assertAlmostEqual(first[1], 0.0, places=9)
+
+    def test_circumscribed_polygon_puts_edge_midpoint_on_the_radius(self):
+        self.doc.create_sketch('XY', 0.0, 'Circumscribed')
+        result = self.doc.sketch_polygon([0.0, 0.0], 10.0, 4, inscribed=False,
+                                         angle_deg=0.0)
+        self.assertEqual(result['sides'], 4)
+        # A square's vertex radius is 10 / cos(45 deg) = 14.142 mm; the first
+        # edge's midpoint on the X axis means the first vertex is at -45 deg.
+        first = self.com.log.args_for('CreateLine')[0]
+        expected = 10.0 / math.cos(math.pi / 4)
+        self.assertAlmostEqual(first[0], expected / math.sqrt(2) / 1000.0, places=9)
+        self.assertAlmostEqual(first[1], -expected / math.sqrt(2) / 1000.0, places=9)
+
+    def test_polygon_edge_closes_and_turns_a_pentagon(self):
+        self.doc.create_sketch('XY', 0.0, 'Pentagon')
+        self.doc.sketch_polygon_edge([0.0, 0.0], [10.0, 0.0], 5)
+        lines = self.com.log.args_for('CreateLine')
+        self.assertEqual(len(lines), 5)
+        # Each edge is 10 mm long, and the fifth returns to the origin.
+        for line in lines:
+            length = math.hypot(line[3] - line[0], line[4] - line[1])
+            self.assertAlmostEqual(length, 0.010, places=9)
+        self.assertAlmostEqual(lines[-1][3], 0.0, places=9)
+        self.assertAlmostEqual(lines[-1][4], 0.0, places=9)
+
+    def test_polygon_connect_welds_its_first_vertex_to_an_existing_point(self):
+        self.doc.create_sketch('XY', 0.0, 'ConnectPolygon')
+        self.doc.sketch_line([10.0, 10.0], [20.0, 10.0])
+        connected = self.doc.sketch_polygon_edge([20.0, 10.0], [25.0, 10.0], 4)
+        # Four corner welds, three equal sides, and one connect to the line end.
+        self.assertEqual(len(connected['relations']), 8)
+        self.assertEqual(connected['relations'][-1], 'sgCOINCIDENT')
+        flags = [call[0] for call in self.com.log.args_for('SketchAddConstraints')]
+        self.assertEqual(flags.count('sgCOINCIDENT'), 5)
+
+    def test_polygon_connect_false_leaves_the_profile_unwelded(self):
+        self.doc.create_sketch('XY', 0.0, 'NoConnectPolygon')
+        self.doc.sketch_line([10.0, 10.0], [20.0, 10.0])
+        loose = self.doc.sketch_polygon_edge([20.0, 10.0], [25.0, 10.0], 4,
+                                             connect=False)
+        self.assertEqual(len(loose['relations']), 7)
+        flags = [call[0] for call in self.com.log.args_for('SketchAddConstraints')]
+        self.assertEqual(flags.count('sgCOINCIDENT'), 4)
+
+    def test_polygon_refuses_bad_side_counts(self):
+        self.doc.create_sketch('XY', 0.0, 'BadPolygon')
+        with self.assertRaises(api.SolidWorksError):
+            self.doc.sketch_polygon([0.0, 0.0], 10.0, 2)
+        with self.assertRaises(api.SolidWorksError):
+            self.doc.sketch_polygon([0.0, 0.0], 10.0, 6.5)
+
+    def test_straight_slot_rounds_both_ends_outward(self):
+        self.doc.create_sketch('XY', 0.0, 'StraightSlot')
+        result = self.doc.sketch_slot([0.0, 0.0], [20.0, 0.0], 10.0)
+        self.assertEqual(len(result['curves']), 4)
+        self.assertAlmostEqual(result['radius_mm'], 5.0)
+        arcs = self.com.log.args_for('Create3PointArc')
+        self.assertEqual(len(arcs), 2)
+        # Start cap: through (0, 0) - x * 5; end cap: through (20, 0) + x * 5.
+        self.assertAlmostEqual(arcs[0][6], -0.005, places=9)
+        self.assertAlmostEqual(arcs[0][7], 0.0, places=9)
+        self.assertAlmostEqual(arcs[1][6], 0.025, places=9)
+        self.assertAlmostEqual(arcs[1][7], 0.0, places=9)
+        flags = [call[0] for call in self.com.log.args_for('SketchAddConstraints')]
+        # Four corner welds, four tangencies, the midpoint relation, and the
+        # centre line's start welded to the origin it is drawn on.
+        self.assertEqual(flags.count('sgCOINCIDENT'), 5)
+        self.assertEqual(flags.count('sgTANGENT'), 4)
+        self.assertEqual(flags.count('sgMIDPOINT'), 1)
+        # Tangency is applied to the curves that meet, not to their end points:
+        # four tangent pairs (two curve picks each) plus the centre line.
+        segment_picks = [call for call in self.com.log.calls
+                         if call[0] == 'segment.Select4']
+        point_picks = [call for call in self.com.log.calls
+                       if call[0] == 'point.Select4']
+        self.assertEqual(len(segment_picks), 9)
+        self.assertEqual(len(point_picks), 11)
+
+    def test_slot_overall_insets_its_arc_centres_by_half_the_width(self):
+        self.doc.create_sketch('XY', 0.0, 'OverallSlot')
+        self.doc.sketch_slot_overall([0.0, 0.0], [30.0, 0.0], 10.0)
+        arcs = self.com.log.args_for('Create3PointArc')
+        # Start cap start point (5, -5), end cap start point (25, 5) in metres.
+        self.assertAlmostEqual(arcs[0][0], 0.005, places=9)
+        self.assertAlmostEqual(arcs[0][1], -0.005, places=9)
+        self.assertAlmostEqual(arcs[1][0], 0.025, places=9)
+        self.assertAlmostEqual(arcs[1][1], 0.005, places=9)
+
+    def test_curved_slot_builds_outer_and_inner_arcs_about_the_centreline(self):
+        self.doc.create_sketch('XY', 0.0, 'ArcSlot')
+        result = self.doc.sketch_slot_arc_center(
+            [0.0, 0.0], [20.0, 0.0], sweep=90.0, width_mm=6.0
+        )
+        self.assertAlmostEqual(result['centreline_radius_mm'], 20.0)
+        self.assertAlmostEqual(result['sweep_deg'], 90.0)
+        arcs = self.com.log.args_for('Create3PointArc')
+        # outer (23, 0) -> (0, 23), end cap, inner (0, 17) -> (17, 0), start cap
+        self.assertAlmostEqual(arcs[0][0], 0.023, places=9)
+        self.assertAlmostEqual(arcs[0][1], 0.0, places=9)
+        self.assertAlmostEqual(arcs[0][3], 0.0, places=9)
+        self.assertAlmostEqual(arcs[0][4], 0.023, places=9)
+        self.assertAlmostEqual(arcs[2][0], 0.0, places=9)
+        self.assertAlmostEqual(arcs[2][1], 0.017, places=9)
+        self.assertAlmostEqual(arcs[2][3], 0.017, places=9)
+        self.assertAlmostEqual(arcs[2][4], 0.0, places=9)
+        # The construction centre arc is the fifth one, through (20*cos45, 20*sin45).
+        self.assertEqual(len(arcs), 5)
+        self.assertAlmostEqual(arcs[4][6], 0.020 / math.sqrt(2), places=9)
+
+    def test_curved_slot_refuses_a_width_wider_than_its_arc(self):
+        self.doc.create_sketch('XY', 0.0, 'TooWideSlot')
+        with self.assertRaises(api.SolidWorksError):
+            self.doc.sketch_slot_arc_center([0.0, 0.0], [5.0, 0.0], sweep=90.0,
+                                            width_mm=12.0)
+
+    def test_slot_refuses_coincident_centres(self):
+        self.doc.create_sketch('XY', 0.0, 'ZeroSlot')
+        with self.assertRaises(api.SolidWorksError):
+            self.doc.sketch_slot([1.0, 1.0], [1.0, 1.0], 5.0)
+
 
 # ---------------------------------------------------------------------------
 # Translator tests
@@ -839,6 +976,58 @@ class RecordingModeller:
                            construction))
         return {'ellipse': 'e1', 'curves': ['e1', 'l1', 'l2'], 'points': ['p1'],
                 'center': 'p1', 'major_radius_mm': 20.0, 'minor_radius_mm': 10.0}
+
+    def sketch_polygon(self, center, radius, sides, inscribed=True, angle_deg=0.0,
+                       construction=False, connect=True):
+        self.calls.append(('sketch_polygon', center, radius, sides, inscribed,
+                           angle_deg, construction, connect))
+        return {'polygon': ['pg1', 'pg2', 'pg3'], 'lines': ['pg1', 'pg2', 'pg3'],
+                'points': ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'c1'],
+                'vertices': ['p1', 'p3', 'p5'], 'center': 'c1',
+                'relations': ['sgCOINCIDENT'] * 3 + ['sgEQUAL'] * 2, 'sides': sides,
+                'radius_mm': radius}
+
+    def sketch_polygon_edge(self, p0, p1, sides, construction=False, connect=True):
+        self.calls.append(('sketch_polygon_edge', p0, p1, sides, construction, connect))
+        return {'polygon': ['pg1', 'pg2', 'pg3'], 'lines': ['pg1', 'pg2', 'pg3'],
+                'points': ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'],
+                'vertices': ['p1', 'p3', 'p5'],
+                'relations': ['sgCOINCIDENT'] * 3 + ['sgEQUAL'] * 2, 'sides': sides,
+                'edge_length_mm': 10.0}
+
+    def sketch_slot(self, p0, p1, width, construction=False, connect=True):
+        self.calls.append(('sketch_slot', p0, p1, width, construction, connect))
+        return {'curves': ['a1', 'l1', 'a2', 'l2'], 'points': ['p1', 'p2', 'p3', 'p4'],
+                'constraints': ['sgCOINCIDENT'] * 4 + ['sgTANGENT'] * 4 + ['sgMIDPOINT'],
+                'centre_line': 'l3', 'middle': 'p5', 'radius_mm': width / 2.0}
+
+    def sketch_slot_overall(self, p0, p1, width, construction=False, connect=True):
+        self.calls.append(('sketch_slot_overall', p0, p1, width, construction, connect))
+        return self.sketch_slot(p0, p1, width, construction, connect)
+
+    def sketch_slot_center_point(self, center, end, width, construction=False,
+                                 connect=True):
+        self.calls.append(('sketch_slot_center_point', center, end, width, construction,
+                           connect))
+        return self.sketch_slot(center, end, width, construction, connect)
+
+    def sketch_slot_arc_three_point(self, start, through, end, width, construction=False,
+                                    connect=True):
+        self.calls.append(('sketch_slot_arc_three_point', start, through, end, width,
+                           construction, connect))
+        return {'curves': ['a1', 'a2', 'a3', 'a4'], 'points': ['p1', 'p2', 'p3', 'p4'],
+                'constraints': ['sgCOINCIDENT'] * 4 + ['sgTANGENT'] * 4 + ['sgMIDPOINT'],
+                'centre_arc': 'a5', 'middle': 'p5', 'radius_mm': width / 2.0,
+                'centreline_radius_mm': 20.0, 'sweep_deg': 90.0}
+
+    def sketch_slot_arc_center(self, center, start, end=None, sweep=None, width_mm=0.0,
+                               construction=False, connect=True):
+        self.calls.append(('sketch_slot_arc_center', center, start, end, sweep, width_mm,
+                           construction, connect))
+        return {'curves': ['a1', 'a2', 'a3', 'a4'], 'points': ['p1', 'p2', 'p3', 'p4'],
+                'constraints': ['sgCOINCIDENT'] * 4 + ['sgTANGENT'] * 4 + ['sgMIDPOINT'],
+                'centre_arc': 'a5', 'middle': 'p5', 'radius_mm': width_mm / 2.0,
+                'centreline_radius_mm': 20.0, 'sweep_deg': sweep or 90.0}
 
     def set_construction(self, curves, value=None):
         self.calls.append(('set_construction', tuple(curves), value))
@@ -1158,6 +1347,91 @@ class TranslatorTests(unittest.TestCase):
         self.assertAlmostEqual(call[2], 2.0)
         self.assertTrue(result['fully_constrained'])
 
+    # -- W1c wave C: polygons and slots -----------------------------------
+    def test_polygon_commands_resolve_expressions_and_report_created(self):
+        self.run_command('sketch.create', {'plane': 'XY'})
+        self.run_command('parameters.add', {'name': 'R', 'expression': '12 mm'})
+        result = self.run_command('sketch.polygon.inscribed',
+                                  {'center': [0, 0], 'radius': 'R', 'sides': 6,
+                                   'angle': '30 deg'})
+        call = [c for c in self.modeller.calls if c[0] == 'sketch_polygon'][0]
+        self.assertEqual(call[2], 12.0)
+        self.assertEqual(call[3], 6)
+        self.assertTrue(call[4])
+        self.assertAlmostEqual(call[5], 30.0)
+        self.assertFalse(call[6])
+        self.assertTrue(call[7])
+        self.assertEqual(result['created']['curves'], ['pg1', 'pg2', 'pg3'])
+        self.assertEqual(result['created']['constraints'],
+                         ['sgCOINCIDENT'] * 3 + ['sgEQUAL'] * 2)
+        self.assertEqual(result['center'], 'c1')
+
+        circumscribed = self.run_command('sketch.polygon.circumscribed',
+                                         {'center': [0, 0], 'radius': 12, 'sides': 4})
+        call = [c for c in self.modeller.calls if c[0] == 'sketch_polygon'][-1]
+        self.assertFalse(call[4])
+        self.assertEqual(circumscribed['center'], 'c1')
+
+    def test_polygon_edge_needs_both_ends(self):
+        self.run_command('sketch.create', {'plane': 'XY'})
+        with self.assertRaises(commands.CommandError):
+            self.run_command('sketch.polygon.edge', {'p0': [0, 0], 'sides': 5})
+
+    def test_polygon_edge_forwards_connect(self):
+        self.run_command('sketch.create', {'plane': 'XY'})
+        self.run_command('sketch.polygon.edge',
+                         {'p0': [10, 10], 'p1': [20, 10], 'sides': 5,
+                          'connect': False})
+        call = [c for c in self.modeller.calls if c[0] == 'sketch_polygon_edge'][-1]
+        self.assertFalse(call[4])
+        self.assertFalse(call[5])
+
+    def test_slot_commands_report_the_centre_line_or_arc(self):
+        self.run_command('sketch.create', {'plane': 'XY'})
+        straight = self.run_command('sketch.slot.center_to_center',
+                                    {'p0': [0, 0], 'p1': [20, 0], 'width': '10 mm'})
+        call = [c for c in self.modeller.calls if c[0] == 'sketch_slot'][0]
+        self.assertEqual(call[3], 10.0)
+        self.assertFalse(call[4])
+        self.assertTrue(call[5])
+        self.assertEqual(straight['centre_line'], 'l3')
+        self.assertEqual(straight['middle'], 'p5')
+        self.assertEqual(straight['created']['curves'], ['a1', 'l1', 'a2', 'l2'])
+        self.assertEqual(straight['created']['constraints'][-1], 'sgMIDPOINT')
+
+        self.run_command('sketch.slot.overall',
+                         {'p0': [0, 0], 'p1': [30, 0], 'width': 10, 'connect': False})
+        call = [c for c in self.modeller.calls if c[0] == 'sketch_slot_overall'][0]
+        self.assertEqual(call[1:3], ([0, 0], [30, 0]))
+        self.assertFalse(call[5])
+
+        self.run_command('sketch.slot.center_point',
+                         {'center': [0, 0], 'end': [10, 0], 'width': 8})
+        call = [c for c in self.modeller.calls if c[0] == 'sketch_slot_center_point'][0]
+        self.assertEqual(call[1:3], ([0, 0], [10, 0]))
+
+        curved = self.run_command('sketch.slot.arc_three_point',
+                                  {'start': [20, 0], 'through': [0.0, 21.0],
+                                   'end': [0, 20], 'width': 6})
+        call = [c for c in self.modeller.calls if c[0] == 'sketch_slot_arc_three_point'][0]
+        self.assertEqual(call[4], 6.0)
+        self.assertEqual(curved['centre_arc'], 'a5')
+        self.assertEqual(curved['sweep_deg'], 90.0)
+
+        swept = self.run_command('sketch.slot.arc_center',
+                                 {'center': [0, 0], 'start': [20, 0], 'sweep': '90 deg',
+                                  'width': '6 mm'})
+        call = [c for c in self.modeller.calls if c[0] == 'sketch_slot_arc_center'][0]
+        self.assertAlmostEqual(call[4], 90.0)
+        self.assertEqual(call[5], 6.0)
+        self.assertEqual(swept['centreline_radius_mm'], 20.0)
+
+    def test_slot_arc_center_needs_end_or_sweep(self):
+        self.run_command('sketch.create', {'plane': 'XY'})
+        with self.assertRaises(commands.CommandError):
+            self.run_command('sketch.slot.arc_center',
+                             {'center': [0, 0], 'start': [20, 0], 'width': 6})
+
 
 # ---------------------------------------------------------------------------
 # MCP server tests
@@ -1240,7 +1514,7 @@ class McpServerTests(unittest.TestCase):
                            'params': {}})['result']['serverInfo']
         self.assertEqual(info['kernel'], 'solidworks')
         manifest = info['capabilities']
-        self.assertEqual(manifest['manifest_version'], 3)
+        self.assertEqual(manifest['manifest_version'], 4)
         self.assertEqual(manifest['command_count'], len(commands.supported_command_ids()))
         self.assertIn('solid.extrude', manifest['commands'])
         self.assertEqual(manifest['tiers'], ['cheap'])

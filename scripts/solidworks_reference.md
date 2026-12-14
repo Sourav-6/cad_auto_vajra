@@ -56,6 +56,14 @@ calls are rejected.
 | `sketch.rectangle.three_point` | `p0`, `p1`, `p2`, `construction?` |
 | `sketch.rectangle.rounded` | `p0`, `p1`, `radius`, `construction?` |
 | `sketch.ellipse` | `center`, `major`, `minor` xor `minor_radius`, `axes?`, `construction?` |
+| `sketch.polygon.inscribed` | `center`, `radius` (to vertices), `sides` (3–1000), `angle?`, `connect?` (default true), `construction?` |
+| `sketch.polygon.circumscribed` | `center`, `radius` (to edge midpoints), `sides`, `angle?`, `connect?`, `construction?` |
+| `sketch.polygon.edge` | `p0`, `p1` (one edge), `sides`, `connect?`, `construction?` |
+| `sketch.slot.center_to_center` | `p0`, `p1` (arc centres), `width`, `connect?`, `construction?` |
+| `sketch.slot.overall` | `p0`, `p1` (overall ends), `width`, `connect?`, `construction?` |
+| `sketch.slot.center_point` | `center`, `end` (one arc centre), `width`, `connect?`, `construction?` |
+| `sketch.slot.arc_three_point` | `start`, `through`, `end` (on the centre arc), `width`, `connect?`, `construction?` |
+| `sketch.slot.arc_center` | `center`, `start`, `end` (direction) xor `sweep` (0–360), `width`, `connect?`, `construction?` |
 | `sketch.point` | `point` |
 | `sketch.construction` | `curves` (id or list), `value?` (toggles when omitted) |
 | `sketch.centerline` | `curves` (line ids), `value?` |
@@ -96,6 +104,17 @@ explicit `sketch.constraint.*` call that SolidWorks rejects fails with the
 relation flag in the message. `sketch.constraint.fix` cannot unfix
 (`fixed: false` is `review_required`), and `sketch.auto_constrain` requires
 `dimensions: false` because this adapter does not solve for driving dimensions.
+
+Polygons and slots weld their own corners before they return: a polygon adds a
+coincident relation per corner and makes every side equal to the first; a slot
+adds four coincident and four tangent relations plus a midpoint relation on its
+construction centre line (or centre arc). Tangency is applied to the curves that
+meet, never to their end points. With `connect` (the default) every new point
+drawn on top of a point already in the sketch — the origin included — also gets
+a coincident relation, so a polygon edge that starts on an existing line end
+stays welded; `connect: false` leaves those points loose. `width` sizes the
+geometry directly; the driven dimension is a separate `sketch.dimension` call,
+as for circles and lines.
 
 `sketch.draw.dimensioned` dimensions are driven by role:
 
@@ -202,6 +221,43 @@ corners; report that instead of approximating the shape with a plain
 rectangle.
 
 Then `measure {}` and check volume, bbox and `closed`.
+
+## Worked example: hexagonal plate with a through slot (wave B)
+
+A regular hexagon with circumradius 40 has area `1.5·√3·40² = 4,156.92 mm²`;
+at 10 mm thick that is **41,569.22 mm³**. A 12 mm wide slot between arc centres
+at `x = ±10` removes `(20·12 + π·6²)·10 = 3,530.97 mm³`, leaving
+**38,038.25 mm³**.
+
+```json
+{"commands": [
+  {"command": "sketch.create", "params": {"plane": "XY", "name": "HexPlateSketch"}},
+  {"command": "sketch.polygon.inscribed",
+   "params": {"center": [0, 0], "radius": 40, "sides": 6}},
+  {"command": "sketch.solve", "params": {}},
+  {"command": "sketch.finish", "params": {}},
+  {"command": "solid.extrude", "params": {"distance": 10, "operation": "new", "name": "HexPlate"}}
+]}
+```
+
+```json
+{"commands": [
+  {"command": "sketch.create", "params": {"plane": "XY", "offset": 10, "name": "SlotSketch"}},
+  {"command": "sketch.slot.center_to_center",
+   "params": {"p0": [-10, 0], "p1": [10, 0], "width": 12}},
+  {"command": "sketch.solve", "params": {}},
+  {"command": "sketch.finish", "params": {}},
+  {"command": "solid.extrude", "params": {"through_all": true, "operation": "cut",
+                                          "direction": "negative", "name": "Slot"}}
+]}
+```
+
+The polygon adds 6 corner coincidences and 5 equal relations, plus the connect
+relation that welds its centre point to the origin; the slot adds 4 coincident,
+4 tangent and 1 midpoint relation, plus one connect relation because its middle
+point lands on the origin. A volume short of the expected value means one of
+those welds was rejected or a slot cap was drawn on the wrong side: read the
+failing relation flag from the error and report it.
 
 ## Failure messages and what to do
 

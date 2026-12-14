@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-ADAPTER_VERSION = "0.3.0"
+ADAPTER_VERSION = "0.4.0"
 KERNEL = "solidworks"
 
 # SolidWorks enumerations used by this adapter (values from swconst).
@@ -578,6 +578,59 @@ def arc_end_from_sweep(center: Sequence[float], start: Sequence[float], sweep_de
     a0 = math.atan2(sy - cy, sx - cx)
     a1 = a0 + math.radians(float(sweep_deg))
     return (cx + radius * math.cos(a1), cy + radius * math.sin(a1))
+
+
+def _unit_vector(p0: Sequence[float], p1: Sequence[float],
+                 what: str = "points") -> Tuple[float, float]:
+    """Unit vector from ``p0`` to ``p1``; refuses coincident points."""
+    du = float(p1[0]) - float(p0[0])
+    dv = float(p1[1]) - float(p0[1])
+    length = math.hypot(du, dv)
+    if length <= 1e-9:
+        raise SolidWorksError(f"the {what} must be distinct")
+    return du / length, dv / length
+
+
+def _polar(center: Sequence[float], radius: float, angle: float
+           ) -> Tuple[float, float]:
+    return (float(center[0]) + radius * math.cos(angle),
+            float(center[1]) + radius * math.sin(angle))
+
+
+def choose_arc_direction(center: Sequence[float], start: Sequence[float],
+                         end: Sequence[float], prefer: Sequence[float]
+                         ) -> Tuple[bool, Tuple[float, float]]:
+    """Pick the clockwise flag whose arc passes nearest ``prefer``.
+
+    Returns ``(clockwise, through_point)`` for the half of the circle that the
+    caller means, which is how slot caps are oriented away from the slot body.
+    """
+    best: Optional[Tuple[float, bool, Tuple[float, float]]] = None
+    for clockwise in (False, True):
+        through, _radius, _sweep, _centre = arc_through_point(
+            center, start, end, clockwise
+        )
+        distance = math.hypot(float(through[0]) - float(prefer[0]),
+                              float(through[1]) - float(prefer[1]))
+        if best is None or distance < best[0]:
+            best = (distance, clockwise, through)
+    assert best is not None
+    return best[1], best[2]
+
+
+def arc_sweep_through(center: Sequence[float], start: Sequence[float],
+                      end: Sequence[float], through: Sequence[float]) -> float:
+    """Signed sweep in degrees from start to end that passes through ``through``."""
+    cx, cy = float(center[0]), float(center[1])
+    a0 = math.atan2(float(start[1]) - cy, float(start[0]) - cx)
+    a1 = math.atan2(float(end[1]) - cy, float(end[0]) - cx)
+    am = math.atan2(float(through[1]) - cy, float(through[0]) - cx)
+    ccw = (a1 - a0) % (2.0 * math.pi)
+    if ccw <= 1e-12:
+        ccw = 2.0 * math.pi
+    travelled = (am - a0) % (2.0 * math.pi)
+    sweep = ccw if travelled <= ccw + 1e-9 else ccw - 2.0 * math.pi
+    return math.degrees(sweep)
 
 
 @dataclass
@@ -1248,6 +1301,372 @@ class SolidWorksDocument:
             "major_radius_mm": major_radius,
             "minor_radius_mm": minor_radius,
         }
+
+    # -- regular polygons --------------------------------------------------
+    @staticmethod
+    def _side_count(sides: Any) -> int:
+        try:
+            value = float(sides)
+        except (TypeError, ValueError):
+            value = -1.0
+        count = int(value)
+        if count != value or count < 3 or count > 1000:
+            raise SolidWorksError("a polygon needs a whole number of sides from 3 to 1000")
+        return count
+
+    def _polygon_edges(self, vertices: Sequence[Sequence[float]],
+                       construction: bool, connect: bool = True,
+                       snapshot: Optional[Dict[str, Tuple[float, float]]] = None,
+                       ) -> Dict[str, Any]:
+        """Draw a closed chain through ``vertices`` and weld its corners."""
+        count = len(vertices)
+        lines: List[str] = []
+        starts: List[str] = []
+        ends: List[str] = []
+        for index in range(count):
+            drawn = self.sketch_line(vertices[index], vertices[(index + 1) % count],
+                                     construction)
+            lines.append(drawn["line"])
+            starts.append(drawn["points"][0])
+            ends.append(drawn["points"][1])
+        relations: List[str] = []
+        for index in range(count):
+            relation = self.add_constraint(
+                "coincident", [ends[index], starts[(index + 1) % count]]
+            )
+            relations.append(relation["solidworks"])
+        for index in range(1, count):
+            relation = self.add_constraint("equal", [lines[0], lines[index]])
+            relations.append(relation["solidworks"])
+        if connect and snapshot is not None:
+            relations.extend(self._connect_points(starts, snapshot))
+        return {"lines": lines, "points": starts + ends, "relations": relations}
+
+    # -- connect -----------------------------------------------------------
+    def _point_snapshot(self) -> Dict[str, Tuple[float, float]]:
+        """Coordinates of every point already in the sketch, the origin included."""
+        snapshot: Dict[str, Tuple[float, float]] = {"origin": (0.0, 0.0)}
+        for entity_id, entity in self._entities.items():
+            if entity.kind == "point":
+                snapshot[entity_id] = (float(entity.u), float(entity.v))
+        return snapshot
+
+    def _connect_points(self, point_ids: Sequence[str],
+                        snapshot: Dict[str, Tuple[float, float]],
+                        tolerance_mm: float = 1e-6) -> List[str]:
+        """Weld new points that landed on a point already in the sketch.
+
+        This is the ``connect`` behaviour of the sketch tools: a new point that
+        is drawn on top of an existing point (the origin included) gets a
+        coincident relation, so the profile stays welded when a dimension moves.
+        ``snapshot`` is taken before the new entities were created, so the new
+        profile's own points are never welded to each other here.
+        """
+        relations: List[str] = []
+        for point_id in point_ids:
+            entity = self._entities.get(str(point_id))
+            if entity is None or entity.kind != "point":
+                continue
+            for other_id, (other_u, other_v) in snapshot.items():
+                if (abs(entity.u - other_u) <= tolerance_mm
+                        and abs(entity.v - other_v) <= tolerance_mm):
+                    relations.append(
+                        self.add_constraint("coincident", [entity.id, other_id])["solidworks"]
+                    )
+                    break
+        return relations
+
+    def sketch_polygon(self, center: Sequence[float], radius_mm: float, sides: int,
+                       inscribed: bool = True, angle_deg: float = 0.0,
+                       construction: bool = False,
+                       connect: bool = True) -> Dict[str, Any]:
+        """Draw a regular polygon about ``center``; ``radius`` is to its vertices
+        when inscribed, or to its edge midpoints when circumscribed."""
+        self._require_sketch()
+        count = self._side_count(sides)
+        radius = float(radius_mm)
+        if radius <= 0:
+            raise SolidWorksError("a polygon needs a radius greater than zero")
+        snapshot = self._point_snapshot() if connect else None
+        vertex_radius = radius if inscribed else radius / math.cos(math.pi / count)
+        angle = math.radians(float(angle_deg))
+        if not inscribed:
+            # Vertices sit half a step either side of the first edge midpoint, so
+            # the edge midpoint lands on ``angle`` as the circumscribed tool does.
+            angle -= math.pi / count
+        cu, cv = float(center[0]), float(center[1])
+        vertices = [
+            _polar((cu, cv), vertex_radius, angle + 2.0 * math.pi * index / count)
+            for index in range(count)
+        ]
+        chain = self._polygon_edges(vertices, construction, connect, snapshot)
+        center_id = self.sketch_point((cu, cv))["point"]
+        relations = chain["relations"]
+        if connect and snapshot is not None:
+            relations = relations + self._connect_points([center_id], snapshot)
+        return {
+            "polygon": chain["lines"],
+            "lines": chain["lines"],
+            "points": chain["points"] + [center_id],
+            "vertices": chain["points"][:count],
+            "center": center_id,
+            "relations": relations,
+            "sides": count,
+            "radius_mm": vertex_radius,
+            "inscribed": bool(inscribed),
+        }
+
+    def sketch_polygon_edge(self, p0: Sequence[float], p1: Sequence[float], sides: int,
+                            construction: bool = False,
+                            connect: bool = True) -> Dict[str, Any]:
+        """Draw a regular polygon from one edge, counter-clockwise from ``p0``."""
+        self._require_sketch()
+        count = self._side_count(sides)
+        snapshot = self._point_snapshot() if connect else None
+        du, dv = _unit_vector(p0, p1, "edge ends")
+        length = math.hypot(float(p1[0]) - float(p0[0]), float(p1[1]) - float(p0[1]))
+        step = 2.0 * math.pi / count
+        vertices = []
+        u, v = float(p0[0]), float(p0[1])
+        dx, dy = du * length, dv * length
+        for _index in range(count):
+            vertices.append((u, v))
+            u += dx
+            v += dy
+            dx, dy = (dx * math.cos(step) - dy * math.sin(step),
+                      dx * math.sin(step) + dy * math.cos(step))
+        chain = self._polygon_edges(vertices, construction, connect, snapshot)
+        return {
+            "polygon": chain["lines"],
+            "lines": chain["lines"],
+            "points": chain["points"],
+            "vertices": chain["points"][:count],
+            "relations": chain["relations"],
+            "sides": count,
+            "edge_length_mm": length,
+        }
+
+    # -- slots -------------------------------------------------------------
+    def _weld(self, corners: Sequence[Tuple[str, str]],
+              tangencies: Sequence[Tuple[str, str]]) -> List[str]:
+        """Weld slot corners with coincident relations and curve joins tangent.
+
+        Coincidence acts on the shared end points; tangency acts on the curves
+        that meet there, because SolidWorks rejects a tangent relation between
+        two points.
+        """
+        relations: List[str] = []
+        for first, second in corners:
+            relation = self.add_constraint("coincident", [first, second])
+            relations.append(relation["solidworks"])
+        for first, second in tangencies:
+            relation = self.add_constraint("tangent", [first, second])
+            relations.append(relation["solidworks"])
+        return relations
+
+    def _slot_along_line(self, p0: Sequence[float], p1: Sequence[float],
+                         width_mm: float, construction: bool,
+                         connect: bool = True) -> Dict[str, Any]:
+        radius = float(width_mm) / 2.0
+        if radius <= 0:
+            raise SolidWorksError("a slot needs a width greater than zero")
+        length = math.hypot(float(p1[0]) - float(p0[0]), float(p1[1]) - float(p0[1]))
+        if length <= 1e-9:
+            raise SolidWorksError("a slot's two arc centres must be distinct")
+        snapshot = self._point_snapshot() if connect else None
+        dx, dy = _unit_vector(p0, p1, "slot arc centres")
+        nx, ny = -dy, dx
+        a = (float(p0[0]) + nx * radius, float(p0[1]) + ny * radius)
+        b = (float(p0[0]) - nx * radius, float(p0[1]) - ny * radius)
+        c = (float(p1[0]) - nx * radius, float(p1[1]) - ny * radius)
+        d = (float(p1[0]) + nx * radius, float(p1[1]) + ny * radius)
+        start_cap_cw, _ = choose_arc_direction(
+            p0, b, a, (float(p0[0]) - dx * radius, float(p0[1]) - dy * radius)
+        )
+        end_cap_cw, _ = choose_arc_direction(
+            p1, d, c, (float(p1[0]) + dx * radius, float(p1[1]) + dy * radius)
+        )
+        start_cap = self.sketch_arc_center(p0, b, a, clockwise=start_cap_cw,
+                                           construction=construction)
+        first_side = self.sketch_line(a, d, construction)
+        end_cap = self.sketch_arc_center(p1, d, c, clockwise=end_cap_cw,
+                                         construction=construction)
+        second_side = self.sketch_line(c, b, construction)
+        relations = self._weld(
+            [(start_cap["points"][2], first_side["points"][0]),
+             (first_side["points"][1], end_cap["points"][1]),
+             (end_cap["points"][2], second_side["points"][0]),
+             (second_side["points"][1], start_cap["points"][1])],
+            [(start_cap["arc"], first_side["line"]),
+             (first_side["line"], end_cap["arc"]),
+             (end_cap["arc"], second_side["line"]),
+             (second_side["line"], start_cap["arc"])],
+        )
+        centre = self.sketch_line(p0, p1, True)
+        centre_line = centre["line"]
+        middle = self.sketch_point(((float(p0[0]) + float(p1[0])) / 2.0,
+                                    (float(p0[1]) + float(p1[1])) / 2.0))["point"]
+        relations.append(
+            self.add_constraint("midpoint", [middle, centre_line])["solidworks"]
+        )
+        if connect and snapshot is not None:
+            relations.extend(self._connect_points(
+                [start_cap["points"][1], start_cap["points"][2],
+                 end_cap["points"][1], end_cap["points"][2],
+                 centre["points"][0], centre["points"][1], middle],
+                snapshot,
+            ))
+        return {
+            "curves": [start_cap["arc"], first_side["line"],
+                       end_cap["arc"], second_side["line"]],
+            "points": [start_cap["points"][1], start_cap["points"][2],
+                       end_cap["points"][1], end_cap["points"][2], middle],
+            "constraints": relations,
+            "centre_line": centre_line,
+            "middle": middle,
+            "radius_mm": radius,
+            "arc_centres": [p0, p1],
+        }
+
+    def sketch_slot(self, p0: Sequence[float], p1: Sequence[float], width_mm: float,
+                    construction: bool = False,
+                    connect: bool = True) -> Dict[str, Any]:
+        """Draw a straight slot between the two arc centres."""
+        return self._slot_along_line(p0, p1, width_mm, construction, connect)
+
+    def sketch_slot_overall(self, p0: Sequence[float], p1: Sequence[float],
+                            width_mm: float, construction: bool = False,
+                            connect: bool = True) -> Dict[str, Any]:
+        """Draw a straight slot given its overall ends (caps included)."""
+        radius = float(width_mm) / 2.0
+        if radius <= 0:
+            raise SolidWorksError("a slot needs a width greater than zero")
+        dx, dy = _unit_vector(p0, p1, "slot overall ends")
+        c0 = (float(p0[0]) + dx * radius, float(p0[1]) + dy * radius)
+        c1 = (float(p1[0]) - dx * radius, float(p1[1]) - dy * radius)
+        return self._slot_along_line(c0, c1, width_mm, construction, connect)
+
+    def sketch_slot_center_point(self, center: Sequence[float], end: Sequence[float],
+                                 width_mm: float,
+                                 construction: bool = False,
+                                 connect: bool = True) -> Dict[str, Any]:
+        """Draw a straight slot from its middle and one arc centre."""
+        other = (2.0 * float(center[0]) - float(end[0]),
+                 2.0 * float(center[1]) - float(end[1]))
+        return self._slot_along_line(other, end, width_mm, construction, connect)
+
+    def _slot_on_arc(self, center: Sequence[float], radius_mm: float,
+                     start_angle: float, sweep_rad: float, width_mm: float,
+                     construction: bool, connect: bool = True) -> Dict[str, Any]:
+        radius = float(radius_mm)
+        half = float(width_mm) / 2.0
+        if half <= 0:
+            raise SolidWorksError("a slot needs a width greater than zero")
+        if abs(sweep_rad) <= 1e-9 or abs(sweep_rad) >= 2.0 * math.pi - 1e-9:
+            raise SolidWorksError("a slot's centre arc must sweep less than a full turn")
+        if radius - half <= 1e-9:
+            raise SolidWorksError(
+                "the slot width is not smaller than twice its centre-arc radius"
+            )
+        cu, cv = float(center[0]), float(center[1])
+        end_angle = start_angle + sweep_rad
+        middle_angle = start_angle + sweep_rad / 2.0
+        sign = 1.0 if sweep_rad > 0 else -1.0
+        snapshot = self._point_snapshot() if connect else None
+
+        def point(angle: float, offset: float) -> Tuple[float, float]:
+            return _polar((cu, cv), radius + offset, angle)
+
+        start = point(start_angle, 0.0)
+        end = point(end_angle, 0.0)
+        start_out, start_in = point(start_angle, half), point(start_angle, -half)
+        end_out, end_in = point(end_angle, half), point(end_angle, -half)
+        start_tangent = (-math.sin(start_angle) * sign, math.cos(start_angle) * sign)
+        end_tangent = (-math.sin(end_angle) * sign, math.cos(end_angle) * sign)
+        start_cap_through = (start[0] - start_tangent[0] * half,
+                             start[1] - start_tangent[1] * half)
+        end_cap_through = (end[0] + end_tangent[0] * half,
+                           end[1] + end_tangent[1] * half)
+
+        outer = self.sketch_arc_three_point(
+            start_out, end_out, point(middle_angle, half), construction
+        )
+        end_cap = self.sketch_arc_three_point(
+            end_out, end_in, end_cap_through, construction
+        )
+        inner = self.sketch_arc_three_point(
+            end_in, start_in, point(middle_angle, -half), construction
+        )
+        start_cap = self.sketch_arc_three_point(
+            start_in, start_out, start_cap_through, construction
+        )
+        relations = self._weld(
+            [(outer["points"][2], end_cap["points"][1]),
+             (end_cap["points"][2], inner["points"][1]),
+             (inner["points"][2], start_cap["points"][1]),
+             (start_cap["points"][2], outer["points"][1])],
+            [(outer["arc"], end_cap["arc"]),
+             (end_cap["arc"], inner["arc"]),
+             (inner["arc"], start_cap["arc"]),
+             (start_cap["arc"], outer["arc"])],
+        )
+        centre_arc = self.sketch_arc_three_point(
+            start, end, point(middle_angle, 0.0), True
+        )
+        middle = self.sketch_point(point(middle_angle, 0.0))["point"]
+        relations.append(
+            self.add_constraint("midpoint", [middle, centre_arc["arc"]])["solidworks"]
+        )
+        if connect and snapshot is not None:
+            relations.extend(self._connect_points(
+                [outer["points"][1], outer["points"][2],
+                 inner["points"][1], inner["points"][2],
+                 centre_arc["points"][1], centre_arc["points"][2], middle],
+                snapshot,
+            ))
+        return {
+            "curves": [outer["arc"], end_cap["arc"], inner["arc"], start_cap["arc"]],
+            "points": [start_out, end_out, end_in, start_in, middle],
+            "constraints": relations,
+            "centre_arc": centre_arc["arc"],
+            "middle": middle,
+            "radius_mm": half,
+            "centreline_radius_mm": radius,
+            "sweep_deg": math.degrees(sweep_rad),
+        }
+
+    def sketch_slot_arc_three_point(self, start: Sequence[float], through: Sequence[float],
+                                    end: Sequence[float], width_mm: float,
+                                    construction: bool = False,
+                                    connect: bool = True) -> Dict[str, Any]:
+        """Draw a curved slot from three points on its centre arc."""
+        centre, radius = circumcircle(start, through, end)
+        a0 = math.atan2(float(start[1]) - centre[1], float(start[0]) - centre[0])
+        sweep = math.radians(arc_sweep_through(centre, start, end, through))
+        return self._slot_on_arc(centre, radius, a0, sweep, width_mm, construction, connect)
+
+    def sketch_slot_arc_center(self, center: Sequence[float], start: Sequence[float],
+                               end: Optional[Sequence[float]] = None,
+                               sweep: Optional[float] = None, width_mm: float = 0.0,
+                               construction: bool = False,
+                               connect: bool = True) -> Dict[str, Any]:
+        """Draw a curved slot from its centre arc's centre, start and end (or sweep)."""
+        cu, cv = float(center[0]), float(center[1])
+        radius = math.hypot(float(start[0]) - cu, float(start[1]) - cv)
+        if radius <= 1e-9:
+            raise SolidWorksError("a slot's centre-arc start must not sit on its centre")
+        a0 = math.atan2(float(start[1]) - cv, float(start[0]) - cu)
+        if sweep is not None:
+            sweep_deg = float(sweep)
+        elif end is not None:
+            a1 = math.atan2(float(end[1]) - cv, float(end[0]) - cu)
+            sweep_deg = math.degrees((a1 - a0) % (2.0 * math.pi))
+        else:
+            raise SolidWorksError("a curved slot needs an end direction or a sweep")
+        if sweep_deg <= 0:
+            raise SolidWorksError("a curved slot's centre arc sweeps counter-clockwise (0..360)")
+        return self._slot_on_arc(center, radius, a0, math.radians(sweep_deg),
+                                 width_mm, construction, connect)
 
     # -- curve flags and deletion ------------------------------------------
     def set_construction(self, entity_ids: Sequence[str],

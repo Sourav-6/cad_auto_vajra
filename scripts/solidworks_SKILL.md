@@ -37,6 +37,9 @@ Sketches: `sketch.create`, `sketch.line`, `sketch.circle.center`,
 `sketch.rectangle.two_point`, `sketch.rectangle.center`,
 `sketch.rectangle.three_point`, `sketch.rectangle.rounded`, `sketch.arc.center_point`,
 `sketch.arc.three_point`, `sketch.ellipse`, `sketch.point`,
+`sketch.polygon.inscribed`, `sketch.polygon.circumscribed`, `sketch.polygon.edge`,
+`sketch.slot.center_to_center`, `sketch.slot.overall`, `sketch.slot.center_point`,
+`sketch.slot.arc_three_point`, `sketch.slot.arc_center`,
 `sketch.construction`, `sketch.centerline`, `sketch.delete`,
 `sketch.constraint.horizontal_vertical`, `sketch.constraint.coincident`,
 `sketch.constraint.tangent`, `sketch.constraint.equal`,
@@ -55,6 +58,33 @@ surfaces, freeform, reference geometry, splines, offset/project/trim/move)
 fail with `... is not supported by the SolidWorks backend` and are marked
 `review_required`. Never substitute a rough box for a feature the drawings
 require: report the gap instead.
+
+## Polygons and slots
+
+- `sketch.polygon.inscribed` takes `center`, `radius` (to the vertices) and
+  `sides` (3–1000); `sketch.polygon.circumscribed` measures `radius` to the edge
+  midpoints instead. `angle` turns the first vertex (inscribed) or the first
+  edge midpoint (circumscribed) away from +u.
+- `sketch.polygon.edge` takes one edge `p0`–`p1` and `sides`, and turns
+  counter-clockwise. All three weld their corners and make every side equal to
+  the first; a `construction: true` polygon is reference geometry only.
+- Every polygon and slot takes `connect` (default `true`): a new point drawn on
+  top of one already in the sketch, or on the origin, is made coincident with
+  it, so a profile that starts on an existing line end stays welded. Set
+  `connect: false` to leave the new points loose.
+- Straight slots: `sketch.slot.center_to_center` takes the two arc centres,
+  `sketch.slot.overall` takes the outer ends (caps included), and
+  `sketch.slot.center_point` takes the slot middle and one arc centre. Each
+  needs `width` and returns a construction `centre_line` and the `middle` point.
+- Curved slots: `sketch.slot.arc_three_point` takes `start`, `through`, `end` on
+  the centre arc; `sketch.slot.arc_center` takes the centre, a start point and
+  either an `end` direction or a counter-clockwise `sweep` (0–360). Both return
+  the construction `centre_arc` and `middle`.
+- Slots weld their four joins and add tangent relations, so the outline stays
+  closed when a dimension changes. `width` sizes the geometry now; add a driven
+  `sketch.dimension` afterwards if the drawing dimension must track a parameter.
+- A slot whose width is not smaller than twice its centre-arc radius is refused
+  rather than approximated.
 
 ## Reliable sketch workflow
 
