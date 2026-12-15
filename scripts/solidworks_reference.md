@@ -127,8 +127,16 @@ as for circles and lines.
 | Command | Params |
 | --- | --- |
 | `solid.extrude` | `distance` or `through_all: true`, `operation` (`new`/`join`/`cut`/`auto`), `direction` (`positive`/`negative`/`symmetric`), `name?` |
+| `solid.revolve` | `angle` (deg, default 360), `axis` (name or `{edge:[x,y,z]}`), `operation?`, `name?` |
 | `solid.fillet` | `edges` (world points `[x,y,z]`), `radius`, `name?` |
 | `solid.chamfer` | `edges` (world points `[x,y,z]`), `distance`, `name?` |
+| `solid.mirror` | `plane`, `features?`, `bodies?`, `name?` |
+| `solid.combine` | `operation` (`add`/`subtract`/`intersect`), `bodies?`, `name?` |
+| `solid.pattern.rectangular` | `features`, `dir1`, `spacing1`, `count1`, optional `dir2/spacing2/count2`, `name?` |
+| `solid.pattern.circular` | `features`, `axis`, `count`, `angle?`, `name?` |
+| `construct.plane.offset` | `plane`, `offset`, `name?`, `reverse?` |
+| `construct.axis.points` | `point1:[x,y,z]`, `point2:[x,y,z]`, `name?` |
+| `construct.point` | `point:[x,y,z]`, `name?` |
 
 `new` makes a separate body; `join` merges with the part; `cut` removes
 material; `auto` cuts when the sketch is on a face of the existing solid.

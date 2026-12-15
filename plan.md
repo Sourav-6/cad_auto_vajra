@@ -470,6 +470,11 @@ The box proves the protocol; the plate proves sketch → extrude → cut → fil
 equire_fully_constrained to fail when the sketch is not dof 0.
 - [ ] W2 prismatic suite: revolve, hole types (Hole Wizard), chamfer, shell, patterns, mirror,
       draft, combine intersect, reference geometry.
+  - [x] W2a (fake-COM, 2026-12-15): `solid.revolve`, `solid.mirror` (features/bodies), `solid.combine`,
+        `solid.pattern.rectangular` (dir1/spacing1/count1 + optional dir2), `solid.pattern.circular`,
+        `construct.plane.offset`, `construct.axis.points`, `construct.point` (ADAPTER_VERSION 0.7.0,
+        MANIFEST_VERSION 7, 155 tests). Real COM signatures/selection marks need SolidWorks verification.
+  - [ ] W2b (remote-gated): Hole Wizard, shell, draft, and real-SW validation of W2a signatures.
 - [ ] W3 medium suite: sweep, loft, rib, emboss, offset/replace/split face, curves, splines.
 - [x] Command registry + capability manifest implemented (section 8): tiers, params, required,
       needs, a stable fingerprint, `initialize` metadata, `capabilities` tool, `/api/status`, and
@@ -529,7 +534,7 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 | M0 Baseline | Done | 2026-12-10 | D1–D6/D11/D12 decided; 8 benchmarks selected with volumes; pywin32 present, SolidWorks not installed here |
 | M1 Kernel plumbing | Done | 2026-12-09 | `376cf64`; 45 tests pass; solidworks-without-adapter verified clear error |
 | M2 Adapter core | In progress | 2026-12-10 | `ea57918`, `495ca51`, `cfb4bb8`, `2bed3ef`, `fd243d1`: adapter, translator, MCP server, backend-aware bridge/UI, SelectByRay picks, smoke script, fake-COM tests (96 pass); real COM smoke pending SolidWorks machine |
-| M3 Waves + Codex | In progress | 2026-12-15 | Registry + capability manifest done; Codex ACP + SolidWorks wired (kernel-aware prompt/save/measure, adapter reopen verification); W1a sketch geometry, W1b relations, W1c1 polygons/slots, W1c2 mirror/patterns and W1c4 move/scale+dof enforcement done (ADAPTER_VERSION 0.6.0, MANIFEST_VERSION 6, 149 tests); W1c3 remote-gated, W2 remains |
+| M3 Waves + Codex | In progress | 2026-12-15 | Registry + capability manifest done; Codex ACP + SolidWorks wired; W1a/W1b/W1c1/W1c2/W1c4 done; W2 partial (revolve, combine, feature mirror, rectangular/circular pattern, plane/axis/point refs) added with fake-COM tests (ADAPTER_VERSION 0.7.0, MANIFEST_VERSION 7, 155 tests); W1c3 + hole/shell/draft real-SW signatures remain remote-gated |
 | M3.5 Surface wave | Not started | — | Gated by D11/D12 |
 | M4 Assemblies / editing | Not started | — | Gated by D3 |
 | M5 Hardening / docs | Not started | — | — |
@@ -541,7 +546,7 @@ Evidence: commit hash, test output, E2E artifact path.
 
 | Tier | Planned commands | State | Evidence |
 |---|---|---|---|
-| Cheap (W1–W2) | sketch suite, cut/join extrude variants, revolve, chamfer, shell, patterns, mirror, draft, combine intersect, reference geometry, sketch relations | In progress | Sketch geometry, relations/auto-constrain, polygons/slots, mirror/patterns, move/scale and dof-enforcement hooks done (`scripts/solidworks_commands.py`, 149 tests); W1c3 remote-gated, W2 next |
+| Cheap (W1-W2) | sketch suite, cut/join extrude variants, revolve, chamfer, shell, patterns, mirror, draft, combine intersect, reference geometry, sketch relations | In progress | W1 done except W1c3 (remote-gated). W2 partial: revolve/combine/feature-mirror/rectangular+circular patterns/plane-offset+axis+point refs translated with fake-COM tests (155 tests). Hole/shell/draft and real-SW signature verification pending. |
 | Medium (W3) | Hole Wizard, sweep, rib, emboss, offset/replace/split face, curves, configurations, materials/custom properties | Not started | — |
 | Expensive (W4) | loft, boundary, surfacing, sheet metal, weldments, drawings, mates | Not started | Gated by D11/D12 |
 | Unsupported | freeform | Closed by design | Section 7.3 |
@@ -732,3 +737,12 @@ Regression:
   `sketch.finish` so callers can enforce dof 0. Bumped `MANIFEST_VERSION 6` / `ADAPTER_VERSION 0.6.0`
   (149 tests pass). W1c3 remains remote-gated (native offset/project/trim/fillet/chamfer signatures
   need a SolidWorks machine).
+
+- 2026-12-15 - M3 W2a (partial, fake-COM): added W2 prismatic translations `solid.revolve`,
+  `solid.mirror` (features/bodies across plane), `solid.combine` (add/subtract/intersect),
+  `solid.pattern.rectangular` (dir1/spacing1/count1 + optional dir2, named axis/edge refs) and
+  `solid.pattern.circular`, plus reference geometry `construct.plane.offset`, `construct.axis.points`,
+  `construct.point`. API layer uses best-effort SolidWorks API fallbacks and selection marks; fake-COM
+  translator tests cover command contracts. Hole Wizard, shell, and draft remain unsupported until
+  their COM signatures are verified on a real SolidWorks machine. `MANIFEST_VERSION 7` /
+  `ADAPTER_VERSION 0.7.0`, 155 tests pass.

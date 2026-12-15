@@ -30,7 +30,7 @@ from solidworks_api import (
 KERNEL = "solidworks"
 
 #: Bumped whenever a command's parameters, tiers or semantics change.
-MANIFEST_VERSION = 6
+MANIFEST_VERSION = 7
 
 
 class CommandError(SolidWorksError):
@@ -300,28 +300,23 @@ def command(command_id: str, tier: str, description: str, *,
 
 #: Commands known to SolidCraft that this adapter intentionally refuses for now.
 _UNSUPPORTED: Dict[str, str] = {
-    "solid.revolve": "revolved features are scheduled for W2",
-    "solid.hole": "the Hole Wizard translation is scheduled for W2",
-    "solid.shell": "shelling is scheduled for W2",
-    "solid.pattern.rectangular": "feature patterns are scheduled for W2",
-    "solid.pattern.circular": "feature patterns are scheduled for W2",
-    "solid.mirror": "mirroring is scheduled for W2",
-    "solid.draft": "draft is scheduled for W2",
+    "solid.hole": "the Hole Wizard translation is scheduled for W2/W3 (model a simple hole as a cut extrude)",
+    "solid.shell": "shelling is scheduled for W2/W3 (COM signature needs real-SW verification)",
+    "solid.draft": "draft is scheduled for W2/W3 (COM signature needs real-SW verification)",
     "solid.rib": "ribs are scheduled for W3",
     "solid.loft": "lofted features are scheduled for W3",
     "solid.sweep": "swept features are scheduled for W3",
     "solid.boundary_fill": "boundary features are scheduled for W3",
     "solid.emboss": "wrap/emboss is an E-tier feature and is not enabled",
-    "solid.combine": "combine is scheduled for W2",
     "solid.remove": "delete-face is scheduled for W3",
     "solid.replace_face": "replace-face is scheduled for W3",
     "solid.box": "primitive boxes are not translated yet; draw a rectangle and extrude",
     "solid.cylinder": "primitive cylinders are not translated yet; draw a circle and extrude",
     "form.surface": "freeform is not supported by the SolidWorks backend",
-    "sketch.project": "projected/offset sketch entities are scheduled for W1c",
-    "sketch.offset": "projected/offset sketch entities are scheduled for W1c",
+    "sketch.project": "projected/offset sketch entities are scheduled for W1c3 (remote-gated)",
+    "sketch.offset": "projected/offset sketch entities are scheduled for W1c3 (remote-gated)",
     # sketch.mirror / sketch.pattern.* implemented in W1c2
-    "sketch.trim": "sketch trimming is scheduled for W1c",
+    "sketch.trim": "sketch trimming is scheduled for W1c3 (remote-gated)",
     # sketch.move/scale implemented in W1c4
     "sketch.constraint.curvature": "curvature relations are scheduled for W3",
     "sketch.constraint.polygon": "polygon behaviours are not translated yet; draw the polygon explicitly",
@@ -333,9 +328,6 @@ _UNSUPPORTED: Dict[str, str] = {
     "sketch.arc.tangent": "tangent and multi-tangent arcs are scheduled for W2",
     "sketch.circle.two_tangent": "tangent circles are scheduled for W2",
     "sketch.circle.three_tangent": "tangent circles are scheduled for W2",
-    "construct.plane.*": "reference geometry is scheduled for W2",
-    "construct.axis.*": "reference geometry is scheduled for W2",
-    "construct.point.*": "reference geometry is scheduled for W2",
     "surface.extrude": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.revolve": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.sweep": "surfaces are gated on D11/D12 and scheduled for M3.5",
@@ -1550,6 +1542,25 @@ def _solid_extrude(context: CommandContext, params: Dict[str, Any]) -> Dict[str,
     return result
 
 
+@command("solid.revolve", "cheap", "Revolve the active sketch around an axis.",
+         params={"angle": "deg|expression (default 360)", "operation": "new|join|cut|auto",
+                 "direction": "positive|negative|symmetric", "axis": "axis name or {edge:[x,y,z]}",
+                 "name": "str (optional)"},
+         required=(),
+         needs=("sketch_closed",))
+def _solid_revolve(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    angle = context.angle(params.get("angle", 360.0), "revolve angle")
+    if angle <= 0 or angle > 360.0:
+        raise CommandError("revolve angle must be between 0 and 360 degrees")
+    operation = str(params.get("operation") or "new").lower()
+    direction = str(params.get("direction") or "positive").lower()
+    axis = params.get("axis")
+    name = context.feature_name(params.get("name"), "Revolve")
+    result = context.modeller.revolve(angle, operation, direction, axis, name)
+    result.setdefault("angle_deg", angle)
+    return result
+
+
 @command("solid.fillet", "cheap", "Round one or more edges selected by point.",
          params={"edges": "list[[x,y,z] mm]", "radius": "mm|expression", "name": "str (optional)"},
          required=("edges", "radius"),
@@ -1578,4 +1589,129 @@ def _solid_chamfer(context: CommandContext, params: Dict[str, Any]) -> Dict[str,
         raise CommandError("chamfer distance must be greater than zero")
     name = context.feature_name(params.get("name"), "Chamfer")
     return context.modeller.chamfer(edges, distance, name)
+
+
+def _axis_ref(params: Dict[str, Any], key: str = "axis") -> Any:
+    axis = params.get(key)
+    if axis is None:
+        raise CommandError(f"{key} is required")
+    if isinstance(axis, str):
+        return axis
+    if isinstance(axis, dict):
+        if "edge" in axis or "feature" in axis or "name" in axis:
+            return axis
+    raise CommandError(f"{key} must be an axis name or a reference object")
+
+
+@command("solid.mirror", "cheap", "Mirror features or bodies across a plane.",
+         params={"features": "list[str] (optional)", "bodies": "list[str] (optional)",
+                 "plane": "plane name (XY/XZ/YZ or ref plane)", "name": "str (optional)"},
+         required=("plane",),
+         needs=("body",))
+def _solid_mirror(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    features = params.get("features") or []
+    bodies = params.get("bodies") or []
+    if not features and not bodies:
+        raise CommandError("solid.mirror needs features or bodies")
+    plane = _required(params, "plane")
+    name = context.feature_name(params.get("name"), "Mirror")
+    return context.modeller.mirror_features(plane, features or None, bodies or None, name)
+
+
+@command("solid.combine", "cheap", "Combine solid bodies (add/subtract/intersect).",
+         params={"operation": "add|subtract|intersect", "bodies": "list[str] (optional, defaults to all solids)",
+                 "name": "str (optional)"},
+         required=("operation",),
+         needs=("body",))
+def _solid_combine(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    operation = str(_required(params, "operation")).lower()
+    bodies = params.get("bodies")
+    name = context.feature_name(params.get("name"), "Combine")
+    return context.modeller.combine(operation, bodies, name)
+
+
+@command("solid.pattern.rectangular", "cheap", "Linear/rectangular pattern of features.",
+         params={"features": "list[str]", "dir1|direction": "axis/edge ref name", "spacing1|spacing": "mm|expression",
+                 "count1|count": "int", "dir2|direction2": "axis/edge ref name (optional)",
+                 "spacing2": "mm|expression", "count2": "int (optional)", "name": "str (optional)"},
+         required=("features",),
+         needs=("body",))
+def _solid_pattern_rectangular(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    features = params.get("features") or []
+    if not features:
+        raise CommandError("solid.pattern.rectangular needs features")
+    direction = params.get("dir1", params.get("direction"))
+    if direction is None:
+        raise CommandError("solid.pattern.rectangular needs dir1/direction (axis or edge reference name)")
+    if isinstance(direction, (list, tuple)):
+        raise CommandError("solid.pattern.rectangular dir1 vector is not supported yet; select a named axis/edge reference")
+    spacing = context.length(params.get("spacing1", params.get("spacing")), "spacing1") if (params.get("spacing1") is not None or params.get("spacing") is not None) else None
+    if spacing is None:
+        raise CommandError("solid.pattern.rectangular needs spacing1/spacing")
+    count = params.get("count1", params.get("count"))
+    if count is None:
+        raise CommandError("solid.pattern.rectangular needs count1/count")
+    count = int(context.number(count, "count1"))
+    direction2 = params.get("dir2", params.get("direction2"))
+    if isinstance(direction2, (list, tuple)):
+        raise CommandError("solid.pattern.rectangular dir2 vector is not supported yet; select a named axis/edge reference")
+    spacing2 = context.length(params.get("spacing2", 0.0), "spacing2") if direction2 else 0.0
+    count2 = int(context.number(params.get("count2", 1), "count2")) if direction2 else 1
+    name = context.feature_name(params.get("name"), "LinearPattern")
+    return context.modeller.pattern_linear(features, direction, spacing, count,
+                                           direction2, spacing2, count2, name)
+
+
+@command("solid.pattern.circular", "cheap", "Circular pattern of features around an axis.",
+         params={"features": "list[str]", "axis": "axis name or {edge:[x,y,z]}", "count": "int",
+                 "angle": "deg|expression (default 360)", "name": "str (optional)"},
+         required=("features", "axis", "count"),
+         needs=("body",))
+def _solid_pattern_circular(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    features = params.get("features") or []
+    if not features:
+        raise CommandError("solid.pattern.circular needs features")
+    axis = _axis_ref(params, "axis")
+    count = int(context.number(_required(params, "count"), "count"))
+    angle = context.angle(params.get("angle", 360.0), "angle")
+    name = context.feature_name(params.get("name"), "CircularPattern")
+    return context.modeller.pattern_circular(features, axis, count, angle, name)
+
+
+@command("construct.plane.offset", "cheap", "Create a reference plane offset from a base plane.",
+         params={"plane": "base plane name", "offset": "mm|expression", "name": "str (optional)",
+                 "reverse": "bool (optional)"},
+         required=("plane", "offset"),
+         needs=())
+def _construct_plane_offset(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    plane = _required(params, "plane")
+    offset = context.length(_required(params, "offset"), "offset")
+    name = context.feature_name(params.get("name"), "Plane")
+    reverse = bool(params.get("reverse", False))
+    return context.modeller.create_plane_offset(plane, offset, name, reverse)
+
+
+@command("construct.axis.points", "cheap", "Create a reference axis through two points.",
+         params={"point1": "[x,y,z] mm", "point2": "[x,y,z] mm", "name": "str (optional)"},
+         required=("point1", "point2"),
+         needs=())
+def _construct_axis_points(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    p1 = _required(params, "point1")
+    p2 = _required(params, "point2")
+    if not (isinstance(p1, (list, tuple)) and len(p1) == 3 and isinstance(p2, (list, tuple)) and len(p2) == 3):
+        raise CommandError("point1 and point2 must be [x,y,z]")
+    name = context.feature_name(params.get("name"), "Axis")
+    return context.modeller.create_axis(p1, p2, name)
+
+
+@command("construct.point", "cheap", "Create a reference point.",
+         params={"point": "[x,y,z] mm", "name": "str (optional)"},
+         required=("point",),
+         needs=())
+def _construct_point(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    point = _required(params, "point")
+    if not (isinstance(point, (list, tuple)) and len(point) == 3):
+        raise CommandError("point must be [x,y,z]")
+    name = context.feature_name(params.get("name"), "Point")
+    return context.modeller.create_point(point, name)
 

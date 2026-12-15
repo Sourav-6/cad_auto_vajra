@@ -1130,6 +1130,38 @@ class RecordingModeller:
         self.calls.append(('chamfer', edges, distance, name))
         return {'feature': name, 'distance_mm': distance, 'edges': len(edges)}
 
+    def revolve(self, angle_deg, operation='new', direction='positive', axis=None, name='Revolve'):
+        self.calls.append(('revolve', angle_deg, operation, direction, axis, name))
+        return {'feature': name, 'angle_deg': angle_deg, 'operation': operation, 'axis': axis}
+
+    def mirror_features(self, plane, features=None, bodies=None, name='Mirror'):
+        self.calls.append(('mirror_features', plane, features, bodies, name))
+        return {'feature': name, 'plane': plane, 'features': list(features or []), 'bodies': list(bodies or [])}
+
+    def combine(self, operation, bodies=None, name='Combine'):
+        self.calls.append(('combine', operation, bodies, name))
+        return {'feature': name, 'operation': operation, 'bodies': list(bodies) if bodies else None}
+
+    def pattern_linear(self, features, direction, spacing_mm, count, direction2=None, spacing2_mm=0.0, count2=1, name='LinearPattern'):
+        self.calls.append(('pattern_linear', features, direction, spacing_mm, count, direction2, spacing2_mm, count2, name))
+        return {'feature': name, 'features': list(features), 'count1': count, 'spacing1_mm': spacing_mm}
+
+    def pattern_circular(self, features, axis, count, angle_deg=360.0, name='CircularPattern'):
+        self.calls.append(('pattern_circular', features, axis, count, angle_deg, name))
+        return {'feature': name, 'features': list(features), 'count': count, 'angle_deg': angle_deg}
+
+    def create_plane_offset(self, base_plane, offset_mm, name='Plane', reverse=False):
+        self.calls.append(('create_plane_offset', base_plane, offset_mm, name, reverse))
+        return {'feature': name, 'plane': base_plane, 'offset_mm': offset_mm}
+
+    def create_axis(self, point1, point2, name='Axis'):
+        self.calls.append(('create_axis', point1, point2, name))
+        return {'feature': name, 'point1_mm': list(point1), 'point2_mm': list(point2)}
+
+    def create_point(self, point, name='Point'):
+        self.calls.append(('create_point', point, name))
+        return {'feature': name, 'point_mm': list(point)}
+
 
 class TranslatorTests(unittest.TestCase):
     def setUp(self):
@@ -1180,6 +1212,57 @@ class TranslatorTests(unittest.TestCase):
             'entities': ['l1'], 'type': 'angle', 'value': 'A',
         })
         self.assertEqual(result['value'], 30.0)
+
+    def test_revolve_command_translates(self):
+        self.run_command('sketch.create', {'plane': 'XY', 'name': 'Rev'})
+        self.run_command('sketch.circle.center', {'center': [10, 0], 'radius': 2})
+        self.run_command('sketch.finish', {})
+        result = self.run_command('solid.revolve', {'angle': 360, 'axis': 'Y-Axis', 'name': 'Rev1'})
+        self.assertEqual(result['feature'], 'Rev1')
+        call = [c for c in self.modeller.calls if c[0] == 'revolve'][0]
+        self.assertEqual(call[1], 360.0)
+        self.assertEqual(call[4], 'Y-Axis')
+
+    def test_mirror_command_translates(self):
+        result = self.run_command('solid.mirror', {'plane': 'YZ', 'features': ['Extrude1'], 'name': 'Mir'})
+        self.assertEqual(result['feature'], 'Mir')
+        call = [c for c in self.modeller.calls if c[0] == 'mirror_features'][0]
+        self.assertEqual(call[1], 'YZ')
+        self.assertEqual(call[2], ['Extrude1'])
+
+    def test_combine_command_translates(self):
+        result = self.run_command('solid.combine', {'operation': 'intersect', 'bodies': ['Body1', 'Body2'], 'name': 'Int'})
+        self.assertEqual(result['operation'], 'intersect')
+        call = [c for c in self.modeller.calls if c[0] == 'combine'][0]
+        self.assertEqual(call[1], 'intersect')
+
+    def test_pattern_rectangular_translates(self):
+        result = self.run_command('solid.pattern.rectangular', {
+            'features': ['Hole'], 'dir1': 'X-Axis', 'count1': 2, 'spacing1': 10,
+            'dir2': 'Y-Axis', 'count2': 3, 'spacing2': 5, 'name': 'Pat'
+        })
+        self.assertEqual(result['feature'], 'Pat')
+        call = [c for c in self.modeller.calls if c[0] == 'pattern_linear'][0]
+        self.assertEqual(call[1], ['Hole'])
+        self.assertEqual(call[2], 'X-Axis')
+        self.assertEqual(call[4], 2)
+
+    def test_pattern_circular_translates(self):
+        result = self.run_command('solid.pattern.circular', {
+            'features': ['Cut1'], 'axis': 'Z-Axis', 'count': 6, 'angle': 360, 'name': 'CPat'
+        })
+        self.assertEqual(result['feature'], 'CPat')
+        call = [c for c in self.modeller.calls if c[0] == 'pattern_circular'][0]
+        self.assertEqual(call[2], 'Z-Axis')
+        self.assertEqual(call[3], 6)
+
+    def test_construct_commands_translate(self):
+        p = self.run_command('construct.plane.offset', {'plane': 'XY', 'offset': 10, 'name': 'P1'})
+        self.assertEqual(p['feature'], 'P1')
+        a = self.run_command('construct.axis.points', {'point1': [0,0,0], 'point2': [0,0,10], 'name': 'A1'})
+        self.assertEqual(a['feature'], 'A1')
+        pt = self.run_command('construct.point', {'point': [1,2,3], 'name': 'Pt1'})
+        self.assertEqual(pt['point_mm'], [1.0,2.0,3.0])
 
     def test_unsupported_command_is_explicit_and_review_required(self):
         with self.assertRaises(commands.UnsupportedCommand) as ctx:
@@ -1636,7 +1719,7 @@ class McpServerTests(unittest.TestCase):
                            'params': {}})['result']['serverInfo']
         self.assertEqual(info['kernel'], 'solidworks')
         manifest = info['capabilities']
-        self.assertEqual(manifest['manifest_version'], 6)
+        self.assertEqual(manifest['manifest_version'], 7)
         self.assertEqual(manifest['command_count'], len(commands.supported_command_ids()))
         self.assertIn('solid.extrude', manifest['commands'])
         self.assertEqual(manifest['tiers'], ['cheap'])

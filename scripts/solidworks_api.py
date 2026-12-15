@@ -2772,6 +2772,438 @@ class SolidWorksDocument:
         self._features.append(str(name))
         return {"feature": str(name), "distance_mm": float(distance_mm), "edges": count}
 
+    # -- feature selection / reference geometry ----------------------------
+    def _select_feature_by_name(self, name: str, append: bool = False,
+                                mark: int = 0, type_name: str = "BODYFEATURE") -> str:
+        name = str(name)
+        ok = False
+        try:
+            ok = bool(self.ext.SelectByID2(name, type_name, 0, 0, 0, append, mark, None, 0))
+        except Exception:
+            ok = False
+        if not ok:
+            try:
+                current = self.doc.FirstFeature()
+            except Exception:
+                current = None
+            while current is not None:
+                cur_name = str(_safe_get(current, "Name", "") or "")
+                if cur_name == name:
+                    try:
+                        current.Select2(append, mark)
+                        ok = True
+                        break
+                    except Exception:
+                        ok = False
+                try:
+                    current = current.GetNextFeature()
+                except Exception:
+                    break
+        if not ok:
+            raise SolidWorksError(f"could not select feature {name!r}")
+        return name
+
+    def _select_axis(self, axis: Any) -> None:
+        self.clear_selection()
+        if isinstance(axis, str):
+            name = axis.strip()
+            upper = name.upper()
+            candidates = [name]
+            if upper in {"X", "Y", "Z"}:
+                candidates = [name, f"{upper}-Axis", f"Axis {upper}", f"{upper} Axis"]
+            ok = False
+            for cand in candidates:
+                for type_name in ("AXIS", "REFAXIS", "SKETCHSEGMENT", "BODYFEATURE", "EXTSKETCHSEGMENT"):
+                    try:
+                        if self.ext.SelectByID2(cand, type_name, 0, 0, 0, False, 0, None, 0):
+                            ok = True
+                            break
+                    except Exception:
+                        continue
+                if ok:
+                    break
+            if not ok:
+                try:
+                    current = self.doc.FirstFeature()
+                except Exception:
+                    current = None
+                while current is not None and not ok:
+                    if str(_safe_get(current, "Name", "") or "") == name:
+                        try:
+                            current.Select2(False, 0)
+                            ok = True
+                            break
+                        except Exception:
+                            pass
+                    try:
+                        current = current.GetNextFeature()
+                    except Exception:
+                        break
+            if not ok:
+                raise SolidWorksError(f"could not select axis {name!r}")
+            return
+        if isinstance(axis, dict):
+            if "edge" in axis:
+                pt = axis["edge"]
+                if not isinstance(pt, (list, tuple)) or len(pt) != 3:
+                    raise SolidWorksError("axis.edge must be [x,y,z]")
+                x, y, z = (mm_to_m(v) for v in pt)
+                ok = self._select_edge_by_ray(x, y, z, False)
+                if not ok:
+                    ok = bool(self.ext.SelectByID2("", "EDGE", x, y, z, False, 0, None, 0))
+                if not ok:
+                    raise SolidWorksError("could not select axis edge")
+                return
+            if "feature" in axis:
+                self._select_feature_by_name(str(axis["feature"]), False, 0, "AXIS")
+                return
+        raise SolidWorksError("axis must be a name string or {edge:[x,y,z]}/{feature:name}")
+
+    def _select_plane(self, plane: Any) -> None:
+        self.clear_selection()
+        if isinstance(plane, str):
+            name = _resolve_base_plane(str(plane))
+            for type_name in ("PLANE", "DATUMPLANE"):
+                try:
+                    if self.ext.SelectByID2(name, type_name, 0, 0, 0, False, 0, None, 0):
+                        return
+                except Exception:
+                    pass
+            try:
+                current = self.doc.FirstFeature()
+            except Exception:
+                current = None
+            while current is not None:
+                if str(_safe_get(current, "Name", "") or "") == name:
+                    try:
+                        current.Select2(False, 0)
+                        return
+                    except Exception:
+                        pass
+                try:
+                    current = current.GetNextFeature()
+                except Exception:
+                    break
+            raise SolidWorksError(f"could not select plane {name!r}")
+        if isinstance(plane, dict) and "name" in plane:
+            return self._select_plane(str(plane["name"]))
+        raise SolidWorksError("plane must be a plane name string")
+
+    def _select_body_by_name(self, name: str, append: bool = False, mark: int = 0) -> None:
+        name = str(name)
+        try:
+            if self.ext.SelectByID2(name, "SOLIDBODY", 0, 0, 0, append, mark, None, 0):
+                return
+        except Exception:
+            pass
+        for body in self._solid_bodies():
+            if str(_safe_get(body, "Name", "") or "") == name:
+                try:
+                    body.Select2(append, None)
+                    return
+                except Exception:
+                    pass
+        raise SolidWorksError(f"could not select body {name!r}")
+
+    def create_plane_offset(self, base_plane: Any, offset_mm: float, name: str = "Plane",
+                            reverse: bool = False) -> Dict[str, Any]:
+        self._select_plane(base_plane)
+        feature = None
+        try:
+            feature = self.fm.InsertRefPlane(8, mm_to_m(offset_mm), 0, 0, 0, 0)
+        except Exception:
+            feature = None
+        if feature is None:
+            try:
+                feature = self.doc.CreatePlaneAtOffset3(_resolve_base_plane(str(base_plane)),
+                                                       mm_to_m(offset_mm), bool(reverse))
+            except Exception:
+                feature = None
+        if feature is None:
+            raise SolidWorksError("SolidWorks could not create the offset plane")
+        try:
+            feature.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "plane": base_plane, "offset_mm": float(offset_mm)}
+
+    def _create_ref_point(self, point: Sequence[float]) -> Any:
+        if len(point) != 3:
+            raise SolidWorksError("a reference point must be [x,y,z] in millimetres")
+        x, y, z = (mm_to_m(v) for v in point)
+        feature = None
+        for owner in (self.fm, getattr(self.doc, "FeatureManager", None), self.doc):
+            if owner is None:
+                continue
+            fn = getattr(owner, "InsertReferencePoint", None)
+            if not callable(fn):
+                continue
+            try:
+                feature = fn(4, 0, 0, 1, x, y, z)
+            except Exception:
+                feature = None
+            if feature is not None:
+                break
+        if feature is None:
+            raise SolidWorksError("SolidWorks could not create a reference point")
+        return feature
+
+    def create_point(self, point: Sequence[float], name: str = "Point") -> Dict[str, Any]:
+        feature = self._create_ref_point(point)
+        try:
+            feature.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "point_mm": [float(v) for v in point]}
+
+    def create_axis(self, point1: Sequence[float], point2: Sequence[float], name: str = "Axis") -> Dict[str, Any]:
+        p1 = self._create_ref_point(point1)
+        p2 = self._create_ref_point(point2)
+        self.clear_selection()
+        selected = False
+        try:
+            p1.Select2(False, 1)
+            p2.Select2(True, 2)
+            selected = True
+        except Exception:
+            selected = False
+        if not selected:
+            self._select_feature_by_name(str(_safe_get(p1, "Name", "Point1")), False, 1, "DATUMPOINT")
+            self._select_feature_by_name(str(_safe_get(p2, "Name", "Point2")), True, 2, "DATUMPOINT")
+        feature = None
+        try:
+            feature = self.fm.InsertAxis2(True)
+        except Exception:
+            feature = None
+        if feature is None:
+            raise SolidWorksError("SolidWorks could not create the reference axis")
+        try:
+            feature.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "point1_mm": [float(v) for v in point1], "point2_mm": [float(v) for v in point2]}
+
+    def revolve(self, angle_deg: float, operation: str = "new", direction: str = "positive",
+                axis: Any = None, name: str = "Revolve") -> Dict[str, Any]:
+        self._select_last_sketch()
+        axis_name = None
+        if axis is not None:
+            self._select_axis(axis)
+            axis_name = str(axis) if not isinstance(axis, dict) else str(axis)
+        operation = str(operation or "new").lower()
+        if operation not in {"new", "join", "cut", "auto"}:
+            raise UnsupportedGeometry(f"revolve operation {operation!r} is not supported")
+        direction = str(direction or "positive").lower()
+        single = direction != "symmetric"
+        reverse = direction == "negative"
+        angle = deg_to_rad(float(angle_deg))
+        dir1 = angle if single else angle / 2.0
+        dir2 = 0.0 if single else angle / 2.0
+        is_cut = operation == "cut"
+        feature = None
+        try:
+            feature = self.fm.FeatureRevolve2(
+                single, True, False, False, False, 0, 0,
+                0, 0, dir1, dir2, 0, 0, 0, 0, True, True, not is_cut,
+            )
+        except Exception:
+            feature = None
+        if feature is None and is_cut:
+            try:
+                feature = self.fm.FeatureRevolveCut2(single, False, False, 0, 0, dir1, dir2, False, False, False)
+            except Exception:
+                feature = None
+        if feature is None:
+            try:
+                feature = self.fm.FeatureRevolve(angle, single, 0, 0, 0, True, False, True)
+            except Exception:
+                feature = None
+        if feature is None:
+            raise SolidWorksError("SolidWorks could not create the revolve feature")
+        try:
+            feature.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        result = {"feature": str(name), "angle_deg": float(angle_deg), "operation": operation}
+        if axis_name:
+            result["axis"] = axis_name
+        if reverse:
+            result["direction"] = direction
+        return result
+
+    def combine(self, operation: str, bodies: Optional[Sequence[str]] = None, name: str = "Combine") -> Dict[str, Any]:
+        operation = str(operation or "add").lower()
+        op_map = {"add": 0, "subtract": 1, "intersect": 2, "common": 2}
+        if operation not in op_map:
+            raise UnsupportedGeometry(f"combine operation {operation!r} is not supported")
+        if bodies:
+            self.clear_selection()
+            for index, body_name in enumerate(bodies):
+                try:
+                    self._select_body_by_name(body_name, append=index > 0, mark=1)
+                except SolidWorksError:
+                    self._select_feature_by_name(str(body_name), append=index > 0, mark=2, type_name="BODYFEATURE")
+        else:
+            solids = self._solid_bodies()
+            if len(solids) < 2 and operation != "intersect":
+                raise SolidWorksError("combine needs at least two solid bodies")
+            self.clear_selection()
+            for index, body in enumerate(solids):
+                try:
+                    body.Select2(index > 0, None)
+                except Exception:
+                    pass
+        feature = None
+        try:
+            feature = self.fm.InsertCombineFeature(op_map[operation], None, None)
+        except Exception:
+            feature = None
+        if feature is None:
+            try:
+                feature = self.fm.InsertCombineFeature3(op_map[operation], None, None, False)
+            except Exception:
+                feature = None
+        if feature is None:
+            raise SolidWorksError("SolidWorks could not create the combine feature")
+        try:
+            feature.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "operation": operation, "bodies": list(bodies) if bodies else None}
+
+    def mirror_features(self, plane: Any, features: Optional[Sequence[str]] = None,
+                        bodies: Optional[Sequence[str]] = None, name: str = "Mirror") -> Dict[str, Any]:
+        self._select_plane(plane)
+        if features:
+            for fname in features:
+                try:
+                    self.ext.SelectByID2(str(fname), "BODYFEATURE", 0, 0, 0, True, 2, None, 0)
+                except Exception:
+                    self._select_feature_by_name(str(fname), True, 2, "BODYFEATURE")
+        if bodies:
+            for bname in bodies:
+                try:
+                    self._select_body_by_name(str(bname), True, 256)
+                except SolidWorksError as exc:
+                    try:
+                        if not self.ext.SelectByID2(str(bname), "SOLIDBODY", 0, 0, 0, True, 256, None, 0):
+                            raise exc
+                    except SolidWorksError:
+                        raise
+                    except Exception:
+                        raise exc
+        if not features and not bodies:
+            raise SolidWorksError("mirror needs features or bodies")
+        feature = None
+        try:
+            feature = self.fm.InsertMirrorFeature2(False, False, False, False, 0)
+        except Exception:
+            feature = None
+        if feature is None:
+            try:
+                feature = self.fm.InsertMirrorFeature(False, False, False)
+            except Exception:
+                feature = None
+        if feature is None:
+            raise SolidWorksError("SolidWorks could not create the mirror feature")
+        try:
+            feature.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "plane": plane, "features": list(features or []), "bodies": list(bodies or [])}
+
+    def pattern_linear(self, features: Sequence[str], direction: Any, spacing_mm: float, count: int,
+                       direction2: Any = None, spacing2_mm: float = 0.0, count2: int = 1,
+                       name: str = "LinearPattern") -> Dict[str, Any]:
+        if not features:
+            raise SolidWorksError("linear pattern needs features")
+        if int(count) < 1:
+            raise SolidWorksError("linear pattern count must be >= 1")
+        if isinstance(direction, (list, tuple)) and len(direction) == 3:
+            raise SolidWorksError("linear pattern direction must be an axis/edge reference name")
+        self._select_axis(direction)
+        for fname in features:
+            try:
+                if not self.ext.SelectByID2(str(fname), "BODYFEATURE", 0, 0, 0, True, 4, None, 0):
+                    self._select_feature_by_name(str(fname), True, 4, "BODYFEATURE")
+            except SolidWorksError:
+                raise
+            except Exception:
+                self._select_feature_by_name(str(fname), True, 4, "BODYFEATURE")
+        d2 = bool(direction2) and int(count2) > 1
+        if d2:
+            self._select_axis(direction2)
+        feature = None
+        try:
+            feature = self.fm.FeatureLinearPattern4(
+                int(count), mm_to_m(spacing_mm), int(count2) if d2 else 1, mm_to_m(spacing2_mm) if d2 else 0.0,
+                False, False, "NULL", "NULL",
+                False, False, False, False, False, False,
+                True, True, False, False, 0, 0,
+            )
+        except Exception:
+            feature = None
+        if feature is None:
+            try:
+                feature = self.fm.FeatureLinearPattern2(
+                    int(count), mm_to_m(spacing_mm), int(count2) if d2 else 1, mm_to_m(spacing2_mm) if d2 else 0.0,
+                    False, False, "NULL", "NULL", False,
+                )
+            except Exception:
+                feature = None
+        if feature is None:
+            raise SolidWorksError("SolidWorks could not create the linear pattern")
+        try:
+            feature.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "features": list(features), "count1": int(count), "spacing1_mm": float(spacing_mm)}
+
+    def pattern_circular(self, features: Sequence[str], axis: Any, count: int,
+                         angle_deg: float = 360.0, name: str = "CircularPattern") -> Dict[str, Any]:
+        if not features:
+            raise SolidWorksError("circular pattern needs features")
+        if int(count) < 1:
+            raise SolidWorksError("circular pattern count must be >= 1")
+        self._select_axis(axis)
+        for fname in features:
+            try:
+                if not self.ext.SelectByID2(str(fname), "BODYFEATURE", 0, 0, 0, True, 4, None, 0):
+                    self._select_feature_by_name(str(fname), True, 4, "BODYFEATURE")
+            except SolidWorksError:
+                raise
+            except Exception:
+                self._select_feature_by_name(str(fname), True, 4, "BODYFEATURE")
+        feature = None
+        try:
+            feature = self.fm.FeatureCircularPattern4(
+                int(count), deg_to_rad(float(angle_deg)), False, "NULL", False, True, False,
+            )
+        except Exception:
+            feature = None
+        if feature is None:
+            try:
+                feature = self.fm.FeatureCircularPattern2(
+                    int(count), deg_to_rad(float(angle_deg)), False, "NULL", False, False,
+                )
+            except Exception:
+                feature = None
+        if feature is None:
+            raise SolidWorksError("SolidWorks could not create the circular pattern")
+        try:
+            feature.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "features": list(features), "count": int(count), "angle_deg": float(angle_deg)}
+
     # -- verification ------------------------------------------------------
     def _solid_bodies(self) -> List[Any]:
         try:
