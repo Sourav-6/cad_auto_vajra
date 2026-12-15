@@ -716,3 +716,19 @@ Regression:
   builds a hexagonal plate with a through slot whose expected volume is 38,038.25 mm³.
   `MANIFEST_VERSION 4`, `ADAPTER_VERSION 0.4.0`, 143 tests pass. The first remote run of
   `--case wave-b` also proves polygon corner welding and slot tangency, which W1c2 can rely on.
+
+- 2026-12-15 — M3 W1c2 (sketch mirror and patterns) implemented as exact geometry copies (no
+  native SketchManager mirror/pattern API): `sketch.mirror` mirrors line/circle/arc/ellipse/point
+  entities across a sketch line or a sketch-projected X/Y/Z axis, adds best-effort symmetry and
+  equal constraints, and returns created ids; `sketch.pattern.rectangular` and
+  `sketch.pattern.circular` copy supported entities by translation/rotation with count/spacing,
+  direction, alignment and reversed options. Added translator tests and bumped
+  `MANIFEST_VERSION 5` / `ADAPTER_VERSION 0.5.0` (146 tests pass). Real COM smoke remains pending
+  on a SolidWorks desktop.
+
+- 2026-12-15 — M3 W1c4 (move/scale + dof enforcement hooks): added `sketch.move` and
+  `sketch.scale` as geometry-recreation commands (translate/rotate/scale, optional copy; supports
+  point/line/circle/arc/ellipse) and added `require_fully_constrained` to `sketch.solve` and
+  `sketch.finish` so callers can enforce dof 0. Bumped `MANIFEST_VERSION 6` / `ADAPTER_VERSION 0.6.0`
+  (149 tests pass). W1c3 remains remote-gated (native offset/project/trim/fillet/chamfer signatures
+  need a SolidWorks machine).
