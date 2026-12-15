@@ -1247,6 +1247,18 @@ class TranslatorTests(unittest.TestCase):
         self.assertEqual(call[2], 'X-Axis')
         self.assertEqual(call[4], 2)
 
+    def test_pattern_rectangular_accepts_axis_aligned_vectors(self):
+        result = self.run_command('solid.pattern.rectangular', {
+            'features': ['Hole'], 'dir1': [-1, 0, 0], 'count1': 2, 'spacing1': 10,
+            'dir2': [0, 1, 0], 'count2': 2, 'spacing2': 5, 'name': 'Pat2'
+        })
+        self.assertEqual(result['feature'], 'Pat2')
+        call = [c for c in self.modeller.calls if c[0] == 'pattern_linear'][-1]
+        self.assertEqual(call[2], 'X-Axis')
+        self.assertEqual(call[3], -10.0)  # negative dir flips spacing sign
+        self.assertEqual(call[5], 'Y-Axis')
+        self.assertEqual(call[6], 5.0)
+
     def test_pattern_circular_translates(self):
         result = self.run_command('solid.pattern.circular', {
             'features': ['Cut1'], 'axis': 'Z-Axis', 'count': 6, 'angle': 360, 'name': 'CPat'

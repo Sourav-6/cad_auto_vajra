@@ -1600,7 +1600,25 @@ def _axis_ref(params: Dict[str, Any], key: str = "axis") -> Any:
     if isinstance(axis, dict):
         if "edge" in axis or "feature" in axis or "name" in axis:
             return axis
+    if isinstance(axis, (list, tuple)) and len(axis) == 3:
+        return list(axis)
     raise CommandError(f"{key} must be an axis name or a reference object")
+
+
+def _direction_axis(direction: Any, what: str) -> tuple[Any, int]:
+    # Accept axis names/refs or axis-aligned vectors like [1,0,0] / [-1,0,0].
+    # Returns (axis_ref, sign). Sign flips spacing for negative axis-aligned vectors.
+    if isinstance(direction, str) or isinstance(direction, dict):
+        return direction, 1
+    if isinstance(direction, (list, tuple)) and len(direction) == 3:
+        vals = [float(v) for v in direction]
+        nz = [(i, v) for i, v in enumerate(vals) if abs(v) > 1e-9]
+        if len(nz) == 1:
+            idx, v = nz[0]
+            return ("X-Axis", "Y-Axis", "Z-Axis")[idx], (1 if v > 0 else -1)
+        raise CommandError(
+            f"{what} vector must be axis-aligned (e.g. [1,0,0]); arbitrary vectors need a named edge/axis reference")
+    raise CommandError(f"{what} must be an axis name, edge reference, or axis-aligned vector")
 
 
 @command("solid.mirror", "cheap", "Mirror features or bodies across a plane.",
@@ -1643,19 +1661,20 @@ def _solid_pattern_rectangular(context: CommandContext, params: Dict[str, Any]) 
     direction = params.get("dir1", params.get("direction"))
     if direction is None:
         raise CommandError("solid.pattern.rectangular needs dir1/direction (axis or edge reference name)")
-    if isinstance(direction, (list, tuple)):
-        raise CommandError("solid.pattern.rectangular dir1 vector is not supported yet; select a named axis/edge reference")
+    direction, sign1 = _direction_axis(direction, "dir1")
     spacing = context.length(params.get("spacing1", params.get("spacing")), "spacing1") if (params.get("spacing1") is not None or params.get("spacing") is not None) else None
     if spacing is None:
         raise CommandError("solid.pattern.rectangular needs spacing1/spacing")
+    spacing = spacing * sign1
     count = params.get("count1", params.get("count"))
     if count is None:
         raise CommandError("solid.pattern.rectangular needs count1/count")
     count = int(context.number(count, "count1"))
     direction2 = params.get("dir2", params.get("direction2"))
-    if isinstance(direction2, (list, tuple)):
-        raise CommandError("solid.pattern.rectangular dir2 vector is not supported yet; select a named axis/edge reference")
-    spacing2 = context.length(params.get("spacing2", 0.0), "spacing2") if direction2 else 0.0
+    sign2 = 1
+    if direction2 is not None:
+        direction2, sign2 = _direction_axis(direction2, "dir2")
+    spacing2 = context.length(params.get("spacing2", 0.0), "spacing2") * sign2 if direction2 else 0.0
     count2 = int(context.number(params.get("count2", 1), "count2")) if direction2 else 1
     name = context.feature_name(params.get("name"), "LinearPattern")
     return context.modeller.pattern_linear(features, direction, spacing, count,

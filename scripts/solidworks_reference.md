@@ -132,7 +132,7 @@ as for circles and lines.
 | `solid.chamfer` | `edges` (world points `[x,y,z]`), `distance`, `name?` |
 | `solid.mirror` | `plane`, `features?`, `bodies?`, `name?` |
 | `solid.combine` | `operation` (`add`/`subtract`/`intersect`), `bodies?`, `name?` |
-| `solid.pattern.rectangular` | `features`, `dir1`, `spacing1`, `count1`, optional `dir2/spacing2/count2`, `name?` |
+| `solid.pattern.rectangular` | `features`, `dir1`, `spacing1`, `count1`, optional `dir2/spacing2/count2`, `name?` | `dir1/dir2` accept axis names/refs or axis-aligned vectors like `[1,0,0]`. |
 | `solid.pattern.circular` | `features`, `axis`, `count`, `angle?`, `name?` |
 | `construct.plane.offset` | `plane`, `offset`, `name?`, `reverse?` |
 | `construct.axis.points` | `point1:[x,y,z]`, `point2:[x,y,z]`, `name?` |
