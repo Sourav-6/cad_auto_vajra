@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-ADAPTER_VERSION = "0.4.0"
+ADAPTER_VERSION = "0.5.0"
 KERNEL = "solidworks"
 
 # SolidWorks enumerations used by this adapter (values from swconst).
@@ -1668,6 +1668,469 @@ class SolidWorksDocument:
         return self._slot_on_arc(center, radius, a0, math.radians(sweep_deg),
                                  width_mm, construction, connect)
 
+    # -- mirror and sketch patterns ----------------------------------------
+    @staticmethod
+    def _mirror_point(u: float, v: float, axis: str, line: Tuple[float, float, float, float] | None = None) -> Tuple[float, float]:
+        if line is not None:
+            x1, y1, x2, y2 = line
+            dx, dy = x2 - x1, y2 - y1
+            denom = dx * dx + dy * dy
+            if denom <= 1e-18:
+                raise SolidWorksError("mirror line has zero length")
+            t = ((u - x1) * dx + (v - y1) * dy) / denom
+            px, py = x1 + t * dx, y1 + t * dy
+            return (2.0 * px - u, 2.0 * py - v)
+        if axis == "x":
+            return (u, -v)
+        if axis == "y":
+            return (-u, v)
+        # axis == "axis": line holds (0,0,du,dv)
+        if line is None:
+            raise SolidWorksError("mirror axis line is missing")
+        _, _, dx, dy = line
+        denom = dx * dx + dy * dy
+        if denom <= 1e-18:
+            raise SolidWorksError("mirror axis has zero length")
+        t = (u * dx + v * dy) / denom
+        px, py = t * dx, t * dy
+        return (2.0 * px - u, 2.0 * py - v)
+
+    def _resolve_mirror_axis(self, line: Any = None, x: bool = False, y: bool = False,
+                             axis: Any = None) -> Tuple[str, Tuple[float, float, float, float] | None, str | None]:
+        if line is not None:
+            entity = self._entity(str(line))
+            if entity.kind != "line":
+                raise SolidWorksError("sketch.mirror line must be a straight sketch line")
+            start = self._entities.get(str(entity.extra.get("start") or ""))
+            end = self._entities.get(str(entity.extra.get("end") or ""))
+            if start is None or end is None:
+                raise SolidWorksError("mirror line has no measurable end points")
+            return ("line", (start.u, start.v, end.u, end.v), entity.id)
+        if x:
+            return ("x", None, None)
+        if y:
+            return ("y", None, None)
+        if axis is not None:
+            if isinstance(axis, dict):
+                axis = axis.get("axis")
+            name = str(axis or "").strip().upper()
+            if name not in ("X", "Y", "Z"):
+                raise SolidWorksError("mirror axis must be X, Y or Z")
+            axes = {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0), "Z": (0.0, 0.0, 1.0)}
+            d = axes[name]
+            a = self._sketch_transform or (1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
+            # sketch basis vectors in model coords: U=(a0,a1,a2), V=(a3,a4,a5)
+            bu = (a[0], a[1], a[2])
+            bv = (a[3], a[4], a[5])
+            du = d[0] * bu[0] + d[1] * bu[1] + d[2] * bu[2]
+            dv = d[0] * bv[0] + d[1] * bv[1] + d[2] * bv[2]
+            if math.hypot(du, dv) <= 1e-9:
+                raise SolidWorksError("mirror axis is perpendicular to the sketch plane")
+            return ("axis", (0.0, 0.0, du, dv), None)
+        raise SolidWorksError("sketch.mirror needs line, x/y, or axis")
+
+    def _ensure_mirror_axis_line(self, axis_kind: str,
+                                 axis_line: Tuple[float, float, float, float] | None) -> str:
+        if axis_kind == "line" and axis_line is not None:
+            x1, y1, x2, y2 = axis_line
+            dx, dy = x2 - x1, y2 - y1
+            length = math.hypot(dx, dy) or 1.0
+            dx, dy = dx / length, dy / length
+            # line through origin in that direction
+            return self.sketch_line((-dx * 10000.0, -dy * 10000.0), (dx * 10000.0, dy * 10000.0), True)["line"]
+        if axis_kind == "x":
+            return self.sketch_line((-10000.0, 0.0), (10000.0, 0.0), True)["line"]
+        if axis_kind == "y":
+            return self.sketch_line((0.0, -10000.0), (0.0, 10000.0), True)["line"]
+        if axis_kind == "axis" and axis_line is not None:
+            _, _, du, dv = axis_line
+            length = math.hypot(du, dv) or 1.0
+            dx, dy = du / length, dv / length
+            return self.sketch_line((-dx * 10000.0, -dy * 10000.0), (dx * 10000.0, dy * 10000.0), True)["line"]
+        raise SolidWorksError("cannot resolve mirror axis line")
+
+    def sketch_mirror(self, entity_ids: Sequence[str], *, line: Any = None,
+                      x: bool = False, y: bool = False, axis: Any = None) -> Dict[str, Any]:
+        """Mirror sketch entities across a line/axis and add symmetry constraints."""
+        self._require_sketch()
+        if not entity_ids:
+            raise SolidWorksError("sketch.mirror needs at least one entity")
+        axis_kind, axis_line, axis_entity_id = self._resolve_mirror_axis(line=line, x=x, y=y, axis=axis)
+
+        def mpt(u: float, v: float) -> Tuple[float, float]:
+            return self._mirror_point(u, v, "axis" if axis_kind == "axis" else axis_kind, axis_line)
+
+        source_entities = [self._entity(eid) for eid in entity_ids]
+        created_curves: List[str] = []
+        created_points: List[str] = []
+        constraints: List[str] = []
+        point_map: Dict[str, str] = {}
+        helper_axis_line: str | None = None
+
+        def axis_line_id() -> str:
+            nonlocal axis_entity_id, helper_axis_line
+            if axis_entity_id is not None:
+                return axis_entity_id
+            if helper_axis_line is None:
+                helper_axis_line = self._ensure_mirror_axis_line(axis_kind, axis_line)
+            return helper_axis_line
+
+        def add_sym(a: str, b: str) -> None:
+            try:
+                c = self.add_constraint("symmetry", [a, b, axis_line_id()])
+                constraints.append(c["constraint"])
+            except Exception:
+                pass
+
+        def add_equal(a: str, b: str) -> None:
+            try:
+                c = self.add_constraint("equal", [a, b])
+                constraints.append(c["constraint"])
+            except Exception:
+                pass
+
+        def mirror_point_entity(src: _SketchEntity) -> str:
+            if src.id in point_map:
+                return point_map[src.id]
+            mu, mv = mpt(src.u, src.v)
+            res = self.sketch_point((mu, mv))
+            new_id = res["point"]
+            point_map[src.id] = new_id
+            created_points.append(new_id)
+            add_sym(src.id, new_id)
+            return new_id
+
+        curve_ids = {e.id for e in source_entities if e.kind != "point"}
+        for src in source_entities:
+            if src.kind == "point":
+                parent_curve = None
+                for cand in source_entities:
+                    if cand.kind != "point" and isinstance(cand.extra, dict):
+                        if src.id in cand.extra.values():
+                            parent_curve = cand.id
+                            break
+                if parent_curve and parent_curve in curve_ids:
+                    continue
+                mirror_point_entity(src)
+            elif src.kind == "line":
+                start = self._entities.get(str(src.extra.get("start") or ""))
+                end = self._entities.get(str(src.extra.get("end") or ""))
+                if start is None or end is None:
+                    raise SolidWorksError(f"line {src.id!r} has no measurable end points")
+                res = self.sketch_line(mpt(start.u, start.v), mpt(end.u, end.v),
+                                       bool(src.extra.get("construction", False)))
+                new_line = res["line"]
+                created_curves.append(new_line)
+                new_start, new_end = res["points"]
+                point_map.setdefault(start.id, new_start)
+                point_map.setdefault(end.id, new_end)
+                created_points.extend(res["points"])
+                add_sym(start.id, new_start)
+                add_sym(end.id, new_end)
+            elif src.kind == "circle":
+                radius = float(src.extra.get("radius") or 0.0)
+                cu, cv = mpt(src.u, src.v)
+                res = self.sketch_circle((cu, cv), radius, bool(src.extra.get("construction", False)))
+                created_curves.append(res["circle"])
+                created_points.append(res["center"])
+                center_id = src.extra.get("center")
+                if center_id:
+                    point_map.setdefault(str(center_id), res["center"])
+                    add_sym(str(center_id), res["center"])
+                add_equal(src.id, res["circle"])
+            elif src.kind == "arc":
+                cpt = self._entities.get(str(src.extra.get("center") or ""))
+                spt = self._entities.get(str(src.extra.get("start") or ""))
+                ept = self._entities.get(str(src.extra.get("end") or ""))
+                if cpt is None or spt is None or ept is None:
+                    raise SolidWorksError(f"arc {src.id!r} has no measurable points")
+                # mirror reverses orientation; swap start/end
+                res = self.sketch_arc_center(mpt(cpt.u, cpt.v), mpt(ept.u, ept.v), mpt(spt.u, spt.v),
+                                             construction=bool(src.extra.get("construction", False)))
+                created_curves.append(res["arc"])
+                created_points.extend(res["points"])
+                point_map.setdefault(cpt.id, res["points"][0])
+                point_map.setdefault(ept.id, res["points"][1])
+                point_map.setdefault(spt.id, res["points"][2])
+                add_sym(cpt.id, res["points"][0])
+                add_sym(spt.id, res["points"][2])
+                add_sym(ept.id, res["points"][1])
+                add_equal(src.id, res["arc"])
+            elif src.kind == "ellipse":
+                center_id = str(src.extra.get("center") or "")
+                major_id = str(src.extra.get("major_end") or "")
+                cpt = self._entities.get(center_id)
+                mpt_e = self._entities.get(major_id)
+                if cpt is None or mpt_e is None:
+                    raise SolidWorksError(f"ellipse {src.id!r} is missing center/major point data")
+                major_radius = float(src.extra.get("major_radius") or 0.0)
+                minor_radius = float(src.extra.get("minor_radius") or 0.0)
+                if major_radius <= 0 or minor_radius <= 0:
+                    raise SolidWorksError(f"ellipse {src.id!r} is missing radius data")
+                dxm, dym = mpt_e.u - cpt.u, mpt_e.v - cpt.v
+                length = math.hypot(dxm, dym) or 1.0
+                nx, ny = -dym / length, dxm / length
+                minor_pt = (cpt.u + nx * minor_radius, cpt.v + ny * minor_radius)
+                res = self.sketch_ellipse(mpt(cpt.u, cpt.v), mpt(mpt_e.u, mpt_e.v), mpt(minor_pt[0], minor_pt[1]),
+                                          axes=False, construction=bool(src.extra.get("construction", False)))
+                created_curves.append(res["ellipse"])
+                created_points.extend(res["points"])
+                point_map.setdefault(cpt.id, res["points"][0])
+                point_map.setdefault(mpt_e.id, res["points"][1])
+                add_sym(cpt.id, res["points"][0])
+                add_sym(mpt_e.id, res["points"][1])
+                add_equal(src.id, res["ellipse"])
+            else:
+                raise SolidWorksError(f"sketch.mirror does not support {src.kind!r} entities yet ({src.id})")
+
+        def _dedupe(items: List[str]) -> List[str]:
+            seen: set[str] = set()
+            out: List[str] = []
+            for it in items:
+                if it not in seen:
+                    seen.add(it)
+                    out.append(it)
+            return out
+
+        return {
+            "created": {
+                "curves": _dedupe(created_curves),
+                "points": _dedupe(created_points),
+                "constraints": _dedupe(constraints),
+            },
+            "source": [e.id for e in source_entities],
+        }
+
+    def _copy_sketch_entities(self, entity_ids: Sequence[str], *, dx: float = 0.0, dy: float = 0.0,
+                              angle_deg: float = 0.0, center: Tuple[float, float] | None = None) -> Dict[str, Any]:
+        """Copy sketch entities by translation/rotation. Returns created ids."""
+        source_entities = [self._entity(eid) for eid in entity_ids]
+        created_curves: List[str] = []
+        created_points: List[str] = []
+        constraints: List[str] = []
+        point_map: Dict[str, str] = {}
+
+        def tx(u: float, v: float) -> Tuple[float, float]:
+            if center is not None and abs(angle_deg) > 1e-12:
+                cu, cv = center
+                ru, rv = u - cu, v - cv
+                ang = math.radians(angle_deg)
+                ca, sa = math.cos(ang), math.sin(ang)
+                return (cu + ru * ca - rv * sa, cv + ru * sa + rv * ca)
+            return (u + dx, v + dy)
+
+        def add_equal(a: str, b: str) -> None:
+            try:
+                c = self.add_constraint("equal", [a, b])
+                constraints.append(c["constraint"])
+            except Exception:
+                pass
+
+        def copy_point_entity(src: _SketchEntity) -> str:
+            if src.id in point_map:
+                return point_map[src.id]
+            mu, mv = tx(src.u, src.v)
+            res = self.sketch_point((mu, mv))
+            new_id = res["point"]
+            point_map[src.id] = new_id
+            created_points.append(new_id)
+            return new_id
+
+        curve_ids = {e.id for e in source_entities if e.kind != "point"}
+        for src in source_entities:
+            if src.kind == "point":
+                parent_curve = None
+                for cand in source_entities:
+                    if cand.kind != "point" and isinstance(cand.extra, dict):
+                        if src.id in cand.extra.values():
+                            parent_curve = cand.id
+                            break
+                if parent_curve and parent_curve in curve_ids:
+                    continue
+                copy_point_entity(src)
+            elif src.kind == "line":
+                start = self._entities.get(str(src.extra.get("start") or ""))
+                end = self._entities.get(str(src.extra.get("end") or ""))
+                if start is None or end is None:
+                    raise SolidWorksError(f"line {src.id!r} has no measurable end points")
+                res = self.sketch_line(tx(start.u, start.v), tx(end.u, end.v),
+                                       bool(src.extra.get("construction", False)))
+                new_line = res["line"]
+                created_curves.append(new_line)
+                new_start, new_end = res["points"]
+                point_map.setdefault(start.id, new_start)
+                point_map.setdefault(end.id, new_end)
+                created_points.extend(res["points"])
+                add_equal(src.id, new_line)
+            elif src.kind == "circle":
+                radius = float(src.extra.get("radius") or 0.0)
+                cu, cv = tx(src.u, src.v)
+                res = self.sketch_circle((cu, cv), radius, bool(src.extra.get("construction", False)))
+                created_curves.append(res["circle"])
+                created_points.append(res["center"])
+                center_id = src.extra.get("center")
+                if center_id:
+                    point_map.setdefault(str(center_id), res["center"])
+                add_equal(src.id, res["circle"])
+            elif src.kind == "arc":
+                cpt = self._entities.get(str(src.extra.get("center") or ""))
+                spt = self._entities.get(str(src.extra.get("start") or ""))
+                ept = self._entities.get(str(src.extra.get("end") or ""))
+                if cpt is None or spt is None or ept is None:
+                    raise SolidWorksError(f"arc {src.id!r} has no measurable points")
+                res = self.sketch_arc_center(tx(cpt.u, cpt.v), tx(spt.u, spt.v), tx(ept.u, ept.v),
+                                             construction=bool(src.extra.get("construction", False)))
+                created_curves.append(res["arc"])
+                created_points.extend(res["points"])
+                point_map.setdefault(cpt.id, res["points"][0])
+                point_map.setdefault(spt.id, res["points"][1])
+                point_map.setdefault(ept.id, res["points"][2])
+                add_equal(src.id, res["arc"])
+            elif src.kind == "ellipse":
+                center_id = str(src.extra.get("center") or "")
+                major_id = str(src.extra.get("major_end") or "")
+                cpt = self._entities.get(center_id)
+                mpt_e = self._entities.get(major_id)
+                if cpt is None or mpt_e is None:
+                    raise SolidWorksError(f"ellipse {src.id!r} is missing center/major point data")
+                major_radius = float(src.extra.get("major_radius") or 0.0)
+                minor_radius = float(src.extra.get("minor_radius") or 0.0)
+                if major_radius <= 0 or minor_radius <= 0:
+                    raise SolidWorksError(f"ellipse {src.id!r} is missing radius data")
+                dxm, dym = mpt_e.u - cpt.u, mpt_e.v - cpt.v
+                length = math.hypot(dxm, dym) or 1.0
+                nx, ny = -dym / length, dxm / length
+                minor_pt = (cpt.u + nx * minor_radius, cpt.v + ny * minor_radius)
+                res = self.sketch_ellipse(tx(cpt.u, cpt.v), tx(mpt_e.u, mpt_e.v), tx(minor_pt[0], minor_pt[1]),
+                                          axes=False, construction=bool(src.extra.get("construction", False)))
+                created_curves.append(res["ellipse"])
+                created_points.extend(res["points"])
+                point_map.setdefault(cpt.id, res["points"][0])
+                point_map.setdefault(mpt_e.id, res["points"][1])
+                add_equal(src.id, res["ellipse"])
+            else:
+                raise SolidWorksError(f"sketch pattern does not support {src.kind!r} entities yet ({src.id})")
+
+        def _dedupe(items: List[str]) -> List[str]:
+            seen: set[str] = set()
+            out: List[str] = []
+            for it in items:
+                if it not in seen:
+                    seen.add(it)
+                    out.append(it)
+            return out
+
+        return {
+            "curves": _dedupe(created_curves),
+            "points": _dedupe(created_points),
+            "constraints": _dedupe(constraints),
+        }
+
+    def sketch_pattern_rectangular(self, entity_ids: Sequence[str], *, count: int, spacing_mm: float,
+                                   count2: int = 1, spacing2_mm: float = 0.0,
+                                   dir1: Tuple[float, float] | None = None,
+                                   dir2: Tuple[float, float] | None = None,
+                                   alignment: str = "right", alignment2: str = "right",
+                                   reversed1: bool = False, reversed2: bool = False) -> Dict[str, Any]:
+        self._require_sketch()
+        if not entity_ids:
+            raise SolidWorksError("sketch.pattern.rectangular needs entities")
+        count = int(count)
+        count2 = int(count2)
+        if count < 1 or count2 < 1:
+            raise SolidWorksError("pattern counts must be positive integers")
+        if count * count2 > 500:
+            raise SolidWorksError("pattern would create more than 500 instances")
+        d1 = dir1 if dir1 is not None else (1.0, 0.0)
+        d1l = math.hypot(d1[0], d1[1]) or 1.0
+        d1 = (d1[0] / d1l, d1[1] / d1l)
+        if dir2 is None:
+            d2 = (-d1[1], d1[0])
+        else:
+            d2l = math.hypot(dir2[0], dir2[1]) or 1.0
+            d2 = (dir2[0] / d2l, dir2[1] / d2l)
+        if reversed1:
+            spacing_mm = -float(spacing_mm)
+        if reversed2:
+            spacing2_mm = -float(spacing2_mm)
+
+        def offsets(n: int, spacing: float, align: str) -> List[float]:
+            if n <= 1:
+                return [0.0]
+            a = str(align or "right").lower()
+            if a == "left":
+                start = -(n - 1) * spacing
+            elif a == "center":
+                start = -((n - 1) * spacing) / 2.0
+            else:
+                start = 0.0
+            return [start + i * spacing for i in range(n)]
+
+        offs1 = offsets(count, float(spacing_mm), alignment)
+        offs2 = offsets(count2, float(spacing2_mm), alignment2)
+        created_curves: List[str] = []
+        created_points: List[str] = []
+        constraints: List[str] = []
+        instances = 0
+        for o2 in offs2:
+            for o1 in offs1:
+                if abs(o1) <= 1e-12 and abs(o2) <= 1e-12:
+                    continue
+                dx = d1[0] * o1 + d2[0] * o2
+                dy = d1[1] * o1 + d2[1] * o2
+                res = self._copy_sketch_entities(entity_ids, dx=dx, dy=dy)
+                created_curves.extend(res["curves"])
+                created_points.extend(res["points"])
+                constraints.extend(res["constraints"])
+                instances += 1
+        return {
+            "created": {"curves": created_curves, "points": created_points, "constraints": constraints},
+            "instances": instances + 1,
+            "source": list(entity_ids),
+        }
+
+    def sketch_pattern_circular(self, entity_ids: Sequence[str], *, center: Tuple[float, float],
+                                count: int, angle_deg: float = 360.0,
+                                alignment: str = "right", reversed_dir: bool = False) -> Dict[str, Any]:
+        self._require_sketch()
+        if not entity_ids:
+            raise SolidWorksError("sketch.pattern.circular needs entities")
+        count = int(count)
+        if count < 2:
+            raise SolidWorksError("circular pattern count must be >= 2")
+        if count > 500:
+            raise SolidWorksError("pattern would create more than 500 instances")
+        angle_deg = float(angle_deg)
+        if reversed_dir:
+            angle_deg = -angle_deg
+        full_turn = abs(abs(angle_deg) - 360.0) <= 1e-9
+        step = angle_deg / count if full_turn else (angle_deg / (count - 1) if count > 1 else 0.0)
+        a = str(alignment or "right").lower()
+        if a == "left":
+            start = - (count - 1) * step
+        elif a == "center":
+            start = - ((count - 1) * step) / 2.0
+        else:
+            start = 0.0
+
+        created_curves: List[str] = []
+        created_points: List[str] = []
+        constraints: List[str] = []
+        for i in range(count):
+            ang = start + i * step
+            if abs(ang) <= 1e-9:
+                continue
+            res = self._copy_sketch_entities(entity_ids, angle_deg=ang, center=(float(center[0]), float(center[1])))
+            created_curves.extend(res["curves"])
+            created_points.extend(res["points"])
+            constraints.extend(res["constraints"])
+        return {
+            "created": {"curves": created_curves, "points": created_points, "constraints": constraints},
+            "instances": count,
+            "center": [float(center[0]), float(center[1])],
+            "source": list(entity_ids),
+        }
+
     # -- curve flags and deletion ------------------------------------------
     def set_construction(self, entity_ids: Sequence[str],
                          value: Optional[bool] = None) -> Dict[str, Any]:
@@ -1860,6 +2323,25 @@ class SolidWorksDocument:
         if entity is None:
             raise SolidWorksError(f"unknown sketch entity {entity_id!r}")
         return entity
+
+    def sketch_point_xy(self, entity_id: str) -> Tuple[float, float]:
+        entity = self._entity(entity_id)
+        if entity.kind != "point":
+            raise SolidWorksError(f"{entity_id!r} is not a sketch point")
+        return (float(entity.u), float(entity.v))
+
+    def sketch_line_direction(self, entity_id: str) -> Tuple[float, float]:
+        entity = self._entity(entity_id)
+        if entity.kind != "line":
+            raise SolidWorksError(f"{entity_id!r} is not a sketch line")
+        start = self._entities.get(str(entity.extra.get("start") or ""))
+        end = self._entities.get(str(entity.extra.get("end") or ""))
+        if start is None or end is None:
+            raise SolidWorksError(f"{entity_id!r} has no measurable end points")
+        dx, dy = float(end.u - start.u), float(end.v - start.v)
+        if math.hypot(dx, dy) <= 1e-12:
+            raise SolidWorksError(f"{entity_id!r} has zero length")
+        return (dx, dy)
 
     def _origin_point(self) -> Any:
         sketch = self._require_sketch()

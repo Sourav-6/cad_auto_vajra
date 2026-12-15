@@ -30,7 +30,7 @@ from solidworks_api import (
 KERNEL = "solidworks"
 
 #: Bumped whenever a command's parameters, tiers or semantics change.
-MANIFEST_VERSION = 4
+MANIFEST_VERSION = 5
 
 
 class CommandError(SolidWorksError):
@@ -320,8 +320,7 @@ _UNSUPPORTED: Dict[str, str] = {
     "form.surface": "freeform is not supported by the SolidWorks backend",
     "sketch.project": "projected/offset sketch entities are scheduled for W1c",
     "sketch.offset": "projected/offset sketch entities are scheduled for W1c",
-    "sketch.mirror": "sketch mirroring is scheduled for W1c",
-    "sketch.pattern.rectangular": "sketch patterns are scheduled for W1c",
+    # sketch.mirror / sketch.pattern.* implemented in W1c2
     "sketch.trim": "sketch trimming is scheduled for W1c",
     "sketch.move": "sketch moves are scheduled for W1c",
     "sketch.constraint.curvature": "curvature relations are scheduled for W3",
@@ -1038,6 +1037,132 @@ def _sketch_delete(context: CommandContext, params: Dict[str, Any]) -> Dict[str,
     if not entities:
         raise CommandError("sketch.delete needs entities")
     return context.modeller.delete_entities(list(entities))
+
+
+@command("sketch.mirror", "cheap",
+         "Mirror sketch entities across a line or a sketch-projected axis and add symmetry constraints.",
+         params={"entities": "[curve/point ids]", "line": "straight curve id",
+                 "x": "bool (mirror across sketch X axis)", "y": "bool (mirror across sketch Y axis)",
+                 "axis": "X|Y|Z or {axis: X|Y|Z} (origin axis projected into the sketch plane)"},
+         required=("entities",),
+         needs=("sketch_open",))
+def _sketch_mirror(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    entities = params.get("entities")
+    if isinstance(entities, str):
+        entities = [entities]
+    if not entities:
+        raise CommandError("sketch.mirror needs entities")
+    result = context.modeller.sketch_mirror(
+        [str(v) for v in entities],
+        line=params.get("line"),
+        x=bool(params.get("x", False)),
+        y=bool(params.get("y", False)),
+        axis=params.get("axis"),
+    )
+    context.remember_entities({
+        "curves": result.get("created", {}).get("curves", []),
+        "points": result.get("created", {}).get("points", []),
+    })
+    return {
+        "created": result.get("created", {}),
+        "source": result.get("source", []),
+    }
+
+
+def _resolve_sketch_direction(context: CommandContext, value: Any, *, name: str) -> Tuple[float, float] | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        # line id reference
+        resolver = getattr(context.modeller, "sketch_line_direction", None)
+        if resolver is None:
+            raise CommandError(f"{name}: direction line references are not supported by this backend")
+        return resolver(value)
+    if isinstance(value, (list, tuple)) and len(value) == 2:
+        return (float(value[0]), float(value[1]))
+    raise CommandError(f"{name} must be a [x,y] vector or a sketch line id")
+
+
+@command("sketch.pattern.rectangular", "cheap",
+         "Copy sketch entities in a rectangular grid (linear pattern).",
+         params={"entities": "[curve/point ids]", "count": "int (>=1)", "spacing": "mm|expression",
+                 "count2": "int (>=1, default 1)", "spacing2": "mm|expression",
+                 "direction": "line id or [x,y]", "direction2": "line id or [x,y]",
+                 "dir": "[x,y] vector (alias)", "dir2": "[x,y] vector (alias)",
+                 "alignment": "left|center|right", "alignment2": "left|center|right",
+                 "reversed": "bool", "reversed2": "bool"},
+         required=("entities", "count", "spacing"),
+         needs=("sketch_open",))
+def _sketch_pattern_rectangular(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    entities = params.get("entities")
+    if isinstance(entities, str):
+        entities = [entities]
+    if not entities:
+        raise CommandError("sketch.pattern.rectangular needs entities")
+    count = int(_required(params, "count"))
+    spacing = context.length(_required(params, "spacing"), "spacing")
+    count2 = int(params.get("count2", 1) or 1)
+    spacing2 = context.length(params.get("spacing2", 0.0), "spacing2") if count2 > 1 else float(params.get("spacing2", 0.0) or 0.0)
+    dir1 = _resolve_sketch_direction(context, params.get("direction", params.get("dir")), name="direction")
+    dir2 = _resolve_sketch_direction(context, params.get("direction2", params.get("dir2")), name="direction2")
+    result = context.modeller.sketch_pattern_rectangular(
+        [str(v) for v in entities],
+        count=count,
+        spacing_mm=float(spacing),
+        count2=count2,
+        spacing2_mm=float(spacing2),
+        dir1=dir1,
+        dir2=dir2,
+        alignment=str(params.get("alignment", "right")),
+        alignment2=str(params.get("alignment2", "right")),
+        reversed1=bool(params.get("reversed", False)),
+        reversed2=bool(params.get("reversed2", False)),
+    )
+    context.remember_entities({"curves": result.get("created", {}).get("curves", []), "points": result.get("created", {}).get("points", [])})
+    return {
+        "created": result.get("created", {}),
+        "instances": result.get("instances"),
+        "source": result.get("source", []),
+    }
+
+
+@command("sketch.pattern.circular", "cheap",
+         "Copy sketch entities around a center point.",
+         params={"entities": "[curve/point ids]", "center": "[u,v] or point id", "count": "int (>=2)",
+                 "angle": "deg (default 360)", "alignment": "left|center|right", "reversed": "bool"},
+         required=("entities", "center", "count"),
+         needs=("sketch_open",))
+def _sketch_pattern_circular(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    entities = params.get("entities")
+    if isinstance(entities, str):
+        entities = [entities]
+    if not entities:
+        raise CommandError("sketch.pattern.circular needs entities")
+    center = _required(params, "center")
+    if isinstance(center, str):
+        resolver = getattr(context.modeller, "sketch_point_xy", None)
+        if resolver is None:
+            raise CommandError("center point references are not supported by this backend")
+        center = resolver(center)
+    elif isinstance(center, (list, tuple)) and len(center) == 2:
+        center = (float(center[0]), float(center[1]))
+    else:
+        raise CommandError("center must be [u,v] or a point id")
+    result = context.modeller.sketch_pattern_circular(
+        [str(v) for v in entities],
+        center=(float(center[0]), float(center[1])),
+        count=int(_required(params, "count")),
+        angle_deg=context.angle(params.get("angle", 360.0), "pattern angle"),
+        alignment=str(params.get("alignment", "right")),
+        reversed_dir=bool(params.get("reversed", False)),
+    )
+    context.remember_entities({"curves": result.get("created", {}).get("curves", []), "points": result.get("created", {}).get("points", [])})
+    return {
+        "created": result.get("created", {}),
+        "instances": result.get("instances"),
+        "center": result.get("center"),
+        "source": result.get("source", []),
+    }
 
 
 def _constraint_pair(params: Dict[str, Any], what: str):

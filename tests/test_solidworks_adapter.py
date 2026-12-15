@@ -977,6 +977,39 @@ class RecordingModeller:
         return {'ellipse': 'e1', 'curves': ['e1', 'l1', 'l2'], 'points': ['p1'],
                 'center': 'p1', 'major_radius_mm': 20.0, 'minor_radius_mm': 10.0}
 
+    def sketch_mirror(self, entity_ids, line=None, x=False, y=False, axis=None):
+        self.calls.append(('sketch_mirror', list(entity_ids), line, x, y, axis))
+        return {
+            'created': {
+                'curves': ['l2'],
+                'points': ['p2', 'p3'],
+                'constraints': ['sgSYMMETRIC', 'sgSYMMETRIC'],
+            },
+            'source': list(entity_ids),
+        }
+
+    def sketch_pattern_rectangular(self, entity_ids, count, spacing_mm, count2=1, spacing2_mm=0.0,
+                                   dir1=None, dir2=None, alignment='right', alignment2='right',
+                                   reversed1=False, reversed2=False):
+        self.calls.append(('sketch_pattern_rectangular', list(entity_ids), count, spacing_mm, count2, spacing2_mm,
+                           dir1, dir2, alignment, alignment2, reversed1, reversed2))
+        return {
+            'created': {'curves': ['c2', 'c3'], 'points': ['p2', 'p3'], 'constraints': []},
+            'instances': count * count2,
+            'source': list(entity_ids),
+        }
+
+    def sketch_pattern_circular(self, entity_ids, center, count, angle_deg=360.0,
+                                alignment='right', reversed_dir=False):
+        self.calls.append(('sketch_pattern_circular', list(entity_ids), center, count, angle_deg, alignment, reversed_dir))
+        return {
+            'created': {'curves': ['l2', 'l3'], 'points': ['p2', 'p3'], 'constraints': []},
+            'instances': count,
+            'center': [float(center[0]), float(center[1])],
+            'source': list(entity_ids),
+        }
+
+
     def sketch_polygon(self, center, radius, sides, inscribed=True, angle_deg=0.0,
                        construction=False, connect=True):
         self.calls.append(('sketch_polygon', center, radius, sides, inscribed,
@@ -1432,6 +1465,48 @@ class TranslatorTests(unittest.TestCase):
             self.run_command('sketch.slot.arc_center',
                              {'center': [0, 0], 'start': [20, 0], 'width': 6})
 
+    def test_sketch_mirror_reports_created_entities(self):
+        self.run_command('sketch.create', {'plane': 'XY'})
+        result = self.run_command('sketch.mirror', {
+            'entities': ['l1'],
+            'x': True,
+        })
+        call = [c for c in self.modeller.calls if c[0] == 'sketch_mirror'][0]
+        self.assertEqual(call[1], ['l1'])
+        self.assertTrue(call[3])  # x flag
+        self.assertEqual(result['created']['curves'], ['l2'])
+        self.assertIn('source', result)
+
+    def test_sketch_pattern_rectangular_forwards_args(self):
+        self.run_command('sketch.create', {'plane': 'XY'})
+        result = self.run_command('sketch.pattern.rectangular', {
+            'entities': ['c1'],
+            'count': 3,
+            'spacing': '10 mm',
+            'count2': 2,
+            'spacing2': '5 mm',
+        })
+        call = [c for c in self.modeller.calls if c[0] == 'sketch_pattern_rectangular'][0]
+        self.assertEqual(call[1], ['c1'])
+        self.assertEqual(call[2], 3)
+        self.assertEqual(call[3], 10.0)
+        self.assertEqual(result['instances'], 6)
+
+    def test_sketch_pattern_circular_forwards_args(self):
+        self.run_command('sketch.create', {'plane': 'XY'})
+        result = self.run_command('sketch.pattern.circular', {
+            'entities': ['l1'],
+            'center': [0, 0],
+            'count': 4,
+            'angle': 360,
+        })
+        call = [c for c in self.modeller.calls if c[0] == 'sketch_pattern_circular'][0]
+        self.assertEqual(call[1], ['l1'])
+        self.assertEqual(call[2], (0.0, 0.0))
+        self.assertEqual(call[3], 4)
+        self.assertEqual(result['instances'], 4)
+
+
 
 # ---------------------------------------------------------------------------
 # MCP server tests
@@ -1514,7 +1589,7 @@ class McpServerTests(unittest.TestCase):
                            'params': {}})['result']['serverInfo']
         self.assertEqual(info['kernel'], 'solidworks')
         manifest = info['capabilities']
-        self.assertEqual(manifest['manifest_version'], 4)
+        self.assertEqual(manifest['manifest_version'], 5)
         self.assertEqual(manifest['command_count'], len(commands.supported_command_ids()))
         self.assertIn('solid.extrude', manifest['commands'])
         self.assertEqual(manifest['tiers'], ['cheap'])
@@ -1705,3 +1780,5 @@ class EndToEndFakeComTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+

@@ -458,7 +458,10 @@ The box proves the protocol; the plate proves sketch → extrude → cut → fil
       `sketch.slot.center_to_center/overall/center_point/arc_three_point/arc_center`, all built
       from the proven line/arc/point primitives and welded with coincident/equal/tangent/midpoint
       relations; `--case wave-b` smoke (hexagonal plate with a through slot).
-- [ ] W1c2 sketch mirror and rectangular/circular sketch patterns (exact geometry copies).
+- [x] W1c2 sketch mirror and rectangular/circular sketch patterns: sketch.mirror copies
+      line/circle/arc/ellipse/point entities across a line or sketch-projected axis and adds
+      symmetry/equal constraints; sketch.pattern.rectangular/circular copy entities by
+      translation/rotation with alignment/reversed options (exact geometry copies).
 - [ ] W1c3 SolidWorks-native sketch offset/project/trim/fillet/chamfer (remote-gated: new
       `SketchManager` signatures must be verified on the SolidWorks machine first).
 - [ ] W1c4 sketch move/move-points/scale and dof-0 solve enforcement.
@@ -523,7 +526,7 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 | M0 Baseline | Done | 2026-12-10 | D1–D6/D11/D12 decided; 8 benchmarks selected with volumes; pywin32 present, SolidWorks not installed here |
 | M1 Kernel plumbing | Done | 2026-12-09 | `376cf64`; 45 tests pass; solidworks-without-adapter verified clear error |
 | M2 Adapter core | In progress | 2026-12-10 | `ea57918`, `495ca51`, `cfb4bb8`, `2bed3ef`, `fd243d1`: adapter, translator, MCP server, backend-aware bridge/UI, SelectByRay picks, smoke script, fake-COM tests (96 pass); real COM smoke pending SolidWorks machine |
-| M3 Waves + Codex | In progress | 2026-12-14 | Registry + capability manifest done; Codex ACP + SolidWorks wired (kernel-aware prompt/save/measure, adapter reopen verification); W1a sketch geometry, W1b relations and W1c1 polygons/slots done (`ADAPTER_VERSION 0.4.0`, `MANIFEST_VERSION 4`, 143 tests); W1c2–W1c4 and W2 remain |
+| M3 Waves + Codex | In progress | 2026-12-15 | Registry + capability manifest done; Codex ACP + SolidWorks wired (kernel-aware prompt/save/measure, adapter reopen verification); W1a sketch geometry, W1b relations, W1c1 polygons/slots and W1c2 mirror/patterns done (ADAPTER_VERSION 0.5.0, MANIFEST_VERSION 5, 146 tests); W1c3-W1c4 and W2 remain |
 | M3.5 Surface wave | Not started | — | Gated by D11/D12 |
 | M4 Assemblies / editing | Not started | — | Gated by D3 |
 | M5 Hardening / docs | Not started | — | — |
