@@ -1595,6 +1595,11 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         model = str(req.get('model', '') or '').strip()
         reasoning = req.get('reasoning', 'high')
         fast_mode = req.get('fast_mode', 'off')
+        verify_phase = req.get('verify_phase', True)
+        if isinstance(verify_phase, str):
+            verify_phase = verify_phase.strip().lower() not in ('0', 'false', 'no', 'off')
+        else:
+            verify_phase = bool(verify_phase)
         engine = str(req.get('engine', 'local')).strip().lower()
         try:
             kernel = normalize_kernel(req.get('kernel') or req.get('backend'))
@@ -2228,6 +2233,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         model = str((params.get('model', [''])[0] or '')).strip()
         reasoning = params.get('reasoning', ['high'])[0]
         fast_mode = params.get('fast_mode', ['off'])[0]
+        verify_phase_raw = params.get('verify_phase', ['1'])[0]
+        verify_phase = str(verify_phase_raw).strip().lower() not in ('0', 'false', 'no', 'off')
         prompt = params.get('prompt', [''])[0]
         filename = params.get('filename', [''])[0]
         filenames_raw = params.get('filenames', [''])[0]
@@ -2299,6 +2306,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 model=model,
                 reasoning=reasoning,
                 fast_mode=fast_mode,
+                verify_phase=verify_phase,
                 prompt=prompt,
                 primary_filename=primary_filename,
                 selected_filenames=selected_filenames,
@@ -2321,6 +2329,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         model,
         reasoning,
         fast_mode,
+        verify_phase,
         prompt,
         primary_filename,
         selected_filenames,

@@ -3414,6 +3414,13 @@
               <span class="pace-caption" id="apiModelStatusText" style="font-size: 10.5px;">Checking API...</span>
             </div>
 
+            <div class="pace-group" id="verifyPhaseGroup" title="After build, save outputs then run the final verification/measurement pass (Stage 3). Turn off to save outputs without post-build verification.">
+              <label class="pace-caption" style="display:inline-flex; align-items:center; gap:8px; cursor:pointer; user-select:none; text-transform:none; letter-spacing:0;">
+                <input type="checkbox" id="verifyPhaseToggle" checked onchange="setVerifyPhase(this.checked)" style="width:14px; height:14px; accent-color: var(--accent-solid, #4f8cff); cursor:pointer; margin:0;" />
+                <span>Verify output</span>
+              </label>
+            </div>
+
             <div class="pace-group" id="blueprintPaceGroup">
               <span class="pace-caption">Pace</span>
               <div class="segmented" role="group" aria-label="Build pace">
@@ -6374,7 +6381,7 @@
       // When resuming from the active session's checkpoint, forward the session id
       // so the server can tie the build back to the right job folder.
       const effectiveSessionId = resumeJobId ? resumeJobId : sessionId;
-      const sseUrl = `/api/stream_build?build_id=${encodeURIComponent(activeBuildId)}&resume_job=${encodeURIComponent(resumeJobId || '')}&session_id=${encodeURIComponent(effectiveSessionId || '')}&session_name=${encodeURIComponent(sessionName || '')}&engine=${encodeURIComponent(buildEngine)}&kernel=${encodeURIComponent(buildKernel)}&model=${encodeURIComponent(activeModel)}&reasoning=${encodeURIComponent(activeReasoning)}&fast_mode=${encodeURIComponent(activeFast)}&speed=${encodeURIComponent(buildSpeed)}&prompt=${encodeURIComponent(prompt)}&filename=${encodeURIComponent(filename)}&filenames=${encodeURIComponent(JSON.stringify(selectedNames))}&custom_code=${encodeURIComponent(customCode)}`;
+      const sseUrl = `/api/stream_build?build_id=${encodeURIComponent(activeBuildId)}&resume_job=${encodeURIComponent(resumeJobId || '')}&session_id=${encodeURIComponent(effectiveSessionId || '')}&session_name=${encodeURIComponent(sessionName || '')}&engine=${encodeURIComponent(buildEngine)}&kernel=${encodeURIComponent(buildKernel)}&model=${encodeURIComponent(activeModel)}&reasoning=${encodeURIComponent(activeReasoning)}&fast_mode=${encodeURIComponent(activeFast)}&verify_phase=${getVerifyPhase() ? '1' : '0'}&speed=${encodeURIComponent(buildSpeed)}&prompt=${encodeURIComponent(prompt)}&filename=${encodeURIComponent(filename)}&filenames=${encodeURIComponent(JSON.stringify(selectedNames))}&custom_code=${encodeURIComponent(customCode)}`;
 
       try {
         if (eventSource) eventSource.close();
@@ -6528,8 +6535,14 @@
                   metricStatus.innerText = 'Review Required';
                   setApproveReviewVisible(true);
                 } else {
-                  metricStatus.style.color = data.closed === false ? 'var(--warn-text)' : 'var(--ok-text)';
-                  metricStatus.innerText = data.closed === false ? 'Open Shell' : 'Watertight';
+                  const verificationSkipped = !!(data.verification_skipped || (data.validation && data.validation.verification_skipped));
+                  if (verificationSkipped) {
+                    metricStatus.style.color = 'var(--warn-text)';
+                    metricStatus.innerText = 'Unverified';
+                  } else {
+                    metricStatus.style.color = data.closed === false ? 'var(--warn-text)' : 'var(--ok-text)';
+                    metricStatus.innerText = data.closed === false ? 'Open Shell' : 'Watertight';
+                  }
                   setApproveReviewVisible(false);
                 }
               }
@@ -6642,6 +6655,7 @@
             model: activeModel,
             reasoning: activeReasoning,
             fast_mode: activeFast,
+            verify_phase: getVerifyPhase(),
             prompt: prompt,
             filename: filename,
             filenames: selectedNames,
@@ -6677,8 +6691,14 @@
             metricStatus.innerText = 'Failed';
             setApproveReviewVisible(false);
           } else {
-            metricStatus.style.color = data.closed === false ? 'var(--warn-text)' : 'var(--ok-text)';
-            metricStatus.innerText = data.closed === false ? 'Open Shell' : 'Watertight';
+            const verificationSkipped = !!(data.verification_skipped || (data.validation && data.validation.verification_skipped));
+            if (verificationSkipped) {
+              metricStatus.style.color = 'var(--warn-text)';
+              metricStatus.innerText = 'Unverified';
+            } else {
+              metricStatus.style.color = data.closed === false ? 'var(--warn-text)' : 'var(--ok-text)';
+              metricStatus.innerText = data.closed === false ? 'Open Shell' : 'Watertight';
+            }
             setApproveReviewVisible(false);
           }
         }
@@ -6844,6 +6864,28 @@ Output only the JSON command array [ ... ].`;
 
     let sfxEnabled = true;
     let sfxCtx = null;
+    let verifyPhaseEnabled = true;
+
+    function getVerifyPhase() {
+      const el = document.getElementById('verifyPhaseToggle');
+      if (el) return !!el.checked;
+      try { return localStorage.getItem('solidflow.build.verify_phase') !== 'off'; } catch (e) { return true; }
+    }
+
+    function setVerifyPhase(enabled, persist = true) {
+      verifyPhaseEnabled = !!enabled;
+      const el = document.getElementById('verifyPhaseToggle');
+      if (el) el.checked = verifyPhaseEnabled;
+      if (persist) {
+        try { localStorage.setItem('solidflow.build.verify_phase', verifyPhaseEnabled ? 'on' : 'off'); } catch (e) {}
+      }
+    }
+
+    function initVerifyPhase() {
+      let enabled = true;
+      try { enabled = localStorage.getItem('solidflow.build.verify_phase') !== 'off'; } catch (e) { enabled = true; }
+      setVerifyPhase(enabled, false);
+    }
 
     function loadSfxPreference() {
       try {
@@ -8228,6 +8270,7 @@ Output only the JSON command array [ ... ].`;
     window.addEventListener('DOMContentLoaded', () => {
       applyTheme(getCurrentTheme(), false);
       loadSfxPreference();
+      initVerifyPhase();
       initInteractiveFeedback();
       initResizableLayout();
       initStageInspectionTools();

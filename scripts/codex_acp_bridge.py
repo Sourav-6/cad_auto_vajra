@@ -713,6 +713,7 @@ def build_with_codex_acp(
     on_process=None,
     resume_job_dir=None,
     backend="",
+    verify_phase=None,
 ):
     """Run Codex ACP (codex-acp CLI, stdio JSON-RPC) with a CAD kernel MCP server."""
     def emit(event_type, data):
@@ -727,6 +728,7 @@ def build_with_codex_acp(
     is_solidworks = backend_name == "solidworks"
     product_name = "SolidWorks" if is_solidworks else "SolidCraft"
     native_suffix = ".sldprt" if is_solidworks else ".sc"
+    verify_phase = _env_flag("CODEX_VERIFY_PHASE", "1") if verify_phase is None else bool(verify_phase)
     skill_files = (
         ("scripts/solidworks_SKILL.md", "scripts/solidworks_reference.md")
         if is_solidworks else
@@ -1083,10 +1085,14 @@ def build_with_codex_acp(
             # verification adapter can reopen the saved .sldprt cleanly.
             _kill_process_tree(proc)
             proc = None
-        emit("stage", {"stage": 3, "status": "in-progress", "label": f"Verifying {product_name} Output"})
-        measured_vol, is_closed, body_count, _measure_data = _measure_backend_result(
-            backend_name, solidcraft_args, sc_path
-        )
+        emit("stage", {"stage": 3, "status": "in-progress", "label": f"Verifying {product_name} Output" if verify_phase else f"Saving {product_name} Output (verification skipped)"})
+        if verify_phase:
+            measured_vol, is_closed, body_count, _measure_data = _measure_backend_result(
+                backend_name, solidcraft_args, sc_path
+            )
+        else:
+            measured_vol, is_closed, body_count, _measure_data = (None, None, 0, {})
+            emit("log", {"text": f"[CODEX] Verification phase skipped by user; keeping saved outputs without measuring.", "level": "warning"})
         artifact_paths = [p for p in (sc_path, step_path) if p and Path(p).exists() and Path(p).stat().st_size > 0]
         completed_outputs = []
         for p in artifact_paths:
@@ -1097,33 +1103,45 @@ def build_with_codex_acp(
                 mtime = 0
             if mtime >= run_started_at - 5:
                 completed_outputs.append({"name": pp.name, "path": str(pp), "kind": pp.suffix.lstrip('.').lower()})
-        has_verified_body = body_count > 0 and bool(is_closed)
+        has_verified_body = bool(verify_phase) and body_count > 0 and bool(is_closed)
         has_artifacts = len(artifact_paths) > 0
         has_fresh_artifacts = len(completed_outputs) > 0
         verified = has_verified_body and has_fresh_artifacts
         findings = []
-        if not has_verified_body:
-            findings.append(f"No closed solid body was verified in {product_name} after the Codex run.")
-        elif not is_closed:
-            findings.append(f"{product_name} reports a body that is not a closed solid; surfaces are listed separately.")
-        if not has_artifacts:
-            findings.append(f"No {native_suffix}/.step artifact was produced for this run.")
-        elif not completed_outputs:
-            findings.append(f"Only pre-existing output artifacts were found; no fresh {native_suffix}/.step was confirmed for this run.")
+        if verify_phase:
+            if not has_verified_body:
+                findings.append(f"No closed solid body was verified in {product_name} after the Codex run.")
+            elif not is_closed:
+                findings.append(f"{product_name} reports a body that is not a closed solid; surfaces are listed separately.")
+            if not has_artifacts:
+                findings.append(f"No {native_suffix}/.step artifact was produced for this run.")
+            elif not completed_outputs:
+                findings.append(f"Only pre-existing output artifacts were found; no fresh {native_suffix}/.step was confirmed for this run.")
+        else:
+            if not has_artifacts:
+                findings.append(f"No {native_suffix}/.step artifact was produced for this run.")
+            elif not completed_outputs:
+                findings.append(f"Only pre-existing output artifacts were found; no fresh {native_suffix}/.step was confirmed for this run.")
         stop_reason = prompt_res.get("result", {}).get("stopReason", "end_turn")
         summary_text = "\n\n".join(final_agent_messages)[-4000:] if final_agent_messages else ""
-        if _summary_indicates_blocker(summary_text) and not (user_confirmed and verified):
+        if verify_phase and _summary_indicates_blocker(summary_text) and not (user_confirmed and verified):
             if verified:
                 findings.append("Codex summary indicates unresolved/review-required details; designer review is required.")
             verified = False
-        review_required = (not verified) or bool(findings)
-        emit("stage", {"stage": 3, "status": "completed" if verified and not review_required else "warning", "label": "Output Verified" if verified and not review_required else "Output Verification Incomplete"})
+        review_required = ((not verified) if verify_phase else (not has_fresh_artifacts)) or bool(findings)
+        if verify_phase:
+            stage3_label = "Output Verified" if verified and not review_required else "Output Verification Incomplete"
+            stage3_status = "completed" if verified and not review_required else "warning"
+        else:
+            stage3_label = "Output Saved (verification skipped)" if has_fresh_artifacts and not findings else "Output Save Incomplete"
+            stage3_status = "completed" if has_fresh_artifacts and not findings else "warning"
+        emit("stage", {"stage": 3, "status": stage3_status, "label": stage3_label})
         prev_failure = (prev_checkpoint or {}).get("failure_reason") or ""
         cur_reason = "; ".join(findings[:3])
         repeated_same_block = bool(user_confirmed and prev_failure and cur_reason and prev_failure == cur_reason)
-        needs_input = bool((not verified) and summary_text.strip() and not repeated_same_block)
+        needs_input = bool((not verified) and summary_text.strip() and not repeated_same_block) if verify_phase else False
         val_obj = {
-            "ok": bool(verified and not findings),
+            "ok": bool((verified and not findings) if verify_phase else (has_fresh_artifacts and not findings)),
             "review_required": bool(review_required),
             "needs_input": needs_input,
             "clarification": summary_text.strip()[-2000:] if needs_input else "",
@@ -1131,6 +1149,10 @@ def build_with_codex_acp(
             "checks": [],
             "artifacts": {"ok": has_artifacts, "checks": [], "findings": [] if has_artifacts else [f"No {native_suffix}/.step artifact was produced for this run."]},
             "requirements": {"total": 0, "passed": 0, "failed": 0, "unchecked": 0, "items": []},
+            "volume_mm3": measured_vol,
+            "body_count": body_count,
+            "closed": is_closed,
+            "verification_skipped": (not verify_phase),
         }
         val_json_path = job_dir / "validation.json"
         val_obj["validation_path"] = str(val_json_path)
@@ -1138,17 +1160,22 @@ def build_with_codex_acp(
 
         checkpoint_state["acp_session_id"] = session_id
         checkpoint_state["completed_outputs"] = completed_outputs or [{"name": Path(p).name, "path": str(p), "kind": Path(p).suffix.lstrip('.').lower()} for p in artifact_paths]
-        checkpoint_state["status"] = "completed" if verified else ("review_required" if review_required and has_artifacts else "failed")
-        checkpoint_state["failure_reason"] = "" if verified else "; ".join(findings[:3])
+        if verify_phase:
+            checkpoint_state["status"] = "completed" if verified else ("review_required" if review_required and has_artifacts else "failed")
+            checkpoint_state["failure_reason"] = "" if verified else "; ".join(findings[:3])
+        else:
+            checkpoint_state["status"] = "completed" if has_fresh_artifacts and not findings else "failed"
+            checkpoint_state["failure_reason"] = "" if has_fresh_artifacts and not findings else "; ".join(findings[:3])
         checkpoint_state["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         _write_checkpoint(job_dir, checkpoint_state)
 
         result = {
-            "ok": bool(verified),
+            "ok": bool(val_obj["ok"]),
             "job_id": job_dir.name,
-            "resumable": not bool(verified),
+            "resumable": bool(review_required),
             "review_required": bool(review_required),
             "needs_input": needs_input,
+            "verification_skipped": (not verify_phase),
             "part_name": provisional_title,
             "features": max(1, tool_calls_count),
             "volume_mm3": measured_vol,

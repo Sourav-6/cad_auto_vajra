@@ -301,6 +301,7 @@ def get_api_config(model: Optional[str] = None) -> Dict[str, Any]:
         "idle_timeout_s": _int_env("API_IDLE_TIMEOUT_S", 300, minimum=10, maximum=3600),
         "partial_save": _bool_env("API_PARTIAL_SAVE", True),
         "tool_timeout_s": _int_env("API_TOOL_TIMEOUT_S", 300, minimum=5, maximum=3600),
+        "verify_phase": _bool_env("API_VERIFY_PHASE", True),
     }
 
 
@@ -977,6 +978,7 @@ def build_with_api(
     on_process: Optional[Callable[[Any], None]] = None,
     resume_job_dir=None,
     backend: str = "",
+    verify_phase: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Build a part by driving SolidCraft MCP with an OpenAI-compatible model."""
     cfg = get_api_config(api_model)
@@ -984,6 +986,10 @@ def build_with_api(
         cfg["timeout_s"] = int(timeout_s)
     if idle_timeout_s is not None:
         cfg["idle_timeout_s"] = int(idle_timeout_s)
+    if verify_phase is None:
+        verify_phase = bool(cfg.get("verify_phase", True))
+    else:
+        verify_phase = bool(verify_phase)
 
     def emit(event_type: str, data: Dict[str, Any]) -> None:
         if on_event:
@@ -1369,7 +1375,11 @@ def build_with_api(
             emit("log", {"text": "[API] Step limit reached; verifying the current design.", "level": "warning"})
 
         emit("stage", {"stage": 2, "status": "completed", "label": "API Modeling Complete"})
-        emit("stage", {"stage": 3, "status": "in-progress", "label": "Saving & Verifying SolidCraft Output"})
+        emit("stage", {
+            "stage": 3,
+            "status": "in-progress",
+            "label": "Saving & Verifying SolidCraft Output" if verify_phase else "Saving Output (verification skipped)",
+        })
 
         save_error = ""
         try:
@@ -1384,35 +1394,38 @@ def build_with_api(
             emit("log", {"text": f"[API] STEP export failed: {exc}", "level": "warning"})
 
         measured_vol = None
-        is_closed = True
+        is_closed = None if not verify_phase else True
         body_count = 0
         measure_data: Dict[str, Any] = {}
-        try:
-            measure_result = mcp.call_tool("measure", {}, timeout_s=cfg["tool_timeout_s"], cancel_event=cancel_event, heartbeat=heartbeat)
-            measure_text = _mcp_result_text(measure_result)
-            measure_metrics = _scan_measure_metrics(measure_text) if _scan_measure_metrics else None
-            if measure_metrics:
-                measured_vol = measure_metrics.get("volume_mm3")
-                is_closed = bool(measure_metrics.get("closed"))
-                body_count = int(measure_metrics.get("body_count") or 0)
+        if verify_phase:
             try:
-                parsed_measure = json.loads(measure_text)
-                if isinstance(parsed_measure, dict):
-                    measure_data = parsed_measure
-            except Exception:
-                measure_data = {}
-        except Exception as exc:
-            emit("log", {"text": f"[API] Live measure failed: {exc}", "level": "warning"})
-        if backend_name != "solidworks" and _measure_solidcraft_result is not None and body_count == 0:
-            try:
-                fallback_vol, fallback_closed, fallback_bodies, fallback_data = _measure_solidcraft_result(solidcraft_args, sc_path)
-                if fallback_bodies:
-                    measured_vol = fallback_vol
-                    is_closed = fallback_closed
-                    body_count = fallback_bodies
-                    measure_data = fallback_data or {}
-            except Exception:
-                pass
+                measure_result = mcp.call_tool("measure", {}, timeout_s=cfg["tool_timeout_s"], cancel_event=cancel_event, heartbeat=heartbeat)
+                measure_text = _mcp_result_text(measure_result)
+                measure_metrics = _scan_measure_metrics(measure_text) if _scan_measure_metrics else None
+                if measure_metrics:
+                    measured_vol = measure_metrics.get("volume_mm3")
+                    is_closed = bool(measure_metrics.get("closed"))
+                    body_count = int(measure_metrics.get("body_count") or 0)
+                try:
+                    parsed_measure = json.loads(measure_text)
+                    if isinstance(parsed_measure, dict):
+                        measure_data = parsed_measure
+                except Exception:
+                    measure_data = {}
+            except Exception as exc:
+                emit("log", {"text": f"[API] Live measure failed: {exc}", "level": "warning"})
+            if backend_name != "solidworks" and _measure_solidcraft_result is not None and body_count == 0:
+                try:
+                    fallback_vol, fallback_closed, fallback_bodies, fallback_data = _measure_solidcraft_result(solidcraft_args, sc_path)
+                    if fallback_bodies:
+                        measured_vol = fallback_vol
+                        is_closed = fallback_closed
+                        body_count = fallback_bodies
+                        measure_data = fallback_data or {}
+                except Exception:
+                    pass
+        else:
+            emit("log", {"text": "[API] Verification phase skipped by user; saved outputs without measuring.", "level": "warning"})
 
         artifact_paths = [path for path in (sc_path, step_path) if path and Path(path).exists() and Path(path).stat().st_size > 0]
         completed_outputs = [
@@ -1422,29 +1435,42 @@ def build_with_api(
         has_artifacts = bool(artifact_paths)
         is_assembly = bool((evidence or {}).get("components")) or "assembly" in str((evidence or {}).get("document_type") or "").lower()
         findings: List[str] = []
-        if body_count == 0:
-            findings.append("No measured solid body was verified by the CAD backend after the API run.")
-        if not has_artifacts:
-            findings.append("No native/.step artifact was produced for this run.")
-        if body_count > 0 and not is_closed:
-            findings.append("One or more bodies are not closed watertight solids.")
-        if body_count > 1 and not is_assembly:
-            findings.append("Multiple bodies were produced; the drawing evidence does not describe an assembly.")
-        if save_error:
-            findings.append(save_error)
-        verified = bool(body_count > 0 and has_artifacts and is_closed and (measured_vol or 0) > 0)
-        if not verified and not findings:
-            findings.append("The build could not be fully verified.")
         user_confirmed = _has_user_confirmation(prompt)
         summary_text = final_text[-4000:] if final_text else ""
-        if _summary_indicates_blocker(summary_text) and not (user_confirmed and verified):
-            if verified:
-                findings.append("The model summary reports unresolved or review-required details.")
+        if verify_phase:
+            if body_count == 0:
+                findings.append("No measured solid body was verified by the CAD backend after the API run.")
+            if not has_artifacts:
+                findings.append("No native/.step artifact was produced for this run.")
+            if body_count > 0 and not is_closed:
+                findings.append("One or more bodies are not closed watertight solids.")
+            if body_count > 1 and not is_assembly:
+                findings.append("Multiple bodies were produced; the drawing evidence does not describe an assembly.")
+            if save_error:
+                findings.append(save_error)
+            verified = bool(body_count > 0 and has_artifacts and is_closed and (measured_vol or 0) > 0)
+            if not verified and not findings:
+                findings.append("The build could not be fully verified.")
+            if _summary_indicates_blocker(summary_text) and not (user_confirmed and verified):
+                if verified:
+                    findings.append("The model summary reports unresolved or review-required details.")
+                verified = False
+            review_required = (not verified) or bool(findings)
+            needs_input = bool((not verified) and summary_text.strip() and not user_confirmed)
+            status = "completed" if (verified and not review_required) else "failed"
+            stage3_label = "Output Verified" if verified and not review_required else "Output Verification Incomplete"
+            stage3_status = "completed" if verified and not review_required else "warning"
+        else:
+            if not has_artifacts:
+                findings.append("No native/.step artifact was produced for this run.")
+            if save_error:
+                findings.append(save_error)
             verified = False
-        review_required = (not verified) or bool(findings)
-        needs_input = bool((not verified) and summary_text.strip() and not user_confirmed)
-
-        status = "completed" if (verified and not review_required) else "failed"
+            review_required = bool(not has_artifacts or save_error)
+            needs_input = False
+            status = "completed" if has_artifacts and not save_error else "failed"
+            stage3_label = "Output Saved (verification skipped)" if has_artifacts and not save_error else "Output Save Incomplete"
+            stage3_status = "completed" if has_artifacts and not save_error else "warning"
         final_state = checkpoint_state({
             "status": status,
             "failure_reason": " ".join(findings[:3]),
@@ -1460,7 +1486,7 @@ def build_with_api(
         usage_stats["model"] = cfg["model"]
         emit("usage", _usage_payload(usage_stats, cfg, is_final=True))
         validation = {
-            "ok": bool(verified and not review_required),
+            "ok": bool((verified and not review_required) if verify_phase else (has_artifacts and not save_error)),
             "review_required": bool(review_required),
             "needs_input": bool(needs_input),
             "clarification": summary_text.strip()[-2000:] if needs_input else "",
@@ -1476,6 +1502,7 @@ def build_with_api(
             "volume_mm3": measured_vol,
             "body_count": body_count,
             "closed": is_closed,
+            "verification_skipped": (not verify_phase),
         }
         try:
             (job_dir / "validation.json").write_text(json.dumps(validation, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -1483,7 +1510,7 @@ def build_with_api(
             pass
         emit("validation", validation)
 
-        if measured_vol is not None:
+        if verify_phase and measured_vol is not None:
             emit("metrics", {
                 "job_id": job_dir.name,
                 "part_name": provisional_title,
@@ -1495,22 +1522,25 @@ def build_with_api(
             })
         if review_required and findings:
             emit("log", {"text": "[API] Review required: " + " ".join(findings[:3]), "level": "warning"})
+        elif not verify_phase:
+            emit("log", {"text": "[API] Verification skipped; outputs saved but not measured.", "level": "warning"})
         emit("stage", {
             "stage": 3,
-            "status": "completed" if verified and not review_required else "warning",
-            "label": "Output Verified" if verified and not review_required else "Output Verification Incomplete",
+            "status": stage3_status,
+            "label": stage3_label,
         })
 
         return {
-            "ok": bool(verified and not review_required),
+            "ok": bool(validation["ok"]),
             "cancelled": False,
             "resumable": bool(review_required),
             "review_required": bool(review_required),
             "needs_input": bool(needs_input),
+            "verification_skipped": (not verify_phase),
             "part_name": provisional_title,
             "features": max(1, batch_count or feature_count),
             "volume_mm3": measured_vol,
-            "closed": is_closed if body_count else None,
+            "closed": is_closed if (verify_phase and body_count) else None,
             "body_count": body_count,
             "summary": summary_text,
             "usage": usage_stats,
