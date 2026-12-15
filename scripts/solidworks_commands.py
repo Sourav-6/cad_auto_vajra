@@ -30,7 +30,7 @@ from solidworks_api import (
 KERNEL = "solidworks"
 
 #: Bumped whenever a command's parameters, tiers or semantics change.
-MANIFEST_VERSION = 5
+MANIFEST_VERSION = 6
 
 
 class CommandError(SolidWorksError):
@@ -322,7 +322,7 @@ _UNSUPPORTED: Dict[str, str] = {
     "sketch.offset": "projected/offset sketch entities are scheduled for W1c",
     # sketch.mirror / sketch.pattern.* implemented in W1c2
     "sketch.trim": "sketch trimming is scheduled for W1c",
-    "sketch.move": "sketch moves are scheduled for W1c",
+    # sketch.move/scale implemented in W1c4
     "sketch.constraint.curvature": "curvature relations are scheduled for W3",
     "sketch.constraint.polygon": "polygon behaviours are not translated yet; draw the polygon explicitly",
     "sketch.auto_constrain_from_datum": "auto-constrain against a datum is not translated; use sketch.auto_constrain with dimensions:false",
@@ -1069,6 +1069,53 @@ def _sketch_mirror(context: CommandContext, params: Dict[str, Any]) -> Dict[str,
     }
 
 
+@command("sketch.move", "cheap",
+         "Move/rotate/scale sketch entities by recreating geometry (exact copy, optional delete of source).",
+         params={"entities": "[curve/point ids]", "dx": "mm", "dy": "mm", "angle": "deg",
+                 "center": "[u,v]", "scale": "number (>0)", "copy": "bool (default false)"},
+         required=("entities",),
+         needs=("sketch_open",))
+def _sketch_move(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    entities = params.get("entities")
+    if isinstance(entities, str):
+        entities = [entities]
+    if not entities:
+        raise CommandError("sketch.move needs entities")
+    center = params.get("center")
+    if center is not None:
+        if not (isinstance(center, (list, tuple)) and len(center) == 2):
+            raise CommandError("center must be [u,v]")
+        center = (float(center[0]), float(center[1]))
+    result = context.modeller.sketch_move(
+        [str(v) for v in entities],
+        dx=context.length(params.get("dx", 0.0), "dx"),
+        dy=context.length(params.get("dy", 0.0), "dy"),
+        angle_deg=context.angle(params.get("angle", 0.0), "move angle"),
+        center=center,
+        copy=bool(params.get("copy", False)),
+        scale=float(params.get("scale", 1.0) or 1.0),
+    )
+    context.remember_entities({
+        "curves": result.get("created", {}).get("curves", []),
+        "points": result.get("created", {}).get("points", []),
+    })
+    return result
+
+
+@command("sketch.scale", "cheap",
+         "Scale sketch entities about a center (recreates geometry).",
+         params={"entities": "[curve/point ids]", "scale": "number (>0)", "center": "[u,v]", "copy": "bool"},
+         required=("entities", "scale"),
+         needs=("sketch_open",))
+def _sketch_scale(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    payload = dict(params)
+    payload.setdefault("dx", 0.0)
+    payload.setdefault("dy", 0.0)
+    payload.setdefault("angle", 0.0)
+    return _sketch_move(context, payload)
+
+
+
 def _resolve_sketch_direction(context: CommandContext, value: Any, *, name: str) -> Tuple[float, float] | None:
     if value is None:
         return None
@@ -1436,17 +1483,32 @@ def _sketch_draw_dimensioned(context: CommandContext, params: Dict[str, Any]) ->
     return result
 
 
-@command("sketch.finish", "cheap", "Close the open sketch.", needs=("sketch_open",))
+@command("sketch.finish", "cheap", "Close the open sketch.",
+         params={"require_fully_constrained": "bool (default false)"},
+         needs=("sketch_open",))
 def _sketch_finish(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    if bool(params.get("require_fully_constrained", False)):
+        status = context.modeller.sketch_status()
+        if not status.get("fully_constrained"):
+            raise CommandError(
+                f"sketch is not fully constrained (status={status.get('constrained_status')}, dof={status.get('dof')})"
+            )
     result = context.modeller.finish_sketch()
     context.finish_active_sketch(result)
     return result
 
 
 @command("sketch.solve", "cheap", "Report the constraint state of the open sketch.",
+         params={"require_fully_constrained": "bool (default false)"},
          needs=("sketch_open",))
 def _sketch_solve(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
-    return context.modeller.sketch_status()
+    status = context.modeller.sketch_status()
+    if bool(params.get("require_fully_constrained", False)):
+        if not status.get("fully_constrained"):
+            raise CommandError(
+                f"sketch is not fully constrained (status={status.get('constrained_status')}, dof={status.get('dof')})"
+            )
+    return status
 
 
 @command("sketch.inspect", "cheap", "List the entities created in a sketch.",

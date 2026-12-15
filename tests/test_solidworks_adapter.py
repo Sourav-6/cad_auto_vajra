@@ -1009,6 +1009,19 @@ class RecordingModeller:
             'source': list(entity_ids),
         }
 
+    def sketch_move(self, entity_ids, dx=0.0, dy=0.0, angle_deg=0.0, center=None, copy=False, scale=1.0):
+        self.calls.append(('sketch_move', list(entity_ids), dx, dy, angle_deg, center, copy, scale))
+        return {
+            'created': {'curves': ['l9'], 'points': ['p9']},
+            'deleted': [] if copy else list(entity_ids),
+            'copy': bool(copy),
+            'source': list(entity_ids),
+        }
+
+    def sketch_status(self):
+        self.calls.append(('sketch_status',))
+        return {'sketch': 'Sketch1', 'fully_constrained': True, 'constrained_status': 0, 'dof': 0, 'segments': 1, 'errors': []}
+
 
     def sketch_polygon(self, center, radius, sides, inscribed=True, angle_deg=0.0,
                        construction=False, connect=True):
@@ -1506,6 +1519,40 @@ class TranslatorTests(unittest.TestCase):
         self.assertEqual(call[3], 4)
         self.assertEqual(result['instances'], 4)
 
+    def test_sketch_move_and_scale_forward_args(self):
+        self.run_command('sketch.create', {'plane': 'XY'})
+        moved = self.run_command('sketch.move', {
+            'entities': ['l1'], 'dx': '10 mm', 'dy': 5, 'angle': '15 deg', 'scale': 2.0, 'copy': True,
+        })
+        call = [c for c in self.modeller.calls if c[0] == 'sketch_move'][0]
+        self.assertEqual(call[1], ['l1'])
+        self.assertEqual(call[2], 10.0)
+        self.assertEqual(call[3], 5.0)
+        self.assertAlmostEqual(call[4], 15.0)
+        self.assertTrue(call[6])
+        self.assertEqual(call[7], 2.0)
+        self.assertTrue(moved['copy'])
+
+        scaled = self.run_command('sketch.scale', {'entities': ['l1'], 'scale': 0.5, 'center': [0, 0]})
+        call = [c for c in self.modeller.calls if c[0] == 'sketch_move'][-1]
+        self.assertEqual(call[7], 0.5)
+        self.assertEqual(scaled['source'], ['l1'])
+
+    def test_sketch_solve_can_require_fully_constrained(self):
+        self.run_command('sketch.create', {'plane': 'XY'})
+        ok = self.run_command('sketch.solve', {'require_fully_constrained': True})
+        self.assertTrue(ok['fully_constrained'])
+
+        self.modeller.sketch_status = lambda: {'sketch': 'Sketch1', 'fully_constrained': False, 'constrained_status': 1, 'dof': 2, 'segments': 1, 'errors': []}
+        with self.assertRaises(commands.CommandError):
+            self.run_command('sketch.solve', {'require_fully_constrained': True})
+
+    def test_sketch_finish_can_require_fully_constrained(self):
+        self.run_command('sketch.create', {'plane': 'XY'})
+        self.modeller.sketch_status = lambda: {'sketch': 'Sketch1', 'fully_constrained': False, 'constrained_status': 1, 'dof': 2, 'segments': 1, 'errors': []}
+        with self.assertRaises(commands.CommandError):
+            self.run_command('sketch.finish', {'require_fully_constrained': True})
+
 
 
 # ---------------------------------------------------------------------------
@@ -1589,7 +1636,7 @@ class McpServerTests(unittest.TestCase):
                            'params': {}})['result']['serverInfo']
         self.assertEqual(info['kernel'], 'solidworks')
         manifest = info['capabilities']
-        self.assertEqual(manifest['manifest_version'], 5)
+        self.assertEqual(manifest['manifest_version'], 6)
         self.assertEqual(manifest['command_count'], len(commands.supported_command_ids()))
         self.assertIn('solid.extrude', manifest['commands'])
         self.assertEqual(manifest['tiers'], ['cheap'])

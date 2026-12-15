@@ -464,7 +464,10 @@ The box proves the protocol; the plate proves sketch → extrude → cut → fil
       translation/rotation with alignment/reversed options (exact geometry copies).
 - [ ] W1c3 SolidWorks-native sketch offset/project/trim/fillet/chamfer (remote-gated: new
       `SketchManager` signatures must be verified on the SolidWorks machine first).
-- [ ] W1c4 sketch move/move-points/scale and dof-0 solve enforcement.
+- [x] W1c4 sketch move/scale + dof-0 enforcement hooks: sketch.move/sketch.scale recreate
+      supported entities with translate/rotate/scale (optional copy); sketch.solve and
+      sketch.finish accept 
+equire_fully_constrained to fail when the sketch is not dof 0.
 - [ ] W2 prismatic suite: revolve, hole types (Hole Wizard), chamfer, shell, patterns, mirror,
       draft, combine intersect, reference geometry.
 - [ ] W3 medium suite: sweep, loft, rib, emboss, offset/replace/split face, curves, splines.
@@ -526,7 +529,7 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 | M0 Baseline | Done | 2026-12-10 | D1–D6/D11/D12 decided; 8 benchmarks selected with volumes; pywin32 present, SolidWorks not installed here |
 | M1 Kernel plumbing | Done | 2026-12-09 | `376cf64`; 45 tests pass; solidworks-without-adapter verified clear error |
 | M2 Adapter core | In progress | 2026-12-10 | `ea57918`, `495ca51`, `cfb4bb8`, `2bed3ef`, `fd243d1`: adapter, translator, MCP server, backend-aware bridge/UI, SelectByRay picks, smoke script, fake-COM tests (96 pass); real COM smoke pending SolidWorks machine |
-| M3 Waves + Codex | In progress | 2026-12-15 | Registry + capability manifest done; Codex ACP + SolidWorks wired (kernel-aware prompt/save/measure, adapter reopen verification); W1a sketch geometry, W1b relations, W1c1 polygons/slots and W1c2 mirror/patterns done (ADAPTER_VERSION 0.5.0, MANIFEST_VERSION 5, 146 tests); W1c3-W1c4 and W2 remain |
+| M3 Waves + Codex | In progress | 2026-12-15 | Registry + capability manifest done; Codex ACP + SolidWorks wired (kernel-aware prompt/save/measure, adapter reopen verification); W1a sketch geometry, W1b relations, W1c1 polygons/slots, W1c2 mirror/patterns and W1c4 move/scale+dof enforcement done (ADAPTER_VERSION 0.6.0, MANIFEST_VERSION 6, 149 tests); W1c3 remote-gated, W2 remains |
 | M3.5 Surface wave | Not started | — | Gated by D11/D12 |
 | M4 Assemblies / editing | Not started | — | Gated by D3 |
 | M5 Hardening / docs | Not started | — | — |
@@ -538,7 +541,7 @@ Evidence: commit hash, test output, E2E artifact path.
 
 | Tier | Planned commands | State | Evidence |
 |---|---|---|---|
-| Cheap (W1–W2) | sketch suite, cut/join extrude variants, revolve, chamfer, shell, patterns, mirror, draft, combine intersect, reference geometry, sketch relations | In progress | Sketch geometry, all ten relation families, auto-constrain, polygons and slots done (`scripts/solidworks_commands.py`, 143 tests); W1c2–W1c4 edits and W2 next |
+| Cheap (W1–W2) | sketch suite, cut/join extrude variants, revolve, chamfer, shell, patterns, mirror, draft, combine intersect, reference geometry, sketch relations | In progress | Sketch geometry, relations/auto-constrain, polygons/slots, mirror/patterns, move/scale and dof-enforcement hooks done (`scripts/solidworks_commands.py`, 149 tests); W1c3 remote-gated, W2 next |
 | Medium (W3) | Hole Wizard, sweep, rib, emboss, offset/replace/split face, curves, configurations, materials/custom properties | Not started | — |
 | Expensive (W4) | loft, boundary, surfacing, sheet metal, weldments, drawings, mates | Not started | Gated by D11/D12 |
 | Unsupported | freeform | Closed by design | Section 7.3 |

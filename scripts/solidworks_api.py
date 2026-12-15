@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-ADAPTER_VERSION = "0.5.0"
+ADAPTER_VERSION = "0.6.0"
 KERNEL = "solidworks"
 
 # SolidWorks enumerations used by this adapter (values from swconst).
@@ -2129,6 +2129,113 @@ class SolidWorksDocument:
             "instances": count,
             "center": [float(center[0]), float(center[1])],
             "source": list(entity_ids),
+        }
+
+    def sketch_move(self, entity_ids: Sequence[str], *, dx: float = 0.0, dy: float = 0.0,
+                    angle_deg: float = 0.0, center: Tuple[float, float] | None = None,
+                    copy: bool = False, scale: float = 1.0) -> Dict[str, Any]:
+        """Move/rotate/scale sketch entities by recreating geometry (exact copy, then optional delete)."""
+        self._require_sketch()
+        if not entity_ids:
+            raise SolidWorksError("sketch.move needs entities")
+        scale = float(scale)
+        if scale <= 0:
+            raise SolidWorksError("sketch.move scale must be > 0")
+        source_entities = [self._entity(eid) for eid in entity_ids]
+
+        def tx(u: float, v: float) -> Tuple[float, float]:
+            su, sv = float(u) * scale, float(v) * scale
+            if center is not None and abs(angle_deg) > 1e-12:
+                cu, cv = center
+                ru, rv = su - cu, sv - cv
+                ang = math.radians(angle_deg)
+                ca, sa = math.cos(ang), math.sin(ang)
+                su, sv = (cu + ru * ca - rv * sa, cv + ru * sa + rv * ca)
+            return (su + dx, sv + dy)
+
+        created_curves: List[str] = []
+        created_points: List[str] = []
+        point_map: Dict[str, str] = {}
+        curve_ids = {e.id for e in source_entities if e.kind != "point"}
+        for src in source_entities:
+            if src.kind == "point":
+                parent_curve = None
+                for cand in source_entities:
+                    if cand.kind != "point" and isinstance(cand.extra, dict):
+                        if src.id in cand.extra.values():
+                            parent_curve = cand.id
+                            break
+                if parent_curve and parent_curve in curve_ids:
+                    continue
+                res = self.sketch_point(tx(src.u, src.v))
+                point_map[src.id] = res["point"]
+                created_points.append(res["point"])
+            elif src.kind == "line":
+                start = self._entities.get(str(src.extra.get("start") or ""))
+                end = self._entities.get(str(src.extra.get("end") or ""))
+                if start is None or end is None:
+                    raise SolidWorksError(f"line {src.id!r} has no measurable end points")
+                res = self.sketch_line(tx(start.u, start.v), tx(end.u, end.v), bool(src.extra.get("construction", False)))
+                created_curves.append(res["line"])
+                point_map.setdefault(start.id, res["points"][0])
+                point_map.setdefault(end.id, res["points"][1])
+                created_points.extend(res["points"])
+            elif src.kind == "circle":
+                radius = float(src.extra.get("radius") or 0.0) * scale
+                res = self.sketch_circle(tx(src.u, src.v), radius, bool(src.extra.get("construction", False)))
+                created_curves.append(res["circle"])
+                created_points.append(res["center"])
+                center_id = src.extra.get("center")
+                if center_id:
+                    point_map.setdefault(str(center_id), res["center"])
+            elif src.kind == "arc":
+                cpt = self._entities.get(str(src.extra.get("center") or ""))
+                spt = self._entities.get(str(src.extra.get("start") or ""))
+                ept = self._entities.get(str(src.extra.get("end") or ""))
+                if cpt is None or spt is None or ept is None:
+                    raise SolidWorksError(f"arc {src.id!r} has no measurable points")
+                res = self.sketch_arc_center(tx(cpt.u, cpt.v), tx(spt.u, spt.v), tx(ept.u, ept.v),
+                                             construction=bool(src.extra.get("construction", False)))
+                created_curves.append(res["arc"])
+                created_points.extend(res["points"])
+                point_map.setdefault(cpt.id, res["points"][0])
+                point_map.setdefault(spt.id, res["points"][1])
+                point_map.setdefault(ept.id, res["points"][2])
+            elif src.kind == "ellipse":
+                center_id = str(src.extra.get("center") or "")
+                major_id = str(src.extra.get("major_end") or "")
+                cpt = self._entities.get(center_id)
+                mpt_e = self._entities.get(major_id)
+                if cpt is None or mpt_e is None:
+                    raise SolidWorksError(f"ellipse {src.id!r} is missing center/major point data")
+                major_radius = float(src.extra.get("major_radius") or 0.0)
+                minor_radius = float(src.extra.get("minor_radius") or 0.0)
+                if major_radius <= 0 or minor_radius <= 0:
+                    raise SolidWorksError(f"ellipse {src.id!r} is missing radius data")
+                dxm, dym = mpt_e.u - cpt.u, mpt_e.v - cpt.v
+                length = math.hypot(dxm, dym) or 1.0
+                nx, ny = -dym / length, dxm / length
+                minor_pt = (cpt.u + nx * minor_radius, cpt.v + ny * minor_radius)
+                res = self.sketch_ellipse(tx(cpt.u, cpt.v), tx(mpt_e.u, mpt_e.v), tx(minor_pt[0], minor_pt[1]),
+                                          axes=False, construction=bool(src.extra.get("construction", False)))
+                created_curves.append(res["ellipse"])
+                created_points.extend(res["points"])
+                point_map.setdefault(cpt.id, res["points"][0])
+                point_map.setdefault(mpt_e.id, res["points"][1])
+            else:
+                raise SolidWorksError(f"sketch.move does not support {src.kind!r} entities yet ({src.id})")
+
+        deleted: List[str] = []
+        if not copy:
+            try:
+                deleted = self.delete_entities([e.id for e in source_entities]).get("deleted", [])
+            except Exception:
+                deleted = []
+        return {
+            "created": {"curves": created_curves, "points": created_points},
+            "deleted": deleted,
+            "copy": bool(copy),
+            "source": [e.id for e in source_entities],
         }
 
     # -- curve flags and deletion ------------------------------------------
