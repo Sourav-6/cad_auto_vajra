@@ -4563,6 +4563,8 @@
       if (cmGroup) cmGroup.style.display = buildEngine === 'codex' ? 'flex' : 'none';
       const amGroup = document.getElementById('apiModelGroup');
       if (amGroup) amGroup.style.display = buildEngine === 'api' ? 'flex' : 'none';
+      const verifyGroup = document.getElementById('verifyPhaseGroup');
+      if (verifyGroup) verifyGroup.style.display = (buildEngine === 'api' || buildEngine === 'codex') ? 'flex' : 'none';
       const paceGrp = document.getElementById('blueprintPaceGroup');
       if (paceGrp) paceGrp.style.display = buildEngine === 'local' ? 'flex' : 'none';
       const drawer = document.getElementById('codexParamsDrawer');

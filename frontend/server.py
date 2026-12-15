@@ -1674,6 +1674,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     reasoning_effort=reasoning,
                     fast_mode=fast_mode,
                     backend=kernel,
+                    verify_phase=verify_phase,
                 )
                 elapsed = round(time.time() - t0, 2)
                 _copy_latest_outputs(sc_path, step_path)
@@ -1754,6 +1755,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     reasoning_effort=reasoning,
                     fast_mode=fast_mode,
                     backend=kernel,
+                    verify_phase=verify_phase,
                 )
                 elapsed = round(time.time() - t0, 2)
                 _copy_latest_outputs(sc_path, step_path)
@@ -2452,6 +2454,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     on_process=lambda p: _set_build_proc(build_id, p),
                     resume_job_dir=resume_job_dir,
                     backend=kernel,
+                    verify_phase=verify_phase,
                 )
                 if res_api.get('cancelled'):
                     if job_dir is not None:
@@ -2490,16 +2493,20 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
 
                 measured_vol = res_api.get('volume_mm3')
                 is_closed = res_api.get('closed')
-                vol_label = f"{measured_vol:,.1f} mm³" if measured_vol else "Verified"
+                verification_skipped = bool(res_api.get('verification_skipped') or (res_api.get('validation') or {}).get('verification_skipped'))
+                vol_label = f"{measured_vol:,.1f} mm³" if measured_vol else ("Unverified" if verification_skipped else "Verified")
                 has_step = bool((res_api.get('artifacts') or {}).get('step_path')) or step_path.exists()
                 has_sc = bool((res_api.get('artifacts') or {}).get('sc_path')) or sc_path.exists()
-                if res_api.get('ok'):
+                if res_api.get('ok') and verification_skipped:
+                    emit('stage', {'stage': 4, 'status': 'completed', 'label': 'API Build Saved (Unverified)'})
+                    emit('log', {'text': f'Outputs saved (verification skipped): {res_api.get("part_name")}', 'level': 'warning'})
+                elif res_api.get('ok'):
                     emit('stage', {'stage': 4, 'status': 'completed', 'label': 'API Build Verified'})
                     emit('log', {'text': f'Solid verified: {res_api.get("part_name")} (Vol: {vol_label})', 'level': 'success'})
                 else:
                     emit('stage', {'stage': 4, 'status': 'warning', 'label': 'API Review Required'})
                     if not has_sc and not has_step:
-                        emit('log', {'text': '[API] No verified .sc/.step artifact was produced for this run.', 'level': 'warning'})
+                        emit('log', {'text': '[API] No .sc/.step artifact was produced for this run.', 'level': 'warning'})
                 emit('complete', {
                     'ok': bool(res_api.get('ok')),
                     'resumable': bool(res_api.get('resumable')),
@@ -2507,6 +2514,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     'completed_outputs': res_api.get('completed_outputs') or [],
                     'review_required': bool(res_api.get('review_required')),
                     'needs_input': bool(res_api.get('needs_input')),
+                    'verification_skipped': verification_skipped,
                     'summary': res_api.get('summary') or '',
                     'part_name': res_api.get('part_name', 'API Model'),
                     'features': res_api.get('features', 1),
@@ -2611,6 +2619,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     on_process=lambda p: _set_build_proc(build_id, p),
                     resume_job_dir=resume_job_dir,
                     backend=kernel,
+                    verify_phase=verify_phase,
                 )
                 if res_codex.get('cancelled'):
                     if job_dir is not None:
@@ -2655,16 +2664,20 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
 
                 measured_vol = res_codex.get('volume_mm3')
                 is_closed = res_codex.get('closed')
-                vol_label = f"{measured_vol:,.1f} mm³" if measured_vol else "Verified"
+                verification_skipped = bool(res_codex.get('verification_skipped') or (res_codex.get('validation') or {}).get('verification_skipped'))
+                vol_label = f"{measured_vol:,.1f} mm³" if measured_vol else ("Unverified" if verification_skipped else "Verified")
                 has_step = bool((res_codex.get('artifacts') or {}).get('step_path')) or step_path.exists()
                 has_sc = bool((res_codex.get('artifacts') or {}).get('sc_path')) or sc_path.exists()
-                if res_codex.get('ok'):
+                if res_codex.get('ok') and verification_skipped:
+                    emit('stage', {'stage': 4, 'status': 'completed', 'label': 'Codex ACP Build Saved (Unverified)'})
+                    emit('log', {'text': f'Outputs saved (verification skipped): {res_codex.get("part_name")}', 'level': 'warning'})
+                elif res_codex.get('ok'):
                     emit('stage', {'stage': 4, 'status': 'completed', 'label': 'Codex ACP Build Verified'})
                     emit('log', {'text': f'Solid verified: {res_codex.get("part_name")} (Vol: {vol_label})', 'level': 'success'})
                 else:
                     emit('stage', {'stage': 4, 'status': 'warning', 'label': 'Codex ACP Review Required'})
                     if not has_sc and not has_step:
-                        emit('log', {'text': '[CODEX] No verified .sc/.step artifact was produced for this run.', 'level': 'warning'})
+                        emit('log', {'text': '[CODEX] No .sc/.step artifact was produced for this run.', 'level': 'warning'})
                 emit('complete', {
                     'ok': bool(res_codex.get('ok')),
                     'resumable': bool(res_codex.get('resumable')),
@@ -2672,6 +2685,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     'completed_outputs': res_codex.get('completed_outputs') or [],
                     'review_required': bool(res_codex.get('review_required')),
                     'needs_input': bool(res_codex.get('needs_input')),
+                    'verification_skipped': verification_skipped,
                     'summary': res_codex.get('summary') or '',
                     'part_name': res_codex.get('part_name', 'Codex ACP Model'),
                     'features': res_codex.get('features', 1),
