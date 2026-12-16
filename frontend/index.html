@@ -6090,12 +6090,14 @@
       const text = (doubtText || 'The model stopped and requires confirmation in the Specifications panel before continuing.').trim();
       const sameRequest = Boolean(clarificationJobId && clarificationJobId === jobId);
       const inputFocused = Boolean(inputEl && modal.classList.contains('open') && sameRequest && document.activeElement === inputEl);
+      const prevDoubtText = clarificationDoubtText;
       clarificationJobId = jobId || clarificationJobId;
       clarificationDoubtText = text;
       if ((doubtEl.textContent || '') !== text) doubtEl.textContent = text;
       const reviewItems = normalizeReviewItems(options.reviewItems ? { review_items: options.reviewItems } : (options.data || {}));
       renderClarificationReview(reviewItems, text);
-      if (inputEl && (!sameRequest || !inputEl.value.trim()) && !inputFocused) {
+      const doubtChanged = Boolean(text && text !== prevDoubtText);
+      if (inputEl && (!sameRequest || !inputEl.value.trim() || (options.fromBuild && doubtChanged)) && !inputFocused) {
         const template = reviewItems.length ? buildReviewResponseTemplate(text, reviewItems) : suggestClarificationPrompt(text);
         inputEl.value = template;
       }
@@ -6204,16 +6206,30 @@
       return lines.join('\n');
     }
 
+    function extractReviewText(data) {
+      if (!data) return '';
+      const val = data.validation || {};
+      const findings = Array.isArray(val.findings)
+        ? val.findings.filter(Boolean).slice(0, 6).join('\n')
+        : '';
+      return String(
+        data.clarification
+        || val.clarification
+        || data.review_summary
+        || val.review_summary
+        || findings
+        || data.summary
+        || data.error
+        || ''
+      ).trim();
+    }
+
     function presentNeedsInput(data) {
-      const findings = (data && data.validation && data.validation.findings) || [];
-      const summary = String((data && (data.review_summary || (data.validation && data.validation.review_summary) || data.clarification || (data.validation && data.validation.clarification) || data.summary))
-        || findings.join('\n')
-        || (data && data.error)
-        || '').trim();
+      const summary = extractReviewText(data);
       const reviewItems = normalizeReviewItems(data);
       const jobId = String((data && (data.job_id || data.session_id || data.id)) || lastResumableJobId || activeSessionId || '');
       if (jobId) dismissedClarifications.delete(jobId);
-      showClarificationModal(summary, { jobId, reviewItems, reviewSummary: summary });
+      showClarificationModal(summary, { jobId, reviewItems, reviewSummary: summary, fromBuild: true });
     }
 
     function syncClarificationForSession(session) {
@@ -6620,15 +6636,18 @@
                 appendLogLink('[EVIDENCE]', data.evidence_url);
                 appendLogLink('[VALIDATION]', data.validation_url);
                 appendLog(`[${reviewRequired ? 'REVIEW' : 'ERROR'}] ${data.error || findings[0] || (reviewRequired ? 'Build requires review' : 'Build failed')}`, 'warning');
-                if (data.needs_input) {
+                const resolvedJobId = data.job_id || activeSessionId || lastResumableJobId || '';
+                if (data.needs_input || reviewRequired) {
                   playTactileSound('warn');
-                  setApproveReviewVisible(false);
-                  presentNeedsInput(data);
-                } else if (reviewRequired) {
-                  playTactileSound('warn');
-                  appendLog('[REVIEW] Review required. Edit Specs/confirmation and click Build to run a new attempt in this session (no auto-rebuild).', 'warning');
+                  setApproveReviewVisible(Boolean(!data.needs_input && exported));
+                  if (!data.needs_input) {
+                    appendLog('[REVIEW] Review required. Edit Specs/confirmation and click Build to run a new attempt in this session (no auto-rebuild).', 'warning');
+                  }
+                  const reviewText = extractReviewText(data);
+                  presentNeedsInput({ ...data, job_id: resolvedJobId, clarification: reviewText });
                 } else {
                   playTactileSound('warn');
+                  setApproveReviewVisible(false);
                 }
                 setPipelineStage(1, 'is-done');
                 setPipelineStage(2, exported ? 'is-done' : 'is-warn');
@@ -6656,6 +6675,7 @@
               if (data.usage) {
                 renderUsagePanel(data.usage);
               }
+              const resolvedJobId = data.job_id || activeSessionId || lastResumableJobId || '';
               if (metricStatus) {
                 if (data.needs_input) {
                   metricStatus.style.color = 'var(--warn-text)';
@@ -6665,12 +6685,6 @@
                   metricStatus.style.color = 'var(--warn-text)';
                   metricStatus.innerText = 'Review Required';
                   setApproveReviewVisible(true);
-                  const reviewText = (data && (data.clarification || (data.validation && data.validation.clarification)))
-                    || ((data && data.validation && Array.isArray(data.validation.findings) && data.validation.findings.filter(Boolean).slice(0, 6).join('\n')))
-                    || (data && data.summary)
-                    || (data && data.error)
-                    || '';
-                  if (reviewText) presentNeedsInput({ ...data, job_id: data.job_id || activeSessionId || lastResumableJobId || '', clarification: reviewText });
                 } else {
                   const verificationSkipped = !!(data.verification_skipped || (data.validation && data.validation.verification_skipped));
                   if (verificationSkipped) {
@@ -6685,16 +6699,25 @@
               }
 
               logValidation(data.validation);
-              if (data.needs_input) presentNeedsInput(data);
+              if (data.needs_input || data.review_required) {
+                const reviewText = extractReviewText(data);
+                if (data.needs_input || reviewText) {
+                  presentNeedsInput({ ...data, job_id: resolvedJobId, clarification: reviewText });
+                }
+              }
               playTactileSound('success');
               appendLog(`[DONE] ${data.part_name} exported (.sc / .step).`, 'success');
               appendLogLink('[EVIDENCE]', data.evidence_url);
               appendLogLink('[VALIDATION]', data.validation_url);
-              if (data.resumable && (data.job_id || lastResumableJobId)) {
-                lastResumableJobId = data.job_id || lastResumableJobId;
+              if ((data.resumable || data.review_required || data.needs_input) && resolvedJobId) {
+                lastResumableJobId = resolvedJobId;
               }
-              markLiveSession(data.job_id || lastResumableJobId, 'completed', false);
-              finishLiveSession(data.job_id || lastResumableJobId);
+              markLiveSession(
+                resolvedJobId,
+                data.review_required ? 'review_required' : 'completed',
+                Boolean(data.resumable || data.review_required)
+              );
+              finishLiveSession(resolvedJobId);
 
               eventSource.close();
               eventSource = null;
@@ -6814,21 +6837,22 @@
           volume_mm3: data.volume_mm3,
           features: data.features
         }, { final: true });
+        const reviewRequired = Boolean(data.review_required || data.needs_input);
+        const exported = Boolean(data.step_url || data.sc_url);
+        const resolvedJobId = data.job_id || activeSessionId || lastResumableJobId || '';
+        const reviewText = extractReviewText(data);
+        if ((data.resumable || reviewRequired) && resolvedJobId) {
+          lastResumableJobId = resolvedJobId;
+        }
         if (metricStatus) {
           if (data.needs_input) {
             metricStatus.style.color = 'var(--warn-text)';
             metricStatus.innerText = 'Needs Input';
             setApproveReviewVisible(false);
-          } else if (data.review_required) {
+          } else if (reviewRequired) {
             metricStatus.style.color = 'var(--warn-text)';
             metricStatus.innerText = 'Review Required';
-            setApproveReviewVisible(true);
-            const reviewText = (data && (data.clarification || (data.validation && data.validation.clarification)))
-              || ((data && data.validation && Array.isArray(data.validation.findings) && data.validation.findings.filter(Boolean).slice(0, 6).join('\n')))
-              || (data && data.summary)
-              || (data && data.error)
-              || '';
-            if (reviewText) presentNeedsInput({ ...data, job_id: data.job_id || activeSessionId || lastResumableJobId || '', clarification: reviewText });
+            setApproveReviewVisible(Boolean(data.ok !== false || exported));
           } else if (data.ok === false) {
             metricStatus.style.color = 'var(--err-text)';
             metricStatus.innerText = 'Failed';
@@ -6846,7 +6870,16 @@
           }
         }
         logValidation(data.validation);
-        if (data.needs_input) presentNeedsInput(data);
+        if (data.needs_input || reviewRequired) {
+          presentNeedsInput({ ...data, job_id: resolvedJobId, clarification: reviewText });
+        }
+        if (resolvedJobId) {
+          markLiveSession(
+            resolvedJobId,
+            data.ok === false ? (reviewRequired ? 'review_required' : 'failed') : (reviewRequired ? 'review_required' : 'completed'),
+            Boolean(data.resumable || reviewRequired)
+          );
+        }
         appendLogLink('[EVIDENCE]', data.evidence_url);
         appendLogLink('[VALIDATION]', data.validation_url);
         if (data.needs_input) {
@@ -6854,7 +6887,7 @@
           appendLog(`[REVIEW] ${findings[0] || data.error || data.message || 'Build requires input'}`, 'warning');
         } else if (data.ok === false) {
           const findings = (data.validation && data.validation.findings) || [];
-          appendLog(`[ERROR] ${data.error || findings[0] || 'Build failed validation'}`, 'warning');
+          appendLog(`[${reviewRequired ? 'REVIEW' : 'ERROR'}] ${data.error || findings[0] || 'Build failed validation'}`, 'warning');
         } else {
           appendLog(`[DONE] ${data.message}`, 'success');
         }

@@ -38,12 +38,14 @@ try:  # Shared helpers already used by the Codex ACP engine.
         _measure_solidcraft_result,
         _prepare_multi_drawing_context,
         _scan_measure_metrics,
+        clean_bridge_text,
     )
 except Exception:  # pragma: no cover - defensive fallback for isolated imports
     _extract_evidence_callout_lines = None
     _measure_solidcraft_result = None
     _prepare_multi_drawing_context = None
     _scan_measure_metrics = None
+    clean_bridge_text = lambda text: str(text or "")  # noqa: E731
 
 try:  # Drawing evidence is optional; a prompt-only build still works.
     import drawing_evidence
@@ -494,6 +496,7 @@ class _MCPProcess:
             env=env,
             text=True,
             encoding="utf-8",
+            errors="replace",
             bufsize=1,
         )
         if on_process:
@@ -1363,7 +1366,7 @@ def build_with_api(
                     emit("checkpoint", {"job_id": job_dir.name, "status": "running", "completed_outputs": []})
                 continue
 
-            final_text = _content_text(message.get("content")).strip()
+            final_text = clean_bridge_text(_content_text(message.get("content"))).strip()
             if final_text:
                 for line in final_text.splitlines():
                     line = line.strip()
@@ -1436,7 +1439,7 @@ def build_with_api(
         is_assembly = bool((evidence or {}).get("components")) or "assembly" in str((evidence or {}).get("document_type") or "").lower()
         findings: List[str] = []
         user_confirmed = _has_user_confirmation(prompt)
-        summary_text = final_text[-4000:] if final_text else ""
+        summary_text = clean_bridge_text(final_text)[-4000:] if final_text else ""
         if verify_phase:
             if body_count == 0:
                 findings.append("No measured solid body was verified by the CAD backend after the API run.")
@@ -1457,7 +1460,7 @@ def build_with_api(
                 verified = False
             review_required = (not verified) or bool(findings)
             needs_input = bool((not verified) and summary_text.strip() and not user_confirmed)
-            status = "completed" if (verified and not review_required) else "failed"
+            status = "completed" if (verified and not review_required) else ("review_required" if review_required else "failed")
             stage3_label = "Output Verified" if verified and not review_required else "Output Verification Incomplete"
             stage3_status = "completed" if verified and not review_required else "warning"
         else:
@@ -1468,7 +1471,7 @@ def build_with_api(
             verified = False
             review_required = bool(not has_artifacts or save_error)
             needs_input = False
-            status = "completed" if has_artifacts and not save_error else "failed"
+            status = "completed" if has_artifacts and not save_error else ("review_required" if review_required else "failed")
             stage3_label = "Output Saved (verification skipped)" if has_artifacts and not save_error else "Output Save Incomplete"
             stage3_status = "completed" if has_artifacts and not save_error else "warning"
         final_state = checkpoint_state({
@@ -1485,11 +1488,13 @@ def build_with_api(
 
         usage_stats["model"] = cfg["model"]
         emit("usage", _usage_payload(usage_stats, cfg, is_final=True))
+        review_summary = summary_text.strip()[:2000] if review_required and summary_text.strip() else ""
         validation = {
             "ok": bool((verified and not review_required) if verify_phase else (has_artifacts and not save_error)),
             "review_required": bool(review_required),
             "needs_input": bool(needs_input),
-            "clarification": summary_text.strip()[-2000:] if needs_input else "",
+            "clarification": (review_summary or summary_text.strip()[-2000:]) if (needs_input or review_required) else "",
+            "review_summary": review_summary,
             "source": "api",
             "findings": findings,
             "checks": [],

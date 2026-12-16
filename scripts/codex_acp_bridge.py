@@ -132,7 +132,7 @@ def list_codex_options(force_refresh=False, timeout_s=25):
     proc = None
     try:
         env = os.environ.copy(); env.setdefault("NO_BROWSER", "1")
-        proc = subprocess.Popen([codex_cmd], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(ROOT_DIR), env=env, text=True, encoding="utf-8", bufsize=1)
+        proc = subprocess.Popen([codex_cmd], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(ROOT_DIR), env=env, text=True, encoding="utf-8", errors="replace", bufsize=1)
         def rpc(mid, method, params):
             proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": mid, "method": method, "params": params}) + "\n"); proc.stdin.flush()
             deadline = time.time() + timeout_s
@@ -452,6 +452,41 @@ def _scan_measure_metrics(text):
     return None
 
 
+_MOJIBAKE_MAP = (
+    ("\u00e2\u20ac\u0153", '"'),
+    ("\u00e2\u20ac\u009d", '"'),
+    ("\u00e2\u20ac\u009c", '"'),
+    ("\u00e2\u20ac\u2122", "'"),
+    ("\u00e2\u20ac\u02dc", "'"),
+    ("\u00e2\u20ac\u201d", "\u2014"),
+    ("\u00e2\u20ac\u201c", "\u2013"),
+    ("\u00e2\u20ac\u00b3", "\u2033"),
+    ("\u00e2\u20ac\u00b2", "\u2032"),
+    ("\u00e2\u20ac\u00a2", "\u2022"),
+    ("\u00e2\u20ac\u00a6", "..."),
+    ("\u00c2\u00b0", "\u00b0"),
+    ("\u00c2\u00b1", "\u00b1"),
+    ("\u00c3\u02dc", "\u00d8"),
+    ("\u00c3\u0098", "\u00d8"),
+)
+
+
+def clean_bridge_text(text: Any) -> str:
+    """Repair common Windows mojibake and replacement-character quote artifacts."""
+    if not text:
+        return ""
+    cleaned = str(text)
+    for bad, good in _MOJIBAKE_MAP:
+        if bad in cleaned:
+            cleaned = cleaned.replace(bad, good)
+    if "\ufffd" in cleaned:
+        cleaned = re.sub(r"\ufffd\?([\"'\u2018-\u201f])", r"\1", cleaned)
+        cleaned = re.sub(r"\ufffd([\"'\u2018-\u201f])", r"\1", cleaned)
+        cleaned = re.sub(r"\ufffd\?([-\u2013\u2014])", r"\1", cleaned)
+        cleaned = cleaned.replace("\ufffd", "")
+    return cleaned
+
+
 def _measure_backend_result(backend, backend_args, sc_path):
     """Authoritative measure after a build, dispatched by kernel."""
     if str(backend or "").strip().lower() == "solidworks":
@@ -484,6 +519,7 @@ def _measure_solidworks_result(backend_args, sc_path, timeout_s=240):
             stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
+            errors="replace",
             env=env,
         )
         messages = [
@@ -543,6 +579,7 @@ def _measure_solidcraft_result(solidcraft_args, sc_path):
                 stderr=subprocess.PIPE,
                 text=True,
                 encoding="utf-8",
+                errors="replace",
             )
             payload = (
                 json.dumps({
@@ -583,6 +620,7 @@ def _measure_solidcraft_result(solidcraft_args, sc_path):
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
+                errors="replace",
                 timeout=30,
             )
             if res.returncode == 0 and res.stdout.strip():
@@ -830,7 +868,7 @@ def build_with_codex_acp(
     server_name = "solidflow_cad"
     env = os.environ.copy(); env["INITIAL_AGENT_MODE"] = "agent-full-access"; env.setdefault("NO_BROWSER", "1")
 
-    proc = subprocess.Popen([codex_cmd], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(workspace_dir), env=env, text=True, encoding="utf-8", bufsize=1)
+    proc = subprocess.Popen([codex_cmd], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(workspace_dir), env=env, text=True, encoding="utf-8", errors="replace", bufsize=1)
     if on_process:
         try: on_process(proc)
         except Exception: pass
@@ -858,7 +896,7 @@ def build_with_codex_acp(
 
     def flush_text_buffer():
         if text_buffer:
-            joined = "".join(text_buffer).strip(); text_buffer.clear()
+            joined = clean_bridge_text("".join(text_buffer)).strip(); text_buffer.clear()
             if joined:
                 final_agent_messages.append(joined)
                 for seg in joined.splitlines():
@@ -1123,7 +1161,7 @@ def build_with_codex_acp(
             elif not completed_outputs:
                 findings.append(f"Only pre-existing output artifacts were found; no fresh {native_suffix}/.step was confirmed for this run.")
         stop_reason = prompt_res.get("result", {}).get("stopReason", "end_turn")
-        summary_text = "\n\n".join(final_agent_messages)[-4000:] if final_agent_messages else ""
+        summary_text = clean_bridge_text("\n\n".join(final_agent_messages))[-4000:] if final_agent_messages else ""
         if verify_phase and _summary_indicates_blocker(summary_text) and not (user_confirmed and verified):
             if verified:
                 findings.append("Codex summary indicates unresolved/review-required details; designer review is required.")
@@ -1232,10 +1270,10 @@ def build_with_codex_acp(
         checkpoint_state["acp_session_id"] = session_id
         checkpoint_state["completed_outputs"] = completed_outputs or [{"name": Path(p).name, "path": str(p), "kind": Path(p).suffix.lstrip('.').lower()} for p in artifact_paths]
         if verify_phase:
-            checkpoint_state["status"] = "completed" if verified else ("review_required" if review_required and has_artifacts else "failed")
+            checkpoint_state["status"] = "completed" if verified else ("review_required" if review_required else "failed")
             checkpoint_state["failure_reason"] = "" if verified else "; ".join(findings[:3])
         else:
-            checkpoint_state["status"] = "completed" if has_fresh_artifacts and not findings else "failed"
+            checkpoint_state["status"] = "completed" if has_fresh_artifacts and not findings else ("review_required" if review_required else "failed")
             checkpoint_state["failure_reason"] = "" if has_fresh_artifacts and not findings else "; ".join(findings[:3])
         checkpoint_state["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         _write_checkpoint(job_dir, checkpoint_state)

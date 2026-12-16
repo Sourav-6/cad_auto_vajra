@@ -537,10 +537,28 @@ def _session_title(job_dir, checkpoint, evidence, meta=None):
     return re.sub(r'_[0-9a-f]{8}$', '', job_dir.name) or job_dir.name
 
 
-def _session_status(checkpoint, validation, meta=None):
+def _session_status(checkpoint, validation, meta=None, *, job_dir=None):
     raw = str(checkpoint.get('status') or '').strip().lower()
-    if raw in ('running', 'completed', 'failed', 'stopped', 'timed_out'):
+    if raw in ('running', 'completed', 'stopped', 'timed_out', 'review_required'):
         return raw
+    if raw == 'failed' and validation and (
+        validation.get('needs_input')
+        or (validation.get('review_required') and (validation.get('review_summary') or validation.get('clarification') or validation.get('review_items')))
+    ):
+        same_or_newer_validation = True
+        if job_dir is not None:
+            try:
+                cp_path = Path(job_dir) / 'checkpoint.json'
+                val_path = Path(job_dir) / 'validation.json'
+                if cp_path.is_file() and val_path.is_file():
+                    same_or_newer_validation = val_path.stat().st_mtime >= cp_path.stat().st_mtime - 2.0
+            except OSError:
+                pass
+        if same_or_newer_validation:
+            return 'review_required'
+        return 'failed'
+    if raw == 'failed':
+        return 'failed'
     if validation:
         if validation.get('needs_input'):
             return 'review_required'
@@ -550,9 +568,43 @@ def _session_status(checkpoint, validation, meta=None):
             return 'review_required'
         return 'failed'
     meta_status = str((meta or {}).get('status') or '').strip().lower()
-    if meta_status in ('new', 'completed', 'failed', 'stopped', 'timed_out'):
+    if meta_status in ('new', 'completed', 'failed', 'stopped', 'timed_out', 'review_required'):
         return meta_status
     return 'archived'
+
+
+def _clean_review_text(value):
+    if codex_acp_bridge and hasattr(codex_acp_bridge, 'clean_bridge_text'):
+        return codex_acp_bridge.clean_bridge_text(value)
+    return str(value or '')
+
+
+def _complete_review_fields(res_payload):
+    """Extract top-level review summary/clarification fields consistently for SSE & JSON."""
+    payload = res_payload if isinstance(res_payload, dict) else {}
+    validation = payload.get('validation') or {}
+    review_required = bool(payload.get('review_required'))
+    needs_input = bool(payload.get('needs_input'))
+    clarification = _clean_review_text(
+        validation.get('clarification')
+        or (validation.get('review_summary') if (review_required or needs_input) else '')
+        or ''
+    )
+    review_summary = _clean_review_text(validation.get('review_summary') or '')
+    review_items = []
+    for item in (validation.get('review_items') or []):
+        if isinstance(item, dict):
+            review_items.append({
+                'item': _clean_review_text(item.get('item')),
+                'evidence': _clean_review_text(item.get('evidence')),
+                'issue': _clean_review_text(item.get('issue')),
+                'action': _clean_review_text(item.get('action')),
+            })
+    return {
+        'clarification': clarification,
+        'review_summary': review_summary,
+        'review_items': review_items,
+    }
 
 
 def _session_outputs(job_dir):
@@ -630,11 +682,20 @@ def _session_summary(job_dir, active_ids=frozenset()):
     evidence = _read_json_file(job_dir / 'evidence.json') or {}
     validation = _read_json_file(job_dir / 'validation.json') or {}
     meta = _read_json_file(job_dir / 'session.json') or {}
-    findings = [str(f) for f in (validation.get('findings') or []) if str(f).strip()]
+    findings = [_clean_review_text(f) for f in (validation.get('findings') or []) if str(f).strip()]
     needs_input = bool(validation.get('needs_input'))
-    review_items = [x for x in (validation.get('review_items') or []) if isinstance(x, dict)]
-    review_summary = str(validation.get('review_summary') or '').strip()
-    status = _session_status(checkpoint, validation, meta)
+    review_items = [
+        {
+            'item': _clean_review_text(x.get('item')),
+            'evidence': _clean_review_text(x.get('evidence')),
+            'issue': _clean_review_text(x.get('issue')),
+            'action': _clean_review_text(x.get('action') or x.get('confirm')),
+        }
+        for x in (validation.get('review_items') or [])
+        if isinstance(x, dict)
+    ]
+    review_summary = _clean_review_text(validation.get('review_summary') or '').strip()
+    status = _session_status(checkpoint, validation, meta, job_dir=job_dir)
     # Back-compat for older validation.json files that only stored generic findings.
     def _generic_review_line(line: str) -> bool:
         s = str(line or '').strip().lower()
@@ -666,7 +727,7 @@ def _session_summary(job_dir, active_ids=frozenset()):
         # Keep the summary visible; UI can show summary-only review without fake table rows.
         pass
 
-    clarification = str(validation.get('clarification') or '').strip()
+    clarification = _clean_review_text(validation.get('clarification') or '').strip()
     if not clarification and (needs_input or status == 'review_required' or review_items):
         if review_summary and review_items:
             lines = [review_summary]
@@ -1737,9 +1798,13 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 elapsed = round(time.time() - t0, 2)
                 _copy_latest_outputs(sc_path, step_path)
                 if job_dir is not None:
+                    final_status = (
+                        'completed' if res_api.get('ok')
+                        else ('review_required' if res_api.get('review_required') else 'failed')
+                    )
                     _write_session_meta(
                         job_dir,
-                        status='completed' if res_api.get('ok') else 'failed',
+                        status=final_status,
                         engine=engine,
                         backend=kernel,
                         part_name=res_api.get('part_name') or '',
@@ -1758,12 +1823,12 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     message = f"Build requires review: {res_api.get('part_name')} ({elapsed}s)"
                 self.send_json({
                     'ok': bool(res_api.get('ok')),
+                    'resumable': bool(res_api.get('resumable')),
+                    'job_id': str(res_api.get('job_id') or job_dir.name),
                     'review_required': review_required,
                     'needs_input': needs_input,
                     'summary': res_api.get('summary') or '',
-                    'clarification': str(validation.get('clarification') or (validation.get('review_summary') if (review_required or needs_input) else '') or ''),
-                    'review_summary': str(validation.get('review_summary') or ''),
-                    'review_items': validation.get('review_items') or [],
+                    **_complete_review_fields(res_api),
                     'part_name': res_api.get('part_name', 'API Model'),
                     'message': message,
                     'features': res_api.get('features', 1),
@@ -1820,9 +1885,13 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 elapsed = round(time.time() - t0, 2)
                 _copy_latest_outputs(sc_path, step_path)
                 if job_dir is not None:
+                    final_status = (
+                        'completed' if res_codex.get('ok')
+                        else ('review_required' if res_codex.get('review_required') else 'failed')
+                    )
                     _write_session_meta(
                         job_dir,
-                        status='completed' if res_codex.get('ok') else 'failed',
+                        status=final_status,
                         engine=engine,
                         backend=kernel,
                         part_name=res_codex.get('part_name') or '',
@@ -1841,12 +1910,12 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     message = f"Build requires review: {res_codex.get('part_name')} ({elapsed}s)"
                 self.send_json({
                     'ok': bool(res_codex.get('ok')),
+                    'resumable': bool(res_codex.get('resumable')),
+                    'job_id': str(res_codex.get('job_id') or job_dir.name),
                     'review_required': review_required,
                     'needs_input': needs_input,
                     'summary': res_codex.get('summary') or '',
-                    'clarification': str(validation.get('clarification') or (validation.get('review_summary') if (review_required or needs_input) else '') or ''),
-                    'review_summary': str(validation.get('review_summary') or ''),
-                    'review_items': validation.get('review_items') or [],
+                    **_complete_review_fields(res_codex),
                     'part_name': res_codex.get('part_name', 'Codex ACP Model'),
                     'message': message,
                     'features': res_codex.get('features', 1),
@@ -2330,7 +2399,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
 
         self.close_connection = True
         self.send_response(200)
-        self.send_header('Content-Type', 'text/event-stream')
+        self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
         self.send_header('Cache-Control', 'no-cache')
         self.send_header('Connection', 'close')
         self.send_header('Access-Control-Allow-Origin', '*')
@@ -2542,9 +2611,13 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 _copy_latest_outputs(sc_path, step_path)
 
                 if job_dir is not None:
+                    final_status = (
+                        'completed' if res_api.get('ok')
+                        else ('review_required' if res_api.get('review_required') else 'failed')
+                    )
                     _write_session_meta(
                         job_dir,
-                        status='completed' if res_api.get('ok') else 'failed',
+                        status=final_status,
                         engine=engine,
                         backend=kernel,
                         part_name=res_api.get('part_name') or '',
@@ -2578,6 +2651,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     'needs_input': bool(res_api.get('needs_input')),
                     'verification_skipped': verification_skipped,
                     'summary': res_api.get('summary') or '',
+                    **_complete_review_fields(res_api),
                     'part_name': res_api.get('part_name', 'API Model'),
                     'features': res_api.get('features', 1),
                     'volume_mm3': measured_vol,
@@ -2708,10 +2782,9 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     _copy_latest_outputs(sc_path, step_path)
 
                 if job_dir is not None:
-                    has_out = bool((res_codex.get('artifacts') or {}).get('sc_path')) or sc_path.exists()
                     final_status = (
                         'completed' if res_codex.get('ok')
-                        else ('review_required' if res_codex.get('review_required') and has_out else 'failed')
+                        else ('review_required' if res_codex.get('review_required') else 'failed')
                     )
                     _write_session_meta(
                         job_dir,
@@ -2749,6 +2822,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     'needs_input': bool(res_codex.get('needs_input')),
                     'verification_skipped': verification_skipped,
                     'summary': res_codex.get('summary') or '',
+                    **_complete_review_fields(res_codex),
                     'part_name': res_codex.get('part_name', 'Codex ACP Model'),
                     'features': res_codex.get('features', 1),
                     'volume_mm3': measured_vol,
@@ -3078,9 +3152,9 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         emit('log', {'text': f'Successfully built {part_title} in SolidCraft!', 'level': 'cherry'})
 
     def send_json(self, data, status=200):
-        content = json.dumps(data).encode('utf-8')
+        content = json.dumps(data, ensure_ascii=False).encode('utf-8')
         self.send_response(status)
-        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(content)))
         self.send_header('Access-Control-Allow-Origin', '*')
         self.end_headers()
