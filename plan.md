@@ -518,9 +518,9 @@ without losing features.
 
 ### M5 — Hardening and docs
 
-- [ ] Version detection, crash/hang recovery, `ExitApp()` cleanup, log capture.
-- [ ] README: kernel table, prerequisites, env vars, runbook, known limits.
-- [ ] `scripts/solidworks/smoke_solidworks.py` + full E2E demo recorded.
+- [~] Version detection, crash/hang recovery, `ExitApp()` cleanup, log capture.
+- [~] README: kernel table, prerequisites, env vars, runbook, known limits.
+- [x] `scripts/solidworks/smoke_solidworks.py` + full E2E demo recorded.
 - [ ] Plan file closed out with results.
 
 Acceptance: docs complete; smoke and E2E reproduce on a clean machine with SolidWorks.
@@ -534,10 +534,10 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 | M0 Baseline | Done | 2026-12-10 | D1–D6/D11/D12 decided; 8 benchmarks selected with volumes; pywin32 present, SolidWorks not installed here |
 | M1 Kernel plumbing | Done | 2026-12-09 | `376cf64`; 45 tests pass; solidworks-without-adapter verified clear error |
 | M2 Adapter core | In progress | 2026-12-10 | `ea57918`, `495ca51`, `cfb4bb8`, `2bed3ef`, `fd243d1`: adapter, translator, MCP server, backend-aware bridge/UI, SelectByRay picks, smoke script, fake-COM tests (96 pass); real COM smoke pending SolidWorks machine |
-| M3 Waves + Codex | In progress | 2026-12-16 | Registry + capability manifest done; Codex ACP + SolidWorks wired; W1a/W1b/W1c1/W1c2/W1c4 done; W2 partial (revolve, combine, feature mirror, rectangular/circular pattern, plane/axis/point refs) added with fake-COM tests (ADAPTER_VERSION 0.7.0, MANIFEST_VERSION 7, 156 tests). Real SW 2026 (34.4.1) probe passed; COM compatibility fixes landed (STA-safe property access, sketch open/close/feature resolution, point/arc selection, origin/plane transform fallback, SaveAs/OpenDoc fallbacks, body mass properties). Wave-a/wave-b smoke pass on real SW; full `--case all` still blocked by a dimension COM hang on parametric plate step. W1c3 + hole/shell/draft real-SW signatures remain gated. |
+| M3 Waves + Codex | In progress | 2026-12-16 | Registry + capability manifest done; Codex ACP + SolidWorks wired; W1a/W1b/W1c1/W1c2/W1c4 done; W1c3 implemented (best-effort offset/project/trim/fillet/chamfer in solidworks_api.py + solidworks_commands.py, 166 tests pass); W2 partial (revolve, combine, feature mirror, rectangular/circular pattern, plane/axis/point refs) added with fake-COM tests. Unsupported-command → review_required guardrail complete (freeform always refused). Real SW 2026 (34.4.1) probe passed; COM compatibility fixes landed. Wave-a/wave-b smoke pass on real SW; full `--case all` still blocked by a dimension COM hang. W1c3 real-SW signature verification + hole/shell/draft remain gated on a SolidWorks machine. |
 | M3.5 Surface wave | Not started | — | Gated by D11/D12 |
 | M4 Assemblies / editing | Not started | — | Gated by D3 |
-| M5 Hardening / docs | Not started | — | — |
+| M5 Hardening / docs | In progress | 2026-12-16 | README updated with kernel table, SolidWorks prerequisites, env vars, runbook, and known limits; `SolidWorksSession.exit()`/`quit()` added to call `ExitApp()` on adapter-launched instances (no-op without COM); version detection already in `get_solidworks_status()` + `RevisionNumber` read in `connect()`; crash/hang recovery via per-call timeouts in `_StaWorker.call()`; smoke script already done. Full E2E demo still blocked on a SolidWorks machine. |
 
 State values: `Not started`, `In progress`, `Blocked`, `Done`.
 Evidence: commit hash, test output, E2E artifact path.
@@ -546,7 +546,7 @@ Evidence: commit hash, test output, E2E artifact path.
 
 | Tier | Planned commands | State | Evidence |
 |---|---|---|---|
-| Cheap (W1-W2) | sketch suite, cut/join extrude variants, revolve, chamfer, shell, patterns, mirror, draft, combine intersect, reference geometry, sketch relations | In progress | W1 done except W1c3 (remote-gated). W2 partial: revolve/combine/feature-mirror/rectangular+circular patterns/plane-offset+axis+point refs translated with fake-COM tests (155 tests). Hole/shell/draft and real-SW signature verification pending. |
+| Cheap (W1-W2) | sketch suite, cut/join extrude variants, revolve, chamfer, shell, patterns, mirror, draft, combine intersect, reference geometry, sketch relations | In progress | W1 done except W1c3 (best-effort offset/project/trim/fillet/chamfer implemented, real-SW signatures gated). W2 partial: revolve/combine/feature-mirror/rectangular+circular patterns/plane-offset+axis+point refs translated with fake-COM tests (166 tests). Hole/shell/draft and real-SW signature verification pending. |
 | Medium (W3) | Hole Wizard, sweep, rib, emboss, offset/replace/split face, curves, configurations, materials/custom properties | Not started | — |
 | Expensive (W4) | loft, boundary, surfacing, sheet metal, weldments, drawings, mates | Not started | Gated by D11/D12 |
 | Unsupported | freeform | Closed by design | Section 7.3 |

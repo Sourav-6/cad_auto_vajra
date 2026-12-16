@@ -313,10 +313,9 @@ _UNSUPPORTED: Dict[str, str] = {
     "solid.box": "primitive boxes are not translated yet; draw a rectangle and extrude",
     "solid.cylinder": "primitive cylinders are not translated yet; draw a circle and extrude",
     "form.surface": "freeform is not supported by the SolidWorks backend",
-    "sketch.project": "projected/offset sketch entities are scheduled for W1c3 (remote-gated)",
-    "sketch.offset": "projected/offset sketch entities are scheduled for W1c3 (remote-gated)",
     # sketch.mirror / sketch.pattern.* implemented in W1c2
-    "sketch.trim": "sketch trimming is scheduled for W1c3 (remote-gated)",
+    # sketch.offset / sketch.project / sketch.trim / sketch.fillet / sketch.chamfer
+    # implemented in W1c3 (remote-gated: new SketchManager signatures need verification)
     # sketch.move/scale implemented in W1c4
     "sketch.constraint.curvature": "curvature relations are scheduled for W3",
     "sketch.constraint.polygon": "polygon behaviours are not translated yet; draw the polygon explicitly",
@@ -1106,6 +1105,171 @@ def _sketch_scale(context: CommandContext, params: Dict[str, Any]) -> Dict[str, 
     payload.setdefault("angle", 0.0)
     return _sketch_move(context, payload)
 
+
+
+def _resolve_sketch_direction(context: CommandContext, value: Any, *, name: str) -> Tuple[float, float] | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        # line id reference
+        resolver = getattr(context.modeller, "sketch_line_direction", None)
+        if resolver is None:
+            raise CommandError(f"{name}: direction line references are not supported by this backend")
+        return resolver(value)
+    if isinstance(value, (list, tuple)) and len(value) == 2:
+        return (float(value[0]), float(value[1]))
+    raise CommandError(f"{name} must be a [x,y] vector or a sketch line id")
+
+
+# --- W1c3 sketch offset / project / trim / fillet / chamfer ----------------
+
+@command("sketch.offset", "cheap",
+         "Offset sketch entities by a distance (best-effort: lines, circles, arcs).",
+         params={"entities": "[curve/point ids]", "distance": "mm", "construction": "bool"},
+         required=("entities", "distance"),
+         needs=("sketch_open",))
+def _sketch_offset(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    entities = params.get("entities")
+    if isinstance(entities, str):
+        entities = [entities]
+    if not entities:
+        raise CommandError("sketch.offset needs entities")
+    distance = context.length(params.get("distance", 0.0), "offset distance")
+    result = context.modeller.sketch_offset(
+        [str(v) for v in entities],
+        distance_mm=distance,
+        construction=bool(params.get("construction", False)),
+    )
+    context.remember_entities({
+        "curves": result.get("created", {}).get("curves", []),
+        "points": result.get("created", {}).get("points", []),
+    })
+    return {
+        "created": result.get("created", {}),
+        "offset": result.get("offset", distance),
+        "source": result.get("source", [str(v) for v in entities]),
+    }
+
+
+@command("sketch.project", "cheap",
+         "Project world points or sketch entity endpoints onto the active sketch plane.",
+         params={"entities_or_points": "[[x,y,z] points or sketch entity ids]", "project_to": "str (optional plane hint)"},
+         required=("entities_or_points",),
+         needs=("sketch_open",))
+def _sketch_project(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    items = params.get("entities_or_points")
+    if isinstance(items, str):
+        items = [items]
+    if not items:
+        raise CommandError("sketch.project needs entities or points")
+    # Normalise: accept a flat list of point coords and entity ids mixed.
+    flat: List[Any] = []
+    for item in items:
+        if isinstance(item, str):
+            flat.append(item)
+        elif isinstance(item, (list, tuple)):
+            flat.append(list(item))
+        else:
+            raise CommandError("sketch.project items must be point lists or entity ids")
+    result = context.modeller.sketch_project(flat, project_to=params.get("project_to"))
+    context.remember_entities({
+        "points": result.get("created", {}).get("points", []),
+    })
+    return {
+        "created": result.get("created", {}),
+        "count": result.get("count", len(result.get("created", {}).get("points", []))),
+    }
+
+
+@command("sketch.trim", "cheap",
+         "Trim sketch entities at the given points (best-effort).",
+         params={"entities": "[curve/point ids]", "trim_points": "[point ids or [u,v]]"},
+         required=("entities", "trim_points"),
+         needs=("sketch_open",))
+def _sketch_trim(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    entities = params.get("entities")
+    if isinstance(entities, str):
+        entities = [entities]
+    if not entities:
+        raise CommandError("sketch.trim needs entities")
+    trim_points = params.get("trim_points")
+    if isinstance(trim_points, str):
+        trim_points = [trim_points]
+    if not trim_points:
+        raise CommandError("sketch.trim needs trim points")
+    result = context.modeller.sketch_trim(
+        [str(v) for v in entities],
+        trim_points=[str(v) if isinstance(v, str) else list(v) for v in trim_points],
+    )
+    created = result.get("created", {})
+    context.remember_entities({
+        "curves": created.get("curves", []),
+        "points": created.get("points", []),
+    })
+    return {
+        "trimmed": result.get("trimmed", [str(v) for v in entities]),
+        "source": result.get("source", [str(v) for v in entities]),
+        "created": created,
+        "note": result.get("note", "sketch.trim is best-effort"),
+    }
+
+
+@command("sketch.fillet", "cheap",
+         "Fillet sketch vertices (best-effort: replaces two lines meeting at a corner with an arc).",
+         params={"vertices": "[point ids where two lines meet]", "radius": "mm", "construction": "bool"},
+         required=("vertices", "radius"),
+         needs=("sketch_open",))
+def _sketch_fillet(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    vertices = params.get("vertices")
+    if isinstance(vertices, str):
+        vertices = [vertices]
+    if not vertices:
+        raise CommandError("sketch.fillet needs vertices")
+    radius = context.length(params.get("radius", 0.0), "fillet radius")
+    result = context.modeller.sketch_fillet(
+        [str(v) for v in vertices],
+        radius_mm=radius,
+        construction=bool(params.get("construction", False)),
+    )
+    context.remember_entities({
+        "curves": result.get("created", {}).get("curves", []),
+        "points": result.get("created", {}).get("points", []),
+    })
+    return {
+        "created": result.get("created", {}),
+        "fillet_radius": result.get("fillet_radius", radius),
+        "vertices": result.get("vertices", [str(v) for v in vertices]),
+        "deleted": result.get("deleted", []),
+    }
+
+
+@command("sketch.chamfer", "cheap",
+         "Chamfer sketch vertices (best-effort: replaces a corner with a short connecting segment).",
+         params={"vertices": "[point ids where two lines meet]", "distance": "mm", "construction": "bool"},
+         required=("vertices", "distance"),
+         needs=("sketch_open",))
+def _sketch_chamfer(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    vertices = params.get("vertices")
+    if isinstance(vertices, str):
+        vertices = [vertices]
+    if not vertices:
+        raise CommandError("sketch.chamfer needs vertices")
+    distance = context.length(params.get("distance", 0.0), "chamfer distance")
+    result = context.modeller.sketch_chamfer(
+        [str(v) for v in vertices],
+        distance_mm=distance,
+        construction=bool(params.get("construction", False)),
+    )
+    context.remember_entities({
+        "curves": result.get("created", {}).get("curves", []),
+        "points": result.get("created", {}).get("points", []),
+    })
+    return {
+        "created": result.get("created", {}),
+        "chamfer_distance": result.get("chamfer_distance", distance),
+        "vertices": result.get("vertices", [str(v) for v in vertices]),
+        "deleted": result.get("deleted", []),
+    }
 
 
 def _resolve_sketch_direction(context: CommandContext, value: Any, *, name: str) -> Tuple[float, float] | None:

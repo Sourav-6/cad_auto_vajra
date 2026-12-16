@@ -49,12 +49,20 @@ Sketches: `sketch.create`, `sketch.line`, `sketch.circle.center`,
 `sketch.constraint.fix`, `sketch.auto_constrain`, `sketch.dimension`,
 `sketch.draw.dimensioned`, `sketch.finish`, `sketch.solve`, `sketch.inspect`.
 
+Sketch editing (best-effort, W1c3): `sketch.offset`, `sketch.project`,
+`sketch.trim`, `sketch.fillet`, `sketch.chamfer`.  These approximate simple
+cases in pure maths (parallel lines, concentric circles, offset arcs, vertex
+fillets/chamfers, endpoint projection) and degrade gracefully when the geometry
+is not a clean two-line corner or when the SolidWorks machine is absent; on a
+real SW install they still use the best-effort codepath until the SketchManager
+signatures are verified.
+
 Solids: `solid.extrude` (operations `new`, `join`, `cut`, `auto`; directions
 `positive`, `negative`, `symmetric`; `through_all`), `solid.fillet`,
 `solid.chamfer`.
 
 Unsupported (loft, sweep, hole wizard, shell, patterns, mirror, draft, rib,
-surfaces, freeform, reference geometry, splines, offset/project/trim/move)
+surfaces, freeform, reference geometry, splines)
 fail with `... is not supported by the SolidWorks backend` and are marked
 `review_required`. Never substitute a rough box for a feature the drawings
 require: report the gap instead.

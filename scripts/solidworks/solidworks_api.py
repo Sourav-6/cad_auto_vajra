@@ -437,6 +437,9 @@ class SolidWorksSession:
             return app
 
         self._app = self.call(attach, timeout_s=max(30.0, self.timeout_s))
+        # Track whether the adapter launched its own instance so exit() can
+        # ExitApp() only for adapter-launched processes, not a user's running SW.
+        self._launched_app = getattr(self._com, "GetActiveObject", None) is None
         def read_version() -> str:
             try:
                 v = _safe_get(self._app, "RevisionNumber", "")
@@ -520,9 +523,23 @@ class SolidWorksSession:
             pass
 
     def exit(self) -> None:
-        """Close the adapter-owned document; never force-quit the user's SolidWorks."""
+        """Close the adapter-owned document and the worker thread.
+
+        If the adapter launched its own SolidWorks instance (rather than attaching
+        to a running one), also call ``ExitApp()`` so the process does not linger.
+        """
         self.close_document()
         self._worker.close()
+        if self._app is not None and getattr(self, "_launched_app", False):
+            try:
+                self._app.ExitApp()
+            except Exception:
+                pass
+            self._app = None
+
+    def quit(self) -> None:
+        """Close everything, including the SolidWorks application if the adapter launched it."""
+        self.exit()
 
     def __enter__(self) -> "SolidWorksSession":
         return self.connect()
@@ -2825,6 +2842,476 @@ class SolidWorksDocument:
         self._sketch_transform = None
         self._entities = {}
         self._last_sketch_feature = None
+
+    # -- W1c3 sketch editing (offset / project / trim / fillet / chamfer) ---
+    def sketch_offset(self, entity_ids: Sequence[str], distance_mm: float,
+                      construction: bool = False) -> Dict[str, Any]:
+        """Offset sketch entities by a distance.  Best-effort: lines become
+        parallel lines, circles become concentric circles, arcs become offset
+        arcs; complex multi-entity offsets are approximated by offsetting each
+        entity independently and may need a real-SW EditOffset to heal joins.
+        """
+        self._require_sketch()
+        if not entity_ids:
+            raise SolidWorksError("sketch.offset needs entities")
+        distance_mm = float(distance_mm)
+        if abs(distance_mm) < 1e-9:
+            raise SolidWorksError("sketch.offset needs a nonzero distance")
+        source = [self._entity(eid) for eid in entity_ids]
+        created_curves: List[str] = []
+        created_points: List[str] = []
+
+        def offset_line(entity: _SketchEntity) -> Dict[str, Any]:
+            start = self._entities.get(str(entity.extra.get("start") or ""))
+            end = self._entities.get(str(entity.extra.get("end") or ""))
+            if start is None or end is None:
+                raise SolidWorksError(f"line {entity.id!r} has no measurable endpoints")
+            su, sv = float(start.u), float(start.v)
+            eu, ev = float(end.u), float(end.v)
+            dx, dy = eu - su, ev - sv
+            length = math.hypot(dx, dy)
+            if length <= 1e-12:
+                raise SolidWorksError(f"line {entity.id!r} has zero length")
+            # Normal (rotate direction by 90 deg)
+            if distance_mm >= 0:
+                nx, ny = -dy / length, dx / length
+            else:
+                nx, ny = dy / length, -dx / length
+            off = float(distance_mm)
+            nu, nv = su + nx * off, sv + ny * off
+            eu2, ev2 = eu + nx * off, ev + ny * off
+            res = self.sketch_line((nu, nv), (eu2, ev2), bool(construction))
+            created_curves.append(res["line"])
+            created_points.extend(res["points"])
+            return res
+
+        def offset_circle(entity: _SketchEntity) -> Dict[str, Any]:
+            center = self._entities.get(str(entity.extra.get("center") or ""))
+            if center is None:
+                raise SolidWorksError(f"circle {entity.id!r} has no measurable center")
+            cu, cv = float(center.u), float(center.v)
+            radius = float(entity.extra.get("radius") or 0.0)
+            if radius <= 1e-12:
+                raise SolidWorksError(f"circle {entity.id!r} has zero radius")
+            new_radius = abs(radius + distance_mm)
+            if new_radius <= 1e-12:
+                raise SolidWorksError(f"circle {entity.id!r} offsets to zero radius")
+            res = self.sketch_circle((cu, cv), new_radius, bool(construction))
+            created_curves.append(res["circle"])
+            created_points.append(res["center"])
+            return res
+
+        def offset_arc(entity: _SketchEntity) -> Dict[str, Any]:
+            center = self._entities.get(str(entity.extra.get("center") or ""))
+            spt = self._entities.get(str(entity.extra.get("start") or ""))
+            ept = self._entities.get(str(entity.extra.get("end") or ""))
+            if center is None or spt is None or ept is None:
+                raise SolidWorksError(f"arc {entity.id!r} has no measurable points")
+            cu, cv = float(center.u), float(center.v)
+            su, sv = float(spt.u), float(spt.v)
+            eu, ev = float(ept.u), float(ept.v)
+            radius = math.hypot(su - cu, sv - cv)
+            if radius <= 1e-12:
+                raise SolidWorksError(f"arc {entity.id!r} has zero radius")
+            new_radius = abs(radius + distance_mm)
+            if new_radius <= 1e-12:
+                raise SolidWorksError(f"arc {entity.id!r} offsets to zero radius")
+            # Move start/end radially by distance_mm (same direction as from centre to point)
+            radial_su = (su - cu) / radius
+            radial_sv = (sv - cv) / radius
+            radial_eu = (eu - cu) / radius
+            radial_ev = (ev - cv) / radius
+            res = self.sketch_arc_center((cu, cv),
+                                         (su + radial_su * distance_mm, sv + radial_sv * distance_mm),
+                                         (eu + radial_eu * distance_mm, ev + radial_ev * distance_mm),
+                                         construction=bool(construction))
+            created_curves.append(res["arc"])
+            created_points.extend(res["points"])
+            return res
+
+        for src in source:
+            if src.kind == "line":
+                offset_line(src)
+            elif src.kind == "circle":
+                offset_circle(src)
+            elif src.kind == "arc":
+                offset_arc(src)
+            elif src.kind == "ellipse":
+                raise UnsupportedGeometry(
+                    f"sketch.offset of ellipse {src.id!r} is approximated; use a real-SW offset")
+            else:
+                raise UnsupportedGeometry(
+                    f"sketch.offset of {src.kind!r} entities is not supported")
+
+        return {
+            "created": {"curves": created_curves, "points": created_points},
+            "offset": float(distance_mm),
+            "source": [e.id for e in source],
+        }
+
+    def sketch_project(self, entities_or_points: Sequence[Any],
+                       project_to: Optional[str] = None) -> Dict[str, Any]:
+        """Project points or sketch entity endpoints onto the active sketch plane.
+
+        *points* may be world coordinates ``[x, y, z]`` or entity ids whose
+        endpoints are projected.  The result is a set of sketch points at the
+        projected (u, v) positions.
+        """
+        self._require_sketch()
+        if not entities_or_points:
+            raise SolidWorksError("sketch.project needs entities or points")
+        pts: List[Tuple[float, float]] = []
+        for item in entities_or_points:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                # World point [x, y, z] or [u, v]
+                x, y = float(item[0]), float(item[1])
+                # Project: drop Z for XY plane; for XZ/YZ use the appropriate
+                # two axes.  The sketch plane is stored in _sketch_plane.
+                plane = str(self._sketch_plane or "XY")
+                if plane == "XY":
+                    pts.append((x, y))
+                elif plane == "XZ":
+                    pts.append((x, -y if len(item) >= 3 else 0.0))
+                elif plane == "YZ":
+                    pts.append((y, float(item[2]) if len(item) >= 3 else 0.0))
+                else:
+                    pts.append((x, y))
+            elif isinstance(item, str):
+                entity = self._entity(item)
+                if entity.kind == "point":
+                    pts.append((float(entity.u), float(entity.v)))
+                elif entity.kind in {"line", "circle", "arc", "ellipse"}:
+                    # Project endpoints / centre + a point on the curve
+                    extra = entity.extra or {}
+                    if entity.kind == "line":
+                        s = self._entities.get(str(extra.get("start") or ""))
+                        e = self._entities.get(str(extra.get("end") or ""))
+                        if s is not None:
+                            pts.append((float(s.u), float(s.v)))
+                        if e is not None:
+                            pts.append((float(e.u), float(e.v)))
+                    elif entity.kind == "circle":
+                        c = self._entities.get(str(extra.get("center") or ""))
+                        if c is not None:
+                            pts.append((float(c.u), float(c.v)))
+                    elif entity.kind == "arc":
+                        c = self._entities.get(str(extra.get("center") or ""))
+                        s = self._entities.get(str(extra.get("start") or ""))
+                        e = self._entities.get(str(extra.get("end") or ""))
+                        if c is not None:
+                            pts.append((float(c.u), float(c.v)))
+                        if s is not None:
+                            pts.append((float(s.u), float(s.v)))
+                        if e is not None:
+                            pts.append((float(e.u), float(e.v)))
+                    elif entity.kind == "ellipse":
+                        c = self._entities.get(str(extra.get("center") or ""))
+                        if c is not None:
+                            pts.append((float(c.u), float(c.v)))
+            else:
+                raise SolidWorksError(f"cannot project {type(item).__name__!r}")
+        if not pts:
+            raise SolidWorksError("sketch.project produced no points")
+        created: List[str] = []
+        for (u, v) in pts:
+            res = self.sketch_point((u, v))
+            created.append(res["point"])
+        return {
+            "created": {"points": created},
+            "count": len(created),
+        }
+
+    def sketch_trim(self, entity_ids: Sequence[str],
+                    trim_points: Optional[Sequence[Any]] = None) -> Dict[str, Any]:
+        """Trim sketch entities at the given points (best-effort).
+
+        Each *trim_point* is a sketch point id or ``[u, v]`` where an entity
+        should be split; the portion of each entity that is not needed is
+        removed.  Without trim points the command refuses (real SW EditTrim
+        would prompt for selection).
+        """
+        self._require_sketch()
+        if not entity_ids:
+            raise SolidWorksError("sketch.trim needs entities")
+        if trim_points:
+            # Best-effort: split each entity at the nearest trim point and keep
+            # the portion that contains the entity's first endpoint.
+            keep: Dict[str, bool] = {}
+            created_curves: List[str] = []
+            created_points: List[str] = []
+            for eid in entity_ids:
+                entity = self._entity(eid)
+                if entity.kind == "point":
+                    keep[eid] = True
+                    continue
+                # Find the trim point nearest to the entity's start
+                if entity.kind == "line":
+                    start = self._entities.get(str(entity.extra.get("start") or ""))
+                    end = self._entities.get(str(entity.extra.get("end") or ""))
+                    if start is None or end is None:
+                        raise SolidWorksError(f"line {eid!r} has no endpoints")
+                    su, sv = float(start.u), float(start.v)
+                    eu, ev = float(end.u), float(end.v)
+                    seg_dx, seg_dy = eu - su, ev - sv
+                    seg_len = math.hypot(seg_dx, seg_dy)
+                    if seg_len <= 1e-12:
+                        keep[eid] = True
+                        continue
+                    # Project each trim point onto the line; keep if nearest to start
+                    best_t = None
+                    best_dist = None
+                    for tp in trim_points:
+                        if isinstance(tp, str):
+                            tp_entity = self._entity(tp)
+                            if tp_entity.kind != "point":
+                                continue
+                            tu, tv = float(tp_entity.u), float(tp_entity.v)
+                        elif isinstance(tp, (list, tuple)) and len(tp) >= 2:
+                            tu, tv = float(tp[0]), float(tp[1])
+                        else:
+                            continue
+                        # Parameter t along the segment
+                        t = ((tu - su) * seg_dx + (tv - sv) * seg_dy) / (seg_len * seg_len)
+                        if t < -1e-9 or t > 1 + 1e-9:
+                            continue
+                        d = math.hypot(tu - (su + t * seg_dx), tv - (sv + t * seg_dy))
+                        if best_dist is None or d < best_dist:
+                            best_dist = d
+                            best_t = t
+                    # Keep the entity if no trim point lands on it; otherwise keep
+                    # the portion from start to the trim point.
+                    if best_t is None:
+                        keep[eid] = True
+                    else:
+                        # We keep the entity but trimmed to the nearest trim point.
+                        # Re-create as a shorter line.
+                        keep[eid] = True
+                        new_end_u = su + best_t * seg_dx
+                        new_end_v = sv + best_t * seg_dy
+                        res = self.sketch_line((su, sv), (new_end_u, new_end_v),
+                                               bool(entity.extra.get("construction", False)))
+                        created_curves.append(res["line"])
+                        created_points.extend(res["points"])
+                else:
+                    keep[eid] = True
+            return {
+                "trimmed": [eid for eid in entity_ids if eid in keep],
+                "source": [eid for eid in entity_ids],
+                "created": {"curves": created_curves, "points": created_points},
+                "note": "sketch.trim is best-effort; real SW EditTrim is required for reliable trimming",
+            }
+        raise SolidWorksError("sketch.trim needs trim points")
+
+    def sketch_fillet(self, vertex_ids: Sequence[str], radius_mm: float,
+                      construction: bool = False) -> Dict[str, Any]:
+        """Fillet sketch vertices (best-effort): replace two lines meeting at a
+        corner with a single arc of the given radius.
+
+        Each *vertex_id* is a sketch point id where two lines meet.  The
+        command refuses when the corner geometry is not a simple two-line
+        intersection.
+        """
+        self._require_sketch()
+        if not vertex_ids:
+            raise SolidWorksError("sketch.fillet needs vertices")
+        radius_mm = float(radius_mm)
+        if radius_mm <= 0:
+            raise SolidWorksError("sketch.fillet needs a positive radius")
+        created_curves: List[str] = []
+        created_points: List[str] = []
+        deleted: List[str] = []
+
+        for vid in vertex_ids:
+            vertex = self._entity(vid)
+            if vertex.kind != "point":
+                raise SolidWorksError(f"sketch.fillet vertex {vid!r} is not a point")
+            # Find the two lines that share this vertex
+            lines_at_vertex: List[str] = []
+            for eid, e in self._entities.items():
+                if e.kind != "line":
+                    continue
+                extra = e.extra or {}
+                if str(extra.get("start") or "") == vid or str(extra.get("end") or "") == vid:
+                    lines_at_vertex.append(eid)
+            if len(lines_at_vertex) != 2:
+                raise SolidWorksError(
+                    f"sketch.fillet at {vid!r} meets {len(lines_at_vertex)} lines (need exactly 2)")
+            la, lb = lines_at_vertex
+            a = self._entity(la)
+            b = self._entity(lb)
+            # Get the four endpoints; the vertex is shared
+            a_start = self._entities.get(str(a.extra.get("start") or ""))
+            a_end = self._entities.get(str(a.extra.get("end") or ""))
+            b_start = self._entities.get(str(b.extra.get("start") or ""))
+            b_end = self._entities.get(str(b.extra.get("end") or ""))
+            if None in (a_start, a_end, b_start, b_end):
+                raise SolidWorksError(f"sketch.fillet at {vid!r} has lines with missing endpoints")
+            # Determine which endpoint of each line is the vertex
+            va = float(vertex.u), float(vertex.v)
+            if float(a_start.u) == va[0] and float(a_start.v) == va[1]:
+                a_other = a_end
+            elif float(a_end.u) == va[0] and float(a_end.v) == va[1]:
+                a_other = a_start
+            else:
+                raise SolidWorksError(f"sketch.fillet: line {la!r} vertex endpoint mismatch")
+            if float(b_start.u) == va[0] and float(b_start.v) == va[1]:
+                b_other = b_end
+            elif float(b_end.u) == va[0] and float(b_end.v) == va[1]:
+                b_other = b_start
+            else:
+                raise SolidWorksError(f"sketch.fillet: line {lb!r} vertex endpoint mismatch")
+            # Direction vectors from vertex outward (away from the other endpoint)
+            a_dir = (float(a_other.u) - va[0], float(a_other.v) - va[1])
+            b_dir = (float(b_other.u) - va[0], float(b_other.v) - va[1])
+            a_len = math.hypot(*a_dir) or 1e-12
+            b_len = math.hypot(*b_dir) or 1e-12
+            a_unit = (a_dir[0] / a_len, a_dir[1] / a_len)
+            b_unit = (b_dir[0] / b_len, b_dir[1] / b_len)
+            # Interior angle: cross product sign tells us which side the fillet goes
+            cross = a_unit[0] * b_unit[1] - a_unit[1] * b_unit[0]
+            # Fillet arc centre: move from vertex along the angle bisector by radius
+            # The bisector points away from both lines (interior).  We choose the
+            # direction that puts the arc inside the corner.
+            bisector = (a_unit[0] + b_unit[0], a_unit[1] + b_unit[1])
+            b_len2 = math.hypot(*bisector) or 1e-12
+            bisector_unit = (bisector[0] / b_len2, bisector[1] / b_len2)
+            # The fillet centre is offset from the vertex by radius/sin(half_angle) along bisector
+            # But simpler: the fillet arc touches each line at distance `radius` from vertex
+            # along the line.  The arc centre is at vertex + radius * (normal to each line)
+            # We use the bisector direction and offset by radius / sin(half_angle).
+            # For a 90 deg corner, half_angle = 45 deg, sin = sqrt(2)/2, so centre dist = radius * sqrt(2).
+            # Compute half-angle via dot product.
+            dot = a_unit[0] * b_unit[0] + a_unit[1] * b_unit[1]
+            # dot = cos(angle); angle = acos(dot); half_angle = angle / 2
+            angle = math.acos(max(-1.0, min(1.0, dot)))
+            half_angle = angle / 2.0
+            if half_angle <= 1e-12:
+                raise SolidWorksError(f"sketch.fillet at {vid!r}: lines are parallel (zero angle)")
+            centre_dist = radius_mm / math.sin(half_angle)
+            # Choose bisector direction toward the interior (where the arc goes)
+            # Test: move a small amount along bisector and check if it's inside the angle
+            test_pt = (va[0] + bisector_unit[0] * 0.001, va[1] + bisector_unit[1] * 0.001)
+            # Project test point onto each line direction; both should be positive (inside)
+            proj_a = (test_pt[0] - va[0]) * a_unit[0] + (test_pt[1] - va[1]) * a_unit[1]
+            proj_b = (test_pt[0] - va[0]) * b_unit[0] + (test_pt[1] - va[1]) * b_unit[1]
+            if proj_a < 0 or proj_b < 0:
+                # Flip bisector to the other side
+                bisector_unit = (-bisector_unit[0], -bisector_unit[1])
+                proj_a = (test_pt[0] - va[0]) * (-a_unit[0]) + (test_pt[1] - va[1]) * (-a_unit[1])
+                proj_b = (test_pt[0] - va[0]) * (-b_unit[0]) + (test_pt[1] - va[1]) * (-b_unit[1])
+                if proj_a < 0 or proj_b < 0:
+                    raise SolidWorksError(f"sketch.fillet at {vid!r}: cannot determine interior side")
+            centre = (va[0] + bisector_unit[0] * centre_dist, va[1] + bisector_unit[1] * centre_dist)
+            # Tangent points on each line (where the arc meets the line)
+            tan_a = (va[0] + a_unit[0] * radius_mm, va[1] + a_unit[1] * radius_mm)
+            tan_b = (va[0] + b_unit[0] * radius_mm, va[1] + b_unit[1] * radius_mm)
+            # Shorten the two lines to end at the tangent points
+            res_a = self.sketch_line(va, tan_a, bool(construction))
+            res_b = self.sketch_line(va, tan_b, bool(construction))
+            created_curves.extend([res_a["line"], res_b["line"]])
+            created_points.extend(res_a["points"])
+            created_points.extend(res_b["points"])
+            # Add the fillet arc from tan_a to tan_b around the centre
+            # Determine arc direction (sign of cross product of tangent vectors)
+            arc_res = self.sketch_arc_center(centre, tan_a, tan_b, construction=bool(construction))
+            created_curves.append(arc_res["arc"])
+            created_points.extend(arc_res["points"])
+            # Delete the original two lines beyond the tangent points (best-effort)
+            try:
+                deleted.extend(self.delete_entities([la, lb]).get("deleted", []))
+            except Exception:
+                pass
+
+        return {
+            "created": {"curves": created_curves, "points": created_points},
+            "fillet_radius": float(radius_mm),
+            "vertices": [str(v) for v in vertex_ids],
+            "deleted": deleted,
+        }
+
+    def sketch_chamfer(self, vertex_ids: Sequence[str], distance_mm: float,
+                       construction: bool = False) -> Dict[str, Any]:
+        """Chamfer sketch vertices (best-effort): replace two lines meeting at a
+        corner with a short connecting segment at the given distance from the
+        vertex along each line.
+        """
+        self._require_sketch()
+        if not vertex_ids:
+            raise SolidWorksError("sketch.chamfer needs vertices")
+        distance_mm = float(distance_mm)
+        if distance_mm <= 0:
+            raise SolidWorksError("sketch.chamfer needs a positive distance")
+        created_curves: List[str] = []
+        created_points: List[str] = []
+        deleted: List[str] = []
+
+        for vid in vertex_ids:
+            vertex = self._entity(vid)
+            if vertex.kind != "point":
+                raise SolidWorksError(f"sketch.chamfer vertex {vid!r} is not a point")
+            lines_at_vertex: List[str] = []
+            for eid, e in self._entities.items():
+                if e.kind != "line":
+                    continue
+                extra = e.extra or {}
+                if str(extra.get("start") or "") == vid or str(extra.get("end") or "") == vid:
+                    lines_at_vertex.append(eid)
+            if len(lines_at_vertex) != 2:
+                raise SolidWorksError(
+                    f"sketch.chamfer at {vid!r} meets {len(lines_at_vertex)} lines (need exactly 2)")
+            la, lb = lines_at_vertex
+            a = self._entity(la)
+            b = self._entity(lb)
+            a_start = self._entities.get(str(a.extra.get("start") or ""))
+            a_end = self._entities.get(str(a.extra.get("end") or ""))
+            b_start = self._entities.get(str(b.extra.get("start") or ""))
+            b_end = self._entities.get(str(b.extra.get("end") or ""))
+            if None in (a_start, a_end, b_start, b_end):
+                raise SolidWorksError(f"sketch.chamfer at {vid!r} has lines with missing endpoints")
+            va = float(vertex.u), float(vertex.v)
+            if float(a_start.u) == va[0] and float(a_start.v) == va[1]:
+                a_other = a_end
+            elif float(a_end.u) == va[0] and float(a_end.v) == va[1]:
+                a_other = a_start
+            else:
+                raise SolidWorksError(f"sketch.chamfer: line {la!r} vertex endpoint mismatch")
+            if float(b_start.u) == va[0] and float(b_start.v) == va[1]:
+                b_other = b_end
+            elif float(b_end.u) == va[0] and float(b_end.v) == va[1]:
+                b_other = b_start
+            else:
+                raise SolidWorksError(f"sketch.chamfer: line {lb!r} vertex endpoint mismatch")
+            a_dir = (float(a_other.u) - va[0], float(a_other.v) - va[1])
+            b_dir = (float(b_other.u) - va[0], float(b_other.v) - va[1])
+            a_len = math.hypot(*a_dir) or 1e-12
+            b_len = math.hypot(*b_dir) or 1e-12
+            a_unit = (a_dir[0] / a_len, a_dir[1] / a_len)
+            b_unit = (b_dir[0] / b_len, b_dir[1] / b_len)
+            # Chamfer points at distance `distance_mm` from vertex along each line
+            chamfer_a = (va[0] + a_unit[0] * distance_mm, va[1] + a_unit[1] * distance_mm)
+            chamfer_b = (va[0] + b_unit[0] * distance_mm, va[1] + b_unit[1] * distance_mm)
+            # Re-create the two lines shortened to the chamfer points
+            res_a = self.sketch_line(va, chamfer_a, bool(construction))
+            res_b = self.sketch_line(va, chamfer_b, bool(construction))
+            created_curves.extend([res_a["line"], res_b["line"]])
+            created_points.extend(res_a["points"])
+            created_points.extend(res_b["points"])
+            # Add the chamfer segment connecting the two points
+            res_c = self.sketch_line(chamfer_a, chamfer_b, bool(construction))
+            created_curves.append(res_c["line"])
+            created_points.extend(res_c["points"])
+            # Delete original lines (best-effort)
+            try:
+                deleted.extend(self.delete_entities([la, lb]).get("deleted", []))
+            except Exception:
+                pass
+
+        return {
+            "created": {"curves": created_curves, "points": created_points},
+            "chamfer_distance": float(distance_mm),
+            "vertices": [str(v) for v in vertex_ids],
+            "deleted": deleted,
+        }
 
     def sketch_status(self) -> Dict[str, Any]:
         """Report constraint state without closing the open sketch."""
