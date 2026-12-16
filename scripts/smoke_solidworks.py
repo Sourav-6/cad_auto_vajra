@@ -115,9 +115,9 @@ def probe() -> Dict[str, Any]:
             "visible": session.visible,
         }
         try:
-            info["default_part_template"] = str(
-                session.app.GetUserPreferenceStringValue(api.SW_DEFAULT_TEMPLATE_PART) or ""
-            )
+            def _tmpl():
+                return str(session.app.GetUserPreferenceStringValue(api.SW_DEFAULT_TEMPLATE_PART) or "")
+            info["default_part_template"] = session.call(_tmpl)
         except Exception as exc:  # noqa: BLE001 - report, do not fail the probe
             info["default_part_template"] = f"<unreadable: {exc}>"
         return info

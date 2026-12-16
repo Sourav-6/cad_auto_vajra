@@ -141,7 +141,9 @@ class FakeSketchManager:
     def InsertSketch(self, update):
         self.log.add('InsertSketch', update)
         if self._open:
+            # Close the active sketch (matches SolidWorks: ActiveSketch becomes None).
             self._open = False
+            self.ActiveSketch = None
             return True
         self._open = True
         self.ActiveSketch = FakeSketch(FakeFeature(f'Sketch{len(self.doc.features) + 1}', self.log), self.log)

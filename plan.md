@@ -325,7 +325,7 @@ API convenience. See section 9 (M3/M4) for when the waves land.
 - [ ] Unit conversion at the COM boundary (mm/deg in, m/rad out).
 - [ ] Fake-COM test: expected call sequence and parameter values.
 - [ ] `measure` delta assertion on a benchmark model (volume/bbox/body count change).
-- [ ] Real-SolidWorks smoke run on the target version.
+- [~] Real-SolidWorks smoke run on the target version (probe + wave-a/wave-b pass; full `--case all` blocked by parametric-plate dimension COM hang).
 - [ ] `list_commands` / `describe_command` output included automatically.
 - [ ] Skill-doc entry in `modeling_SKILL_SOLIDWORKS.md` (when to use, when not to).
 - [ ] Unsupported-parameter path returns a specific error, not a silent default.
@@ -534,7 +534,7 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 | M0 Baseline | Done | 2026-12-10 | D1–D6/D11/D12 decided; 8 benchmarks selected with volumes; pywin32 present, SolidWorks not installed here |
 | M1 Kernel plumbing | Done | 2026-12-09 | `376cf64`; 45 tests pass; solidworks-without-adapter verified clear error |
 | M2 Adapter core | In progress | 2026-12-10 | `ea57918`, `495ca51`, `cfb4bb8`, `2bed3ef`, `fd243d1`: adapter, translator, MCP server, backend-aware bridge/UI, SelectByRay picks, smoke script, fake-COM tests (96 pass); real COM smoke pending SolidWorks machine |
-| M3 Waves + Codex | In progress | 2026-12-15 | Registry + capability manifest done; Codex ACP + SolidWorks wired; W1a/W1b/W1c1/W1c2/W1c4 done; W2 partial (revolve, combine, feature mirror, rectangular/circular pattern, plane/axis/point refs) added with fake-COM tests (ADAPTER_VERSION 0.7.0, MANIFEST_VERSION 7, 155 tests); W1c3 + hole/shell/draft real-SW signatures remain remote-gated |
+| M3 Waves + Codex | In progress | 2026-12-16 | Registry + capability manifest done; Codex ACP + SolidWorks wired; W1a/W1b/W1c1/W1c2/W1c4 done; W2 partial (revolve, combine, feature mirror, rectangular/circular pattern, plane/axis/point refs) added with fake-COM tests (ADAPTER_VERSION 0.7.0, MANIFEST_VERSION 7, 156 tests). Real SW 2026 (34.4.1) probe passed; COM compatibility fixes landed (STA-safe property access, sketch open/close/feature resolution, point/arc selection, origin/plane transform fallback, SaveAs/OpenDoc fallbacks, body mass properties). Wave-a/wave-b smoke pass on real SW; full `--case all` still blocked by a dimension COM hang on parametric plate step. W1c3 + hole/shell/draft real-SW signatures remain gated. |
 | M3.5 Surface wave | Not started | — | Gated by D11/D12 |
 | M4 Assemblies / editing | Not started | — | Gated by D3 |
 | M5 Hardening / docs | Not started | — | — |

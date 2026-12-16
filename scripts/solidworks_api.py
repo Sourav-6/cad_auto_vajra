@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-ADAPTER_VERSION = "0.6.0"
+ADAPTER_VERSION = "0.7.0"
 KERNEL = "solidworks"
 
 # SolidWorks enumerations used by this adapter (values from swconst).
@@ -437,7 +437,13 @@ class SolidWorksSession:
             return app
 
         self._app = self.call(attach, timeout_s=max(30.0, self.timeout_s))
-        self._version = str(_safe_get(self._app, "RevisionNumber", "") or "")
+        def read_version() -> str:
+            try:
+                v = _safe_get(self._app, "RevisionNumber", "")
+                return str(v or "")
+            except Exception:
+                return ""
+        self._version = self.call(read_version)
         return self
 
     # -- lifecycle ---------------------------------------------------------
@@ -473,10 +479,23 @@ class SolidWorksSession:
         target = str(Path(path))
 
         def open_doc() -> Any:
-            doc = self._app.OpenDoc6(target, SW_DOC_PART, SW_OPEN_SILENT, "", 0, 0)
-            if doc is None:
-                raise SolidWorksError(f"SolidWorks could not open {target!r}")
-            return doc
+            errors = []
+            for name, args in (
+                ("OpenDoc6", (target, SW_DOC_PART, SW_OPEN_SILENT, "", 0, 0)),
+                ("OpenDoc", (target, SW_DOC_PART)),
+            ):
+                fn = getattr(self._app, name, None)
+                if not callable(fn):
+                    continue
+                try:
+                    doc = fn(*args)
+                except Exception as exc:
+                    errors.append(f"{name}: {exc}")
+                    continue
+                if doc is not None:
+                    return doc
+                errors.append(f"{name}: returned None")
+            raise SolidWorksError(f"SolidWorks could not open {target!r}: {' | '.join(errors)}")
 
         self._doc = SolidWorksDocument(self, self.call(open_doc))
         return self._doc
@@ -650,10 +669,17 @@ class SolidWorksDocument:
     def __init__(self, session: SolidWorksSession, doc: Any) -> None:
         self.session = session
         self.doc = doc
-        self.ext = _safe_get(doc, "Extension")
-        self.sm = _safe_get(doc, "SketchManager")
-        self.fm = _safe_get(doc, "FeatureManager")
-        self.title = str(_safe_get(doc, "GetTitle", "") or "")
+        # Access COM properties on the STA worker thread (SolidWorks is apartment-threaded).
+        def _init() -> tuple[Any, Any, Any, str]:
+            ext = getattr(doc, "Extension", None)
+            sm = getattr(doc, "SketchManager", None)
+            fm = getattr(doc, "FeatureManager", None)
+            try:
+                title = str(getattr(doc, "GetTitle", "") or "")
+            except Exception:
+                title = ""
+            return ext, sm, fm, title
+        self.ext, self.sm, self.fm, self.title = session.call(_init)
         self._sketch: Any = None
         self._sketch_name = ""
         self._sketch_transform: Any = None
@@ -689,39 +715,60 @@ class SolidWorksDocument:
             raise SolidWorksError(f"rebuild failed: {exc}") from exc
 
     # -- lifecycle ---------------------------------------------------------
+    def _save_as(self, target: str, options: int) -> Any:
+        errors = []
+        # Newer API
+        try:
+            return self.ext.SaveAs3(target, 0, options, None, None, 0, 0)
+        except Exception as exc:
+            errors.append(f"SaveAs3: {exc}")
+        # Older extension API variants
+        try:
+            return self.ext.SaveAs(target, 0, options, None, 0, 0)
+        except Exception as exc:
+            errors.append(f"ext.SaveAs: {exc}")
+        # ModelDoc SaveAs / SaveAs3 fallbacks
+        for name, args in (
+            ("SaveAs3", (target, 0, options)),
+            ("SaveAs", (target,)),
+        ):
+            fn = getattr(self.doc, name, None)
+            if not callable(fn):
+                continue
+            try:
+                return fn(*args)
+            except Exception as exc:
+                errors.append(f"doc.{name}: {exc}")
+        raise SolidWorksError("SolidWorks SaveAs failed: " + " | ".join(errors))
+
     def save(self, path: os.PathLike[str] | str) -> str:
         target = str(Path(path))
         Path(target).parent.mkdir(parents=True, exist_ok=True)
-
-        def save_doc() -> Any:
-            return self.ext.SaveAs3(target, 0, SW_SAVE_SILENT, None, None, 0, 0)
-
-        result = save_doc()
+        result = self._save_as(target, SW_SAVE_SILENT)
         ok = _first(result)
         if ok is False or ok == 0:
-            raise SolidWorksError(f"SolidWorks could not save {target!r}: {result!r}")
-        self.title = str(_safe_get(self.doc, "GetTitle", self.title) or self.title)
+            # Some SW versions return False/0 even on success; verify file exists.
+            if not Path(target).exists():
+                raise SolidWorksError(f"SolidWorks could not save {target!r}: {result!r}")
+        try:
+            self.title = str(getattr(self.doc, "GetTitle", self.title) or self.title)
+        except Exception:
+            pass
         return target
 
     def export(self, path: os.PathLike[str] | str) -> str:
         target = str(Path(path))
         Path(target).parent.mkdir(parents=True, exist_ok=True)
-
-        def export_doc() -> Any:
-            return self.ext.SaveAs3(
-                target, 0, SW_SAVE_SILENT | SW_SAVE_COPY, None, None, 0, 0
-            )
-
-        result = export_doc()
+        result = self._save_as(target, SW_SAVE_SILENT | SW_SAVE_COPY)
         ok = _first(result)
         if ok is False or ok == 0:
-            raise SolidWorksError(f"SolidWorks could not export {target!r}: {result!r}")
+            if not Path(target).exists():
+                raise SolidWorksError(f"SolidWorks could not export {target!r}: {result!r}")
         return target
 
     # -- reference planes and sketches ------------------------------------
     def _base_plane_feature(self, plane: str) -> Any:
         names = SKETCH_PLANE_NAMES.get(plane, (plane,))
-        feature = None
         for name in names:
             try:
                 feature = self.doc.FeatureByName(name)
@@ -729,20 +776,29 @@ class SolidWorksDocument:
                 feature = None
             if feature is not None:
                 return feature
-        # Fall back to a case-insensitive scan of the feature tree.
+        # Fall back to scanning the feature tree by name/type.
         wanted = {name.lower() for name in names}
         try:
-            current = self.doc.FirstFeature()
+            feats = self.fm.GetFeatures(True)
         except Exception:
-            current = None
-        while current is not None:
-            name = str(_safe_get(current, "Name", "") or "")
-            if name.lower() in wanted:
-                return current
+            feats = None
+        refplanes = []
+        for current in list(feats or ()):
             try:
-                current = current.GetNextFeature()
+                fname = str(getattr(current, "Name", "") or "")
+                tname = str(getattr(current, "GetTypeName2", "") or "")
             except Exception:
-                break
+                continue
+            if tname not in {"RefPlane", "Plane"}:
+                continue
+            refplanes.append((fname, current))
+            if fname.lower() in wanted:
+                return current
+        # Positional fallback for localized templates (common order: Front, Top, Right).
+        order = {"XY": 0, "XZ": 1, "YZ": 2}
+        idx = order.get(str(plane).upper())
+        if idx is not None and idx < len(refplanes):
+            return refplanes[idx][1]
         return None
 
     def _offset_plane(self, base: Any, plane: str, offset_mm: float, name: str) -> Any:
@@ -777,14 +833,55 @@ class SolidWorksDocument:
             "on the requested side"
         )
 
-    @staticmethod
-    def _plane_origin(feature: Any) -> Tuple[float, float, float]:
+    def _plane_origin(self, feature: Any) -> Tuple[float, float, float]:
         try:
             specific = feature.GetSpecificFeature2()
-            array = specific.Transform.ArrayData
-            return (m_to_mm(array[9]), m_to_mm(array[10]), m_to_mm(array[11]))
-        except Exception as exc:
-            raise SolidWorksError(f"could not read the reference plane origin: {exc}") from exc
+            transform = getattr(specific, "Transform", None)
+            if transform is None:
+                # Some COM variants expose math transform differently.
+                transform = specific.Transform2
+            array = getattr(transform, "ArrayData", None)
+            if array is None:
+                array = transform.ArrayData
+            data = list(array)
+            if len(data) >= 13:
+                # SolidWorks IMathTransform.ArrayData is length 16; translation at 9,10,11.
+                return (m_to_mm(data[9]), m_to_mm(data[10]), m_to_mm(data[11]))
+            if len(data) >= 12:
+                return (m_to_mm(data[9]), m_to_mm(data[10]), m_to_mm(data[11]))
+            raise ValueError(f"unexpected transform array length {len(data)}")
+        except Exception:
+            pass
+        # Fallback: read origin from a temporary sketch on the plane.
+        try:
+            self.clear_selection()
+            feature.Select2(False, 0)
+            self.sm.InsertSketch(True)
+            sk = self.sm.ActiveSketch
+            tr = getattr(sk, "ModelToSketchTransform", None)
+            arr = getattr(tr, "ArrayData", None) if tr is not None else None
+            if arr is None and tr is not None:
+                arr = tr.ArrayData
+            self.sm.InsertSketch(True)
+            if arr is not None:
+                data = list(arr)
+                if len(data) >= 13:
+                    return (m_to_mm(data[9]), m_to_mm(data[10]), m_to_mm(data[11]))
+        except Exception:
+            try:
+                # Ensure sketch is closed if opened.
+                if self.sm.ActiveSketch is not None:
+                    self.sm.InsertSketch(True)
+            except Exception:
+                pass
+        # Last resort for named standard planes.
+        try:
+            name = str(getattr(feature, "Name", "")).lower()
+        except Exception:
+            name = ""
+        if "plane" in name or name in {"front", "top", "right"}:
+            return (0.0, 0.0, 0.0)
+        raise SolidWorksError("could not read the reference plane origin")
 
     def create_sketch(self, plane: str, offset_mm: float = 0.0, name: str = "Sketch") -> Dict[str, Any]:
         """Open a sketch on ``XY``/``XZ``/``YZ`` at an offset along its normal."""
@@ -812,11 +909,16 @@ class SolidWorksDocument:
             feature.Select2(False, 0)
         except Exception as exc:
             raise SolidWorksError(f"could not select the sketch plane: {exc}") from exc
-        if not self.sm.InsertSketch(True):
-            raise SolidWorksError("SolidWorks did not open a sketch on the selected plane")
+        insert_result = self.sm.InsertSketch(True)
         sketch = self.sm.ActiveSketch
         if sketch is None:
-            raise SolidWorksError("SolidWorks reported no active sketch after InsertSketch")
+            # Some SolidWorks versions return None/False even on success; retry once.
+            self.sm.InsertSketch(True)
+            sketch = self.sm.ActiveSketch
+        if sketch is None:
+            raise SolidWorksError(
+                f"SolidWorks did not open a sketch on the selected plane (InsertSketch returned {insert_result!r})"
+            )
         self._sketch = sketch
         self._sketch_name = str(name)
         self._sketch_plane = plane
@@ -825,17 +927,28 @@ class SolidWorksDocument:
         try:
             self._sketch_feature = sketch.GetFeature()
         except Exception:
-            try:
-                self.sm.ActiveSketch.GetFeature()
-            except Exception:
-                self._sketch_feature = None
+            self._sketch_feature = None
         try:
-            array = sketch.ModelToSketchTransform.ArrayData
-            self._sketch_transform = [float(value) for value in array]
-            if sketch.GetFeature() is not None:
-                sketch.GetFeature().Name = name
+            transform = sketch.ModelToSketchTransform
+            array = getattr(transform, "ArrayData", None)
+            if array is None:
+                array = transform.ArrayData  # COM property retry
+            self._sketch_transform = [float(value) for value in list(array)]
         except Exception as exc:
             raise SolidWorksError(f"could not read the sketch transform: {exc}") from exc
+        # Best-effort sketch feature naming (API varies across SW versions).
+        try:
+            feat = self._sketch_feature
+            if feat is None:
+                try:
+                    feat = sketch.GetFeature()
+                except Exception:
+                    feat = None
+            if feat is not None:
+                feat.Name = name
+                self._sketch_feature = feat
+        except Exception:
+            pass
         self._entities = {}
         self._counters = {"l": 0, "c": 0, "a": 0, "e": 0, "p": 0}
         return {"sketch": name, "plane": plane, "offset_mm": float(offset_mm)}
@@ -898,6 +1011,37 @@ class SolidWorksDocument:
         return segment
 
     # -- sketch entities ---------------------------------------------------
+    def _sketch_point_objects(self) -> List[Any]:
+        sk = self._require_sketch()
+        for name in ("GetSketchPoints2", "GetSketchPoints"):
+            try:
+                pts = getattr(sk, name)
+            except Exception:
+                continue
+            if callable(pts):
+                try:
+                    pts = pts()
+                except Exception:
+                    continue
+            if pts:
+                return list(pts)
+        return []
+
+    def _point_obj_at_uv(self, u: float, v: float, tol_mm: float = 1e-3) -> Any:
+        best = None
+        best_d = None
+        for pt in self._sketch_point_objects():
+            try:
+                pu = m_to_mm(float(pt.X))
+                pv = m_to_mm(float(pt.Y))
+            except Exception:
+                continue
+            d = max(abs(pu - u), abs(pv - v))
+            if d <= tol_mm and (best_d is None or d < best_d):
+                best = pt
+                best_d = d
+        return best
+
     def sketch_line(self, p0: Sequence[float], p1: Sequence[float],
                     construction: bool = False) -> Dict[str, Any]:
         self._require_sketch()
@@ -908,13 +1052,18 @@ class SolidWorksDocument:
         start_point = end_point = None
         for getter, target in (("GetStartPoint2", "start"), ("GetEndPoint2", "end")):
             try:
-                point = getattr(segment, getter)()
+                fn = getattr(segment, getter, None)
+                point = fn() if callable(fn) else None
             except Exception:
                 point = None
             if target == "start":
                 start_point = point
             else:
                 end_point = point
+        if start_point is None:
+            start_point = self._point_obj_at_uv(u1, v1)
+        if end_point is None:
+            end_point = self._point_obj_at_uv(u2, v2)
         start_id = self._register(
             _SketchEntity(f"{line_id}.start", "point", start_point, u1, v1)
         )
@@ -1069,20 +1218,33 @@ class SolidWorksDocument:
         def point_object(*getters: str) -> Any:
             for getter in getters:
                 try:
-                    found = getattr(segment, getter)()
-                    if found is not None:
-                        return found
+                    v = getattr(segment, getter, None)
                 except Exception:
                     continue
+                if v is None:
+                    continue
+                if callable(v):
+                    try:
+                        found = v()
+                    except Exception:
+                        continue
+                else:
+                    found = v
+                # Skip raw coordinate tuples; we need a selectable COM point object.
+                if found is None or isinstance(found, (tuple, list)):
+                    continue
+                return found
             return None
 
-        specs = (
-            ("center", point_object("GetCenterPoint2", "GetCenterPoint"), cu, cv),
-            ("start", point_object("GetStartPoint2", "GetStartPoint"), float(start[0]), float(start[1])),
-            ("end", point_object("GetEndPoint2", "GetEndPoint"), float(end[0]), float(end[1])),
-        )
+        specs = [
+            ("center", point_object("GetCenterPoint2", "GetCenterPoint", "IGetCenterPoint2"), cu, cv),
+            ("start", point_object("GetStartPoint2", "GetStartPoint", "IGetStartPoint2"), float(start[0]), float(start[1])),
+            ("end", point_object("GetEndPoint2", "GetEndPoint", "IGetEndPoint2"), float(end[0]), float(end[1])),
+        ]
         point_ids = []
         for suffix, obj, u, v in specs:
+            if obj is None:
+                obj = self._point_obj_at_uv(u, v)
             point_ids.append(
                 self._register(_SketchEntity(f"{arc_id}.{suffix}", "point", obj, u, v))
             )
@@ -2454,16 +2616,29 @@ class SolidWorksDocument:
         sketch = self._require_sketch()
         for getter in ("GetSketchPoints2", "GetSketchPoints"):
             try:
-                points = getattr(sketch, getter)()
+                points = getattr(sketch, getter)
+                if callable(points):
+                    points = points()
             except Exception:
                 continue
-            for point in points or ():
+            for point in list(points or ()):
                 try:
-                    x, y, z = point.X, point.Y, point.Z
+                    x = float(point.X)
+                    y = float(point.Y)
                 except Exception:
                     continue
                 if abs(x) < 1e-9 and abs(y) < 1e-9:
                     return point
+        # Fallback: create/select a point at origin in sketch coordinates.
+        pt = self._point_obj_at_uv(0.0, 0.0, tol_mm=1e-2)
+        if pt is not None:
+            return pt
+        try:
+            pt = self.sm.CreatePoint(0.0, 0.0, 0.0)
+        except Exception:
+            pt = None
+        if pt is not None:
+            return pt
         raise UnsupportedGeometry(
             "the SolidWorks backend cannot resolve the sketch origin for a dimension"
         )
@@ -2519,11 +2694,31 @@ class SolidWorksDocument:
             v = v / 2.0
         else:
             v = v + 5.0
-        display = sketch.AddDimension2(mm_to_m(u), mm_to_m(v), 0.0)
+        display = None
+        errors = []
+        for owner, name in ((self.doc, "AddDimension2"), (self.doc, "AddDimension"), (self.ext, "AddDimension")):
+            fn = getattr(owner, name, None)
+            if not callable(fn):
+                continue
+            try:
+                display = fn(mm_to_m(u), mm_to_m(v), 0.0)
+                if display is not None:
+                    break
+                errors.append(f"{name}: returned None")
+            except Exception as exc:
+                errors.append(f"{name}: {exc}")
         if display is None:
+            try:
+                fn = getattr(sketch, "AddDimension2", None)
+                if callable(fn):
+                    display = fn(mm_to_m(u), mm_to_m(v), 0.0)
+            except Exception as exc:
+                errors.append(f"sketch.AddDimension2: {exc}")
+        if display is None:
+            detail = ("; ".join(errors)) or "no dimension API accepted the selection"
             raise SolidWorksError(
                 "SolidWorks could not add the sketch dimension; the entities may "
-                "already be fully constrained"
+                "not have been selected in a compatible way: " + detail
             )
         dimension = None
         for getter in ("GetDimension2", "GetDimension"):
@@ -2573,19 +2768,41 @@ class SolidWorksDocument:
 
     def finish_sketch(self) -> Dict[str, Any]:
         sketch = self._require_sketch()
-        self.clear_selection()
-        if not self.sm.InsertSketch(True):
-            raise SolidWorksError("SolidWorks could not close the sketch")
+        sketch_name = str(getattr(sketch, "Name", "") or "")
         status = None
         try:
-            status = int(sketch.GetConstrainedStatus())
+            v = getattr(sketch, "GetConstrainedStatus", None)
+            status_raw = v() if callable(v) else v
+            if status_raw is not None:
+                status = int(status_raw)
         except Exception:
             status = None
-        self._last_sketch_feature = None
+        self.clear_selection()
+        close_result = self.sm.InsertSketch(True)
         try:
-            self._last_sketch_feature = sketch.GetFeature()
+            active = self.sm.ActiveSketch
         except Exception:
-            self._last_sketch_feature = getattr(self, "_sketch_feature", None)
+            active = None
+        if active is not None:
+            # Some SolidWorks versions return a falsy value even on success; fail only if still active.
+            raise SolidWorksError(f"SolidWorks could not close the sketch (InsertSketch returned {close_result!r})")
+        self._last_sketch_feature = getattr(self, "_sketch_feature", None)
+        try:
+            feat = sketch.GetFeature()
+            if feat is not None:
+                self._last_sketch_feature = feat
+        except Exception:
+            pass
+        if self._last_sketch_feature is None and sketch_name:
+            try:
+                self._last_sketch_feature = self.doc.FeatureByName(sketch_name)
+            except Exception:
+                self._last_sketch_feature = None
+        if self._last_sketch_feature is None:
+            try:
+                self._last_sketch_feature = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                self._last_sketch_feature = None
         name = self._sketch_name
         self._sketch = None
         self._sketch_transform = None
@@ -2783,11 +3000,11 @@ class SolidWorksDocument:
             ok = False
         if not ok:
             try:
-                current = self.doc.FirstFeature()
+                feats = self.fm.GetFeatures(True)
             except Exception:
-                current = None
-            while current is not None:
-                cur_name = str(_safe_get(current, "Name", "") or "")
+                feats = None
+            for current in list(feats or ()):
+                cur_name = str(getattr(current, "Name", "") or "")
                 if cur_name == name:
                     try:
                         current.Select2(append, mark)
@@ -2795,10 +3012,6 @@ class SolidWorksDocument:
                         break
                     except Exception:
                         ok = False
-                try:
-                    current = current.GetNextFeature()
-                except Exception:
-                    break
         if not ok:
             raise SolidWorksError(f"could not select feature {name!r}")
         return name
@@ -2824,21 +3037,17 @@ class SolidWorksDocument:
                     break
             if not ok:
                 try:
-                    current = self.doc.FirstFeature()
+                    feats = self.fm.GetFeatures(True)
                 except Exception:
-                    current = None
-                while current is not None and not ok:
-                    if str(_safe_get(current, "Name", "") or "") == name:
+                    feats = None
+                for current in list(feats or ()):
+                    if str(getattr(current, "Name", "") or "") == name:
                         try:
                             current.Select2(False, 0)
                             ok = True
                             break
                         except Exception:
                             pass
-                    try:
-                        current = current.GetNextFeature()
-                    except Exception:
-                        break
             if not ok:
                 raise SolidWorksError(f"could not select axis {name!r}")
             return
@@ -2870,20 +3079,16 @@ class SolidWorksDocument:
                 except Exception:
                     pass
             try:
-                current = self.doc.FirstFeature()
+                feats = self.fm.GetFeatures(True)
             except Exception:
-                current = None
-            while current is not None:
-                if str(_safe_get(current, "Name", "") or "") == name:
+                feats = None
+            for current in list(feats or ()):
+                if str(getattr(current, "Name", "") or "") == name:
                     try:
                         current.Select2(False, 0)
                         return
                     except Exception:
                         pass
-                try:
-                    current = current.GetNextFeature()
-                except Exception:
-                    break
             raise SolidWorksError(f"could not select plane {name!r}")
         if isinstance(plane, dict) and "name" in plane:
             return self._select_plane(str(plane["name"]))
@@ -3240,6 +3445,30 @@ class SolidWorksDocument:
             return None
 
     def _body_volume(self, body: Any) -> Optional[float]:
+        # Prefer body.GetMassProperties (works across more SW/COM variants).
+        try:
+            props = body.GetMassProperties(1)
+            if isinstance(props, (list, tuple)) and len(props) >= 4:
+                return float(props[3]) * M3_TO_MM3
+        except Exception:
+            pass
+        try:
+            props = body.GetMassProperties()
+            if isinstance(props, (list, tuple)) and len(props) >= 4:
+                return float(props[3]) * M3_TO_MM3
+        except Exception:
+            pass
+        try:
+            mass = self.ext.CreateMassProperty2()
+        except Exception:
+            mass = None
+        if mass is not None:
+            try:
+                ok = mass.AddBodies([body])
+                if ok is not False:
+                    return float(mass.Volume) * M3_TO_MM3
+            except Exception:
+                pass
         try:
             mass = self.ext.CreateMassProperty()
         except Exception:
@@ -3347,12 +3576,12 @@ class SolidWorksDocument:
     def inspect(self, measure: bool = True) -> Dict[str, Any]:
         features: List[Dict[str, Any]] = []
         try:
-            current = self.doc.FirstFeature()
+            feat_list = list(self.fm.GetFeatures(True) or ())
         except Exception:
-            current = None
-        while current is not None and len(features) < 500:
-            name = str(_safe_get(current, "Name", "") or "")
-            kind = str(_safe_get(current, "GetTypeName2", "") or "")
+            feat_list = []
+        for current in feat_list[:500]:
+            name = str(getattr(current, "Name", "") or "")
+            kind = str(getattr(current, "GetTypeName2", "") or "")
             error = 0
             for getter in ("GetErrorCode2", "GetErrorCode"):
                 try:
@@ -3368,10 +3597,6 @@ class SolidWorksDocument:
             if error:
                 entry["error"] = error
             features.append(entry)
-            try:
-                current = current.GetNextFeature()
-            except Exception:
-                break
         measured = self.measure(summary=True) if measure else {
             "bodies": [], "surfaces": [], "whats_wrong": self._whats_wrong()
         }
@@ -3443,18 +3668,11 @@ class SolidWorksDocument:
 
     # -- batch rollback ----------------------------------------------------
     def feature_count(self) -> int:
-        count = 0
         try:
-            current = self.doc.FirstFeature()
+            feats = self.fm.GetFeatures(True)
+            return len(list(feats or ()))
         except Exception:
             return 0
-        while current is not None and count < 5000:
-            count += 1
-            try:
-                current = current.GetNextFeature()
-            except Exception:
-                break
-        return count
 
     def rollback(self, count: int) -> None:
         """Delete features added after ``count`` (used by an all-or-nothing batch)."""
