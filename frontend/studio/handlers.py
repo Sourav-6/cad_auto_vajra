@@ -1,0 +1,540 @@
+"""HTTP server and request routing for the SolidFlow CAD Studio workbench."""
+
+import importlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import uuid
+from http.server import HTTPServer, SimpleHTTPRequestHandler
+from pathlib import Path
+from socketserver import ThreadingMixIn
+
+from . import build_runner, builds, config, kernels, preview, sessions
+
+
+class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
+    daemon_threads = True
+    # Avoid Windows SO_REUSEADDR allowing two servers to bind to port 8080 simultaneously
+    allow_reuse_address = (os.name != 'nt')
+
+
+class CADStudioHandler(SimpleHTTPRequestHandler):
+    extensions_map = {
+        **SimpleHTTPRequestHandler.extensions_map,
+        '.js': 'application/javascript; charset=utf-8',
+        '.mjs': 'application/javascript; charset=utf-8',
+        '.css': 'text/css; charset=utf-8',
+        '.json': 'application/json; charset=utf-8',
+        '.svg': 'image/svg+xml',
+    }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(config.ROOT_DIR), **kwargs)
+
+    def do_OPTIONS(self):
+        self.send_response(200)
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization')
+        self.end_headers()
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        if path == '/api/status':
+            self.handle_status()
+        elif path == '/api/codex_options':
+            self.handle_codex_options(parsed.query)
+        elif path == '/api/api_options':
+            self.handle_api_options(parsed.query)
+        elif path == '/api/conversion':
+            job_id = urllib.parse.parse_qs(parsed.query).get('id', [''])[0]
+            job = config.pdf_cad.get_job(job_id) if re.fullmatch(r'[0-9a-f]{32}', job_id) else {}
+            self.send_json(job if job else {'ok': False, 'error': 'Conversion job not found'}, 200 if job else 404)
+        elif path == '/api/analyze':
+            self.send_json(preview.analyze_drawing(parsed.query))
+        elif path == '/api/preview_3d':
+            self._send_binary_or_json(*preview.render_preview_3d_png(parsed.query), content_type='image/png')
+        elif path == '/api/pdf_preview':
+            self._send_binary_or_json(*preview.render_pdf_preview_png(parsed.query), content_type='image/png')
+        elif path == '/api/open_folder':
+            self.handle_open_folder()
+        elif path == '/api/resumable_jobs':
+            self.send_json(sessions.resumable_jobs_payload())
+        elif path == '/api/sessions':
+            self.handle_sessions(parsed.query)
+        elif path == '/api/stream_build':
+            self.handle_stream_build(parsed.query)
+        elif path.startswith('/output/'):
+            self._serve_output_file(urllib.parse.unquote(path[len('/output/'):]))
+        elif path.startswith('/uploads/'):
+            self._serve_upload_file(urllib.parse.unquote(path[len('/uploads/'):]))
+        elif path in ('/', '/index.html'):
+            index_file = config.ROOT_DIR / 'index.html'
+            if index_file.is_file():
+                data = index_file.read_bytes()
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html; charset=utf-8')
+                self.send_header('Content-Length', str(len(data)))
+                self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate')
+                self.end_headers()
+                self.wfile.write(data)
+            else:
+                self.send_error(404, 'index.html not found')
+        else:
+            super().do_GET()
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        if path == '/api/build':
+            self.handle_build()
+        elif path == '/api/convert':
+            self.handle_convert()
+        elif path == '/api/execute_raw':
+            req = self._read_json_body()
+            self.send_json(build_runner.execute_raw_code(req))
+        elif path == '/api/test_opencode':
+            self.handle_test_opencode()
+        elif path == '/api/upload':
+            status_code, payload = preview.process_uploads(self._read_json_body())
+            self.send_json(payload, status_code)
+        elif path == '/api/stop_build':
+            self.handle_stop_build()
+        elif path == '/api/sessions/create':
+            self.handle_create_session()
+        elif path == '/api/sessions/delete':
+            self.handle_delete_session()
+        elif path == '/api/sessions/open_folder':
+            self.handle_open_session_folder()
+        elif path == '/api/sessions/approve':
+            self.handle_approve_session()
+        else:
+            self.send_error(404, 'API endpoint not found')
+
+    def _send_binary_or_json(self, status, body, headers, content_type):
+        if isinstance(body, dict):
+            self.send_json(body, status)
+            return
+        self.send_response(status)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(body)))
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _serve_output_file(self, rel_name):
+        output_dir = sessions._output_dir()
+        target_file = (output_dir / rel_name).resolve()
+        if not target_file.is_relative_to(output_dir.resolve()):
+            self.send_error(403, 'Invalid output path')
+            return
+        if not (target_file.exists() and target_file.is_file()):
+            self.send_error(404, f'File {rel_name} not found in output')
+            return
+        self.send_response(200)
+        if rel_name.endswith(('.step', '.stp')):
+            self.send_header('Content-Type', 'application/step')
+            self.send_header('Content-Disposition', f'attachment; filename="{rel_name}"')
+        elif rel_name.endswith(('.sc', '.sldprt')):
+            self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Content-Disposition', f'attachment; filename="{rel_name}"')
+        elif rel_name.lower().endswith('.png'):
+            self.send_header('Content-Type', 'image/png')
+        elif rel_name.lower().endswith(('.jpg', '.jpeg')):
+            self.send_header('Content-Type', 'image/jpeg')
+        elif rel_name.lower().endswith('.pdf'):
+            self.send_header('Content-Type', 'application/pdf')
+        elif rel_name.lower().endswith('.dxf'):
+            self.send_header('Content-Type', 'application/dxf')
+        elif rel_name.lower().endswith('.json'):
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+        else:
+            self.send_header('Content-Type', 'text/plain; charset=utf-8')
+        self.send_header('Content-Length', str(target_file.stat().st_size))
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.end_headers()
+        with open(target_file, 'rb') as f:
+            self.wfile.write(f.read())
+
+    def _serve_upload_file(self, rel_name):
+        uploads_dir = sessions._uploads_dir()
+        target_file = (uploads_dir / rel_name).resolve()
+        if not target_file.is_relative_to(uploads_dir.resolve()):
+            self.send_error(403, 'Invalid upload path')
+            return
+        if not (target_file.exists() and target_file.is_file()):
+            self.send_error(404, 'Uploaded file not found')
+            return
+        self.send_response(200)
+        if rel_name.lower().endswith(('.png', '.jpg', '.jpeg')):
+            self.send_header('Content-Type', 'image/png')
+        elif rel_name.lower().endswith('.pdf'):
+            self.send_header('Content-Type', 'application/pdf')
+        elif rel_name.lower().endswith('.svg'):
+            self.send_header('Content-Type', 'image/svg+xml')
+        else:
+            self.send_header('Content-Type', 'application/octet-stream')
+        self.send_header('Content-Length', str(target_file.stat().st_size))
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.end_headers()
+        with open(target_file, 'rb') as f:
+            self.wfile.write(f.read())
+
+    def handle_codex_options(self, query=""):
+        params = urllib.parse.parse_qs(query)
+        force_refresh = params.get('refresh', ['0'])[0] in ('1', 'true', 'yes')
+        if config.codex_acp_bridge:
+            importlib.reload(config.codex_acp_bridge)
+            opts = config.codex_acp_bridge.list_codex_options(force_refresh=force_refresh)
+            self.send_json({'ok': True, **opts})
+        else:
+            self.send_json({'ok': False, 'error': 'codex_acp_bridge not available'}, 500)
+
+    def handle_api_options(self, query=""):
+        params = urllib.parse.parse_qs(query)
+        force_refresh = params.get('refresh', ['0'])[0] in ('1', 'true', 'yes')
+        workspace_dir = sessions._workspace_dir()
+        for _dotenv_candidate in (workspace_dir / '.env', config.ROOT_DIR / '.env'):
+            config._load_dotenv_file(_dotenv_candidate)
+        if config.api_agent_bridge:
+            importlib.reload(config.api_agent_bridge)
+            opts = config.api_agent_bridge.list_api_models(force_refresh=force_refresh)
+            self.send_json({'ok': True, **opts})
+        else:
+            self.send_json({'ok': False, 'error': 'api_agent_bridge not available'}, 500)
+
+    def handle_status(self):
+        sc_fn = config.server_attr('get_solidcraft_args', kernels.get_solidcraft_args)
+        sw_fn = config.server_attr('get_solidworks_status', kernels.get_solidworks_status)
+        _, solidcraft_live, _ = sc_fn()
+        solidworks_status = sw_fn()
+        opencode_live = builds.check_socket('127.0.0.1', 4096)
+        codex_status = {'available': False, 'status': 'UNAVAILABLE'}
+        if config.codex_acp_bridge:
+            try:
+                codex_status = config.codex_acp_bridge.get_codex_acp_status()
+            except Exception:
+                pass
+        api_status = {'available': False, 'status': 'UNAVAILABLE'}
+        if config.api_agent_bridge:
+            try:
+                api_status = config.api_agent_bridge.get_api_status()
+            except Exception:
+                pass
+
+        data = {
+            'pdf_conversion': {
+                'configured': bool(os.environ.get('API_KEY') or os.environ.get('OPENAI_API_KEY')),
+                'model': config.pdf_cad.MODEL,
+                'solidcraft_cli': shutil.which('solidcraft-cli') or r'C:\Program Files\SolidCraft\solidcraft-cli.exe'
+            },
+            'codex_acp': codex_status,
+            'api_agent': api_status,
+            'solidcraft': {
+                'connected': solidcraft_live,
+                'port': 27878,
+                'host': '127.0.0.1',
+                'status': 'ONLINE' if solidcraft_live else 'READY (MCP Engine)',
+                'description': 'SolidCraft Desktop CAD Window' if solidcraft_live else 'SolidCraft Headless MCP Engine Active'
+            },
+            'solidworks': solidworks_status,
+            'kernels': {
+                'default': config.DEFAULT_KERNEL,
+                'options': list(config.KERNELS),
+                'available': [
+                    kernel for kernel in config.KERNELS
+                    if kernel == config.KERNEL_SOLIDCRAFT or solidworks_status.get('available')
+                ],
+            },
+            'opencode': {
+                'connected': opencode_live,
+                'port': 4096,
+                'host': '127.0.0.1',
+                'status': 'ACTIVE' if opencode_live else 'STANDBY',
+                'description': 'OpenCode Local Agent Bridge'
+            },
+            'chatgpt_bridge': {
+                'available': True,
+                'mode': 'Desktop Pro App / Paste & Execute Bridge',
+                'description': 'Run ChatGPT Pro generated CAD scripts directly in SolidCraft'
+            },
+            'telemetry': {
+                'active_agent': 'OpenCode / ChatGPT Pro Bridge',
+                'speed': '1.0x',
+                'ready_to_stream': True
+            }
+        }
+        self.send_json(data)
+
+    def handle_test_opencode(self):
+        req = self._read_json_body()
+        host = req.get('host', '127.0.0.1')
+        port = int(req.get('port', 4096))
+        model = req.get('model', 'qwen2.5-coder-32b')
+
+        t0 = time.time()
+        is_live = builds.check_socket(host, port, timeout=0.8)
+        latency_ms = int((time.time() - t0) * 1000)
+        msg = (
+            f"Connected to live OpenCode agent at {host}:{port} ({latency_ms}ms)"
+            if is_live
+            else f"OpenCode socket configured on {host}:{port} (Bridge listener active)"
+        )
+        self.send_json({
+            'ok': True,
+            'is_live': is_live,
+            'host': host,
+            'port': port,
+            'model': model,
+            'latency_ms': latency_ms,
+            'message': msg
+        })
+
+    def handle_convert(self):
+        length = int(self.headers.get('Content-Length', 0))
+        if length < 1 or length > 8192:
+            self.send_json({'ok': False, 'error': 'Invalid request size.'}, 400)
+            return
+        try:
+            req = json.loads(self.rfile.read(length).decode('utf-8'))
+            filename = req.get('filename', '')
+            if not isinstance(filename, str) or Path(filename).name != filename or not filename.lower().endswith('.pdf'):
+                raise ValueError('Select an uploaded PDF.')
+            uploads_dir = sessions._uploads_dir()
+            pdf = (uploads_dir / filename).resolve()
+            if not pdf.is_relative_to(uploads_dir.resolve()):
+                raise ValueError('Invalid upload path.')
+            config.pdf_cad.validate_pdf(pdf)
+            cli = shutil.which('solidcraft-cli') or r'C:\Program Files\SolidCraft\solidcraft-cli.exe'
+            if not Path(cli).is_file() and not shutil.which(cli):
+                raise RuntimeError('SolidCraft CLI is not installed.')
+            if not (os.environ.get('API_KEY') or os.environ.get('OPENAI_API_KEY')):
+                raise RuntimeError('Set API_KEY and restart the web server to enable AI conversion.')
+            job = config.pdf_cad.run_conversion(pdf, sessions._output_dir(), cli)
+            self.send_json({'ok': True, **job}, 202)
+        except (ValueError, RuntimeError, json.JSONDecodeError) as exc:
+            self.send_json({'ok': False, 'error': str(exc)}, 400)
+
+    def handle_open_folder(self):
+        output_dir = sessions._output_dir()
+        try:
+            if sys.platform == 'win32':
+                os.startfile(str(output_dir))
+            self.send_json({'ok': True, 'path': str(output_dir)})
+        except Exception as e:
+            self.send_json({'ok': False, 'error': str(e)})
+
+    def handle_build(self):
+        req = self._read_json_body()
+        status_code, payload = build_runner.run_direct_build(req)
+        self.send_json(payload, status_code)
+
+    def _read_json_body(self):
+        try:
+            content_length = int(self.headers.get('Content-Length', 0))
+        except (TypeError, ValueError):
+            content_length = 0
+        body = self.rfile.read(content_length) if content_length > 0 else b'{}'
+        if not body:
+            return {}
+        data = json.loads(body.decode('utf-8'))
+        return data if isinstance(data, dict) else {}
+
+    def handle_sessions(self, query=""):
+        try:
+            limit = int(urllib.parse.parse_qs(query).get('limit', ['50'])[0])
+        except (TypeError, ValueError):
+            limit = 50
+        limit = max(1, min(limit, 500))
+        try:
+            items = sessions._scan_sessions(limit=limit)
+            self.send_json({'ok': True, 'sessions': items, 'active_builds': len(builds._active_job_ids())})
+        except Exception as exc:
+            self.send_json({'ok': False, 'error': str(exc)}, status=500)
+
+    def handle_create_session(self):
+        try:
+            data = self._read_json_body()
+            name = str(data.get('name') or '').strip()
+            engine = str(data.get('engine') or '').strip().lower()
+            backend = str(data.get('backend') or data.get('kernel') or '').strip().lower()
+            session = sessions._create_session(name, engine=engine, backend=backend)
+            self.send_json({'ok': True, 'session': session})
+        except Exception as exc:
+            self.send_json({'ok': False, 'error': str(exc)}, status=500)
+
+    def handle_delete_session(self):
+        try:
+            data = self._read_json_body()
+            job_id = str(data.get('job_id') or '').strip()
+            if not job_id:
+                self.send_json({'ok': False, 'error': 'job_id is required'}, status=400)
+                return
+            result = sessions._delete_session(job_id)
+            self.send_json(result, status=200 if result.get('ok') else 400)
+        except Exception as exc:
+            self.send_json({'ok': False, 'error': str(exc)}, status=500)
+
+    def handle_approve_session(self):
+        try:
+            data = self._read_json_body()
+            job_id = str(data.get('job_id') or '').strip()
+            status_code, payload = sessions.approve_session(job_id)
+            self.send_json(payload, status=status_code)
+        except Exception as exc:
+            self.send_json({'ok': False, 'error': str(exc)}, status=500)
+
+    def handle_open_session_folder(self):
+        try:
+            data = self._read_json_body()
+            target = sessions._resolve_session_dir(str(data.get('job_id') or '').strip())
+            if target is None:
+                self.send_json({'ok': False, 'error': 'Unknown session'}, status=404)
+                return
+            if sys.platform == 'win32':
+                os.startfile(str(target))
+            elif sys.platform == 'darwin':
+                subprocess.Popen(['open', str(target)])
+            else:
+                subprocess.Popen(['xdg-open', str(target)])
+            self.send_json({'ok': True, 'path': str(target)})
+        except Exception as exc:
+            self.send_json({'ok': False, 'error': str(exc)}, status=500)
+
+    def handle_stop_build(self):
+        try:
+            data = self._read_json_body()
+            build_id = (data.get('build_id') or '').strip() or None
+            stopped = builds._stop_active_build(build_id)
+            self.send_json({'ok': True, 'stopped': stopped, 'build_id': build_id})
+        except Exception as e:
+            self.send_json({'ok': False, 'error': str(e)}, status=500)
+
+    def handle_stream_build(self, query):
+        params = urllib.parse.parse_qs(query)
+        speed = float(params.get('speed', ['1.0'])[0])
+        model = str((params.get('model', [''])[0] or '')).strip()
+        reasoning = params.get('reasoning', ['high'])[0]
+        fast_mode = params.get('fast_mode', ['off'])[0]
+        verify_phase_raw = params.get('verify_phase', ['1'])[0]
+        verify_phase = str(verify_phase_raw).strip().lower() not in ('0', 'false', 'no', 'off')
+        prompt = params.get('prompt', [''])[0]
+        filename = params.get('filename', [''])[0]
+        filenames_raw = params.get('filenames', [''])[0]
+        selected_filenames = sessions._parse_selected_filenames(filename, filenames_raw)
+        custom_code = params.get('custom_code', [''])[0]
+        engine = params.get('engine', ['local'])[0].strip().lower()
+        try:
+            kernel = kernels.normalize_kernel(
+                params.get('kernel', [''])[0] or params.get('backend', [''])[0]
+            )
+            kernel_error = ''
+        except ValueError as exc:
+            kernel = config.DEFAULT_KERNEL
+            kernel_error = str(exc)
+        resume_job = (params.get('resume_job', [''])[0] or '').strip()
+        session_name = (params.get('session_name', [''])[0] or '').strip()[:80]
+        session_id = (params.get('session_id', [''])[0] or '').strip()
+        build_id = (params.get('build_id', [''])[0] or '').strip() or str(uuid.uuid4())[:12]
+        cancel_event = builds._register_build(build_id)
+
+        selected_filenames = build_runner._auto_detect_selected(selected_filenames, prompt, 'stream')
+        primary_filename = selected_filenames[0] if selected_filenames else ''
+
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
+        self.send_header('Cache-Control', 'no-cache')
+        self.send_header('Connection', 'close')
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.end_headers()
+
+        emit_lock = threading.Lock()
+        client_disconnected = threading.Event()
+
+        def emit(event_type, data):
+            if client_disconnected.is_set():
+                return
+            with emit_lock:
+                if client_disconnected.is_set():
+                    return
+                try:
+                    if event_type == 'heartbeat':
+                        self.wfile.write(b": keepalive\n\n")
+                    else:
+                        payload = json.dumps({'type': event_type, **data})
+                        self.wfile.write(f"data: {payload}\n\n".encode('utf-8'))
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError, ValueError):
+                    client_disconnected.set()
+                    cancel_event.set()
+                    threading.Thread(target=builds._stop_active_build, args=(build_id,), daemon=True).start()
+                except Exception:
+                    pass
+
+        try:
+            emit('started', {'build_id': build_id, 'engine': engine, 'backend': kernel})
+            if kernel_error:
+                emit('log', {'text': f'[KERNEL] {kernel_error}', 'level': 'warning'})
+                emit('complete', {'ok': False, 'error': kernel_error, 'backend': kernel})
+                return
+            build_runner.run_stream_build(
+                speed=speed,
+                model=model,
+                reasoning=reasoning,
+                fast_mode=fast_mode,
+                verify_phase=verify_phase,
+                prompt=prompt,
+                primary_filename=primary_filename,
+                selected_filenames=selected_filenames,
+                custom_code=custom_code,
+                engine=engine,
+                kernel=kernel,
+                resume_job=resume_job,
+                session_name=session_name,
+                session_id=session_id,
+                build_id=build_id,
+                cancel_event=cancel_event,
+                emit=emit,
+            )
+        finally:
+            builds._unregister_build(build_id)
+
+    def send_json(self, data, status=200):
+        content = json.dumps(data, ensure_ascii=False).encode('utf-8')
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(content)))
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.end_headers()
+        self.wfile.write(content)
+
+
+def main():
+    port = int(os.environ.get('CAD_STUDIO_PORT', '8080'))
+    server_address = (os.environ.get('CAD_STUDIO_HOST', '127.0.0.1'), port)
+    httpd = ThreadedHTTPServer(server_address, CADStudioHandler)
+    print("\n=======================================================")
+    print(" SOLIDFLOW CAD STUDIO - WITH CHATGPT PRO BRIDGE")
+    print(f" Web Studio:    http://localhost:{port}")
+    print(" OpenCode:      http://127.0.0.1:4096 (Active)")
+    print(" SolidCraft:    127.0.0.1:27878 / Headless Engine")
+    print(" ChatGPT Pro:   Desktop App / Paste & Execute Enabled")
+    print(" Theme:         Minimal Off-White & Cherry Red")
+    print("=======================================================\n")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopping studio...")
+        httpd.server_close()

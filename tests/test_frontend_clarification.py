@@ -28,44 +28,50 @@ import server  # noqa: E402
 
 
 INDEX_HTML = (FRONTEND_DIR / 'index.html').read_text(encoding='utf-8')
+JS_DIR = FRONTEND_DIR / 'js'
+CSS_DIR = FRONTEND_DIR / 'css'
+CLARIFICATION_JS = (JS_DIR / 'clarification.js').read_text(encoding='utf-8')
+BUILDS_JS = (JS_DIR / 'builds.js').read_text(encoding='utf-8')
+SESSIONS_JS = (JS_DIR / 'sessions.js').read_text(encoding='utf-8')
 
 
 def js_function_body(source, name):
-    """Return the body of a JS function declared with the editor's indentation."""
+    """Return the body of a top-level JS function in an ES module."""
     pattern = re.compile(
-        r'\n    (?:async )?function ' + re.escape(name) + r'\([^\n]*\n(.*?)\n    \}\n',
+        r'(?:^|\n)(?:export\s+)?(?:async\s+)?function ' + re.escape(name) + r'\([^\n]*\n(.*?)\n\}\s*(?=\n|$)',
         re.DOTALL,
     )
     match = pattern.search(source)
     if not match:
-        raise AssertionError(f'function {name} not found in index.html')
+        raise AssertionError(f'function {name} not found')
     return match.group(1)
 
 
 class ClarificationDockWiringTests(unittest.TestCase):
     def test_session_activation_does_not_dismiss_the_dock(self):
-        body = js_function_body(INDEX_HTML, 'activateSession')
+        body = js_function_body(SESSIONS_JS, 'activateSession')
         self.assertNotIn('closeClarificationModal(', body)
         self.assertIn('syncClarificationForSession(', body)
 
     def test_workspace_reset_only_clears_the_dock_explicitly(self):
-        body = js_function_body(INDEX_HTML, 'resetSessionWorkspace')
+        body = js_function_body(SESSIONS_JS, 'resetSessionWorkspace')
         self.assertNotIn('closeClarificationModal(', body)
         self.assertIn('clearClarification', body)
 
     def test_needs_input_is_presented_from_every_build_path(self):
-        self.assertIn('function presentNeedsInput(', INDEX_HTML)
-        self.assertIn('function extractReviewText(', INDEX_HTML)
-        occurrences = INDEX_HTML.count('presentNeedsInput(')
+        self.assertIn('export function presentNeedsInput(', CLARIFICATION_JS)
+        self.assertIn('export function extractReviewText(', CLARIFICATION_JS)
+        combined = CLARIFICATION_JS + '\n' + BUILDS_JS
+        occurrences = combined.count('presentNeedsInput(')
         # definition + SSE ok===false branch + SSE ok!==false branch + JSON fallback
         self.assertGreaterEqual(occurrences, 4)
-        sse_fail_block = INDEX_HTML.split('if (data.ok === false)', 1)[1].split('eventSource.close();', 1)[0]
+        sse_fail_block = BUILDS_JS.split('if (data.ok === false)', 1)[1].split('state.eventSource.close();', 1)[0]
         self.assertIn('reviewRequired', sse_fail_block)
         self.assertIn('presentNeedsInput(', sse_fail_block)
 
     def test_fallback_branch_checks_needs_input_before_failure(self):
-        fallback = INDEX_HTML.split('async function fallbackDirectBuild()', 1)[1]
-        fallback = fallback.split('\n    function ', 1)[0]
+        fallback = BUILDS_JS.split('export async function fallbackDirectBuild()', 1)[1]
+        fallback = fallback.split('\nexport ', 1)[0]
         needs_input_at = fallback.find('data.needs_input')
         failed_at = fallback.find('data.ok === false')
         self.assertNotEqual(needs_input_at, -1)
@@ -80,13 +86,12 @@ class ClarificationDockWiringTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'Node.js runtime required for frontend JS test')
     def test_ok_false_review_required_opens_dock_on_sse_and_fallback(self):
         script = r"""
-const fs = require('fs');
-const vm = require('vm');
-const html = fs.readFileSync(process.argv[1], 'utf8');
-const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
-const mainScript = scripts[scripts.length - 1];
+import { pathToFileURL } from 'node:url';
+import path from 'node:path';
 
-function makeClassList(el) {
+const jsDir = process.argv[1];
+
+function makeClassList() {
   const set = new Set();
   return {
     add: (...c) => c.forEach(x => set.add(x)),
@@ -96,7 +101,7 @@ function makeClassList(el) {
   };
 }
 function makeEl(id = '', tag = 'div') {
-  const el = {
+  return {
     id, tagName: tag.toUpperCase(), style: { setProperty() {} }, dataset: {}, children: [],
     value: '', innerText: '', textContent: '', disabled: false, readOnly: false, hidden: false,
     classList: makeClassList(),
@@ -117,7 +122,6 @@ function makeEl(id = '', tag = 'div') {
     set innerHTML(v) { if (!v) this.children = []; this._html = v; },
     get innerHTML() { return this._html || ''; },
   };
-  return el;
 }
 const byId = {};
 function getEl(id, tag = 'div') {
@@ -181,23 +185,21 @@ const payload = {
     findings: ['No .sc/.step artifact was produced for this run.'],
   },
 };
-const ctx = {
-  window: { addEventListener: () => {}, removeEventListener: () => {}, matchMedia: () => ({ matches: false }) },
-  document: doc,
-  localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
-  navigator: {},
-  requestAnimationFrame: (fn) => 0,
-  cancelAnimationFrame: () => {},
-  setTimeout: (fn) => { return 0; },
-  clearTimeout: () => {},
-  fetch: async (url) => ({ json: async () => ({ ...payload, message: 'Review required' }) }),
-  EventSource: FakeEventSource,
-  console: { log: () => {}, warn: () => {}, error: () => {} },
-};
-ctx.window.document = doc;
-vm.runInNewContext(mainScript, ctx);
 
-ctx.sessions = [{
+globalThis.document = doc;
+globalThis.window = { document: doc, addEventListener: () => {}, removeEventListener: () => {}, matchMedia: () => ({ matches: false }) };
+globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+if (!globalThis.navigator) Object.defineProperty(globalThis, 'navigator', { value: {}, configurable: true });
+globalThis.requestAnimationFrame = () => 0;
+globalThis.cancelAnimationFrame = () => {};
+globalThis.fetch = async () => ({ json: async () => ({ ...payload, message: 'Review required' }) });
+globalThis.EventSource = FakeEventSource;
+
+const { state } = await import(pathToFileURL(path.join(jsDir, 'state.js')).href);
+const clarification = await import(pathToFileURL(path.join(jsDir, 'clarification.js')).href);
+const builds = await import(pathToFileURL(path.join(jsDir, 'builds.js')).href);
+
+state.sessions = [{
   id: 'session_platepaker_8ca37c59',
   engine: 'codex',
   backend: 'solidcraft',
@@ -211,8 +213,8 @@ ctx.sessions = [{
   needs_input: false,
   findings: payload.validation.findings,
 }];
-ctx.activeSessionId = 'session_platepaker_8ca37c59';
-ctx.triggerBuild('session_platepaker_8ca37c59');
+state.activeSessionId = 'session_platepaker_8ca37c59';
+builds.triggerBuild('session_platepaker_8ca37c59');
 if (createdES.length !== 1) throw new Error('Expected SSE EventSource to start');
 createdES[0].onmessage({ data: JSON.stringify(payload) });
 
@@ -224,33 +226,29 @@ if (byId.clarifyReviewTableWrap.style.display !== 'block' || byId.clarifyReviewT
 if (byId.clarificationInput.disabled || byId.clarificationInput.readOnly || !byId.clarificationInput.value.includes('R2 corner ambiguity')) {
   throw new Error('Clarification textarea not editable/populated on SSE path');
 }
-// Background session refresh while user types must keep dock open and preserve edits.
 byId.clarificationInput.focus();
 byId.clarificationInput.value = 'Use 0.13 in for top R2';
-ctx.syncClarificationForSession(ctx.sessions[0]);
+clarification.syncClarificationForSession(state.sessions[0]);
 if (!byId.clarificationModal.classList.contains('open') || byId.clarificationInput.value !== 'Use 0.13 in for top R2') {
   throw new Error('Session refresh disturbed editable dock');
 }
 doc.activeElement = null;
-ctx.syncClarificationForSession(ctx.sessions[0]);
+clarification.syncClarificationForSession(state.sessions[0]);
 if (!byId.clarificationModal.classList.contains('open')) throw new Error('Idle session refresh closed review_required dock');
 
-// Now verify non-SSE fallbackDirectBuild parity.
-ctx.resetClarification();
-ctx.activeBuildId = null;
+clarification.resetClarification();
+state.activeBuildId = null;
 byId.clarificationInput.value = '';
-(async () => {
-  await ctx.fallbackDirectBuild();
-  if (!byId.clarificationModal.classList.contains('open')) throw new Error('fallbackDirectBuild ok:false review_required did not open dock');
-  if (byId.clarifyReviewTableBody.children.length !== 1) throw new Error('fallbackDirectBuild review table missing');
-  if (byId.clarificationInput.disabled || !byId.clarificationInput.value.includes('R2 corner ambiguity')) {
-    throw new Error('fallbackDirectBuild textarea not editable/populated');
-  }
-  process.stdout.write('NODE_CLARIFY_PARITY_OK');
-})().catch((e) => { console.error(e); process.exit(1); });
+await builds.fallbackDirectBuild();
+if (!byId.clarificationModal.classList.contains('open')) throw new Error('fallbackDirectBuild ok:false review_required did not open dock');
+if (byId.clarifyReviewTableBody.children.length !== 1) throw new Error('fallbackDirectBuild review table missing');
+if (byId.clarificationInput.disabled || !byId.clarificationInput.value.includes('R2 corner ambiguity')) {
+  throw new Error('fallbackDirectBuild textarea not editable/populated');
+}
+process.stdout.write('NODE_CLARIFY_PARITY_OK');
 """
         proc = subprocess.run(
-            ['node', '-e', script, str(FRONTEND_DIR / 'index.html')],
+            ['node', '--input-type=module', '-e', script, str(JS_DIR)],
             capture_output=True,
             text=True,
             encoding='utf-8',
