@@ -61,6 +61,11 @@ Solids: `solid.extrude` (operations `new`, `join`, `cut`, `auto`; directions
 `positive`, `negative`, `symmetric`; `through_all`), `solid.fillet`,
 `solid.chamfer`.
 
+W2b medium-tier (best-effort — simple/counterbore/clearance via circle +
+cut extrude; countersink needs the SolidWorks Hole Wizard): `solid.hole`
+(sketch with points, diameter, type, optional depth/through_all, optional
+counterbore diameter/depth).
+
 W3 medium-tier (best-effort, COM-only — needs a SolidWorks machine; without
 COM they raise `review_required`): `solid.sweep` (profile + path),
 `solid.loft` (2+ profiles), `solid.rib` (sketch + lean-on face).  These

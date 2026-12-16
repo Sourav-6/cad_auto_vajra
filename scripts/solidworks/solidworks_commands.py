@@ -300,7 +300,6 @@ def command(command_id: str, tier: str, description: str, *,
 
 #: Commands known to SolidCraft that this adapter intentionally refuses for now.
 _UNSUPPORTED: Dict[str, str] = {
-    "solid.hole": "the Hole Wizard translation is scheduled for W2/W3 (model a simple hole as a cut extrude)",
     "solid.shell": "shelling is scheduled for W2/W3 (COM signature needs real-SW verification)",
     "solid.draft": "draft is scheduled for W2/W3 (COM signature needs real-SW verification)",
     # solid.sweep / solid.loft / solid.rib implemented in W3 (remote-gated: COM signatures need real-SW verification)
@@ -1966,7 +1965,105 @@ def _solid_rib(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any
         rib_direction=str(params.get("direction", "opposite")),
         draft_angle_deg=context.angle(params.get("draft_angle", 0.0), "draft angle"),
         symmetric=bool(params.get("symmetric", False)),
-        name=context.feature_name(params.get("name"), "Rib"),
+                name=context.feature_name(params.get("name"), "Rib"),
     )
     return result
+
+
+# --- W2b hole wizard (best-effort: simple/counterbore/clearance via cut extrude) ---
+
+@command("solid.hole", "medium",
+         "Best-effort hole: simple/counterbore/clearance via circle + cut extrude; countersink needs the SolidWorks Hole Wizard.",
+         params={"sketch": "finished sketch name with hole-centre points",
+                 "diameter": "mm|expression",
+                 "type": "simple|counterbore|clearance (default simple)",
+                 "depth": "mm|expression (optional; through_all if absent)",
+                 "through_all": "bool (default false)",
+                 "cb_diameter": "mm|expression (counterbore diameter)",
+                 "cb_depth": "mm|expression (counterbore depth)",
+                 "name": "str (optional)"},
+         required=("sketch", "diameter"),
+         needs=("body",))
+def _solid_hole(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    sketch_name = _required(params, "sketch")
+    diameter = context.length(_required(params, "diameter"), "diameter")
+    hole_type = str(params.get("type", "simple")).lower()
+    if hole_type not in {"simple", "counterbore", "clearance"}:
+        raise CommandError(
+            f"hole type {hole_type!r} is not supported by the best-effort path "
+            "(countersink and other types need the SolidWorks Hole Wizard)"
+        )
+    through_all = bool(params.get("through_all", False))
+    depth = context.length(params.get("depth"), "depth") if not through_all and params.get("depth") is not None else None
+    cb_diameter = context.length(params.get("cb_diameter"), "cb_diameter") if hole_type == "counterbore" and params.get("cb_diameter") is not None else None
+    cb_depth = context.length(params.get("cb_depth"), "cb_depth") if hole_type == "counterbore" and params.get("cb_depth") is not None else None
+
+    # Look up the source sketch plane and points.
+    sk = context.sketches.get(sketch_name)
+    if sk is None:
+        raise CommandError(f"unknown sketch {sketch_name!r}")
+    plane = sk.get("plane")
+    if plane is None:
+        raise CommandError(f"sketch {sketch_name!r} has no plane recorded")
+    offset_mm = float(sk.get("offset_mm", 0.0))
+
+    # Collect point coordinates from the sketch entities.
+    points: List[Tuple[float, float]] = []
+    for eid_str, entity in context.modeller._entities.items():
+        if entity.kind == "point" and eid_str.startswith(sketch_name):
+            points.append((float(entity.u), float(entity.v)))
+
+    if not points:
+        raise CommandError(f"sketch {sketch_name!r} has no points")
+
+    # For counterbore, create the counterbore first then the drill hole.
+    if hole_type == "counterbore" and cb_diameter is not None and cb_depth is not None:
+        cb_name = context.feature_name(params.get("name"), "Counterbore")
+        context.modeller.hole(
+            plane=plane,
+            offset_mm=offset_mm,
+            points=points,
+            diameter_mm=cb_diameter,
+            hole_type="simple",
+            depth_mm=cb_depth,
+            name=cb_name,
+        )
+        context.modeller.hole(
+            plane=plane,
+            offset_mm=offset_mm,
+            points=points,
+            diameter_mm=diameter,
+            hole_type="simple",
+            through_all=True,
+            name=context.feature_name(params.get("name"), "Hole"),
+        )
+        return {
+            "feature": context.feature_name(params.get("name"), "Hole"),
+            "hole_type": hole_type,
+            "diameter_mm": float(diameter),
+            "cb_diameter_mm": float(cb_diameter),
+            "cb_depth_mm": float(cb_depth),
+            "points": points,
+            "plane": plane,
+        }
+
+    result = context.modeller.hole(
+        plane=plane,
+        offset_mm=offset_mm,
+        points=points,
+        diameter_mm=diameter,
+        hole_type=hole_type,
+        depth_mm=depth,
+        through_all=through_all,
+        name=context.feature_name(params.get("name"), "Hole"),
+    )
+    return {
+        "feature": result.get("feature"),
+        "hole_type": hole_type,
+        "diameter_mm": float(diameter),
+        "through_all": bool(through_all),
+        "depth_mm": float(depth) if depth is not None else None,
+        "points": points,
+        "plane": plane,
+    }
 

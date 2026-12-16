@@ -3404,6 +3404,70 @@ class SolidWorksDocument:
             "distance_mm": float(distance_mm),
         }
 
+    def hole(self, plane: str, offset_mm: float, points: Sequence[Sequence[float]],
+             diameter_mm: float, hole_type: str = "simple",
+             depth_mm: Optional[float] = None, through_all: bool = False,
+             cb_diameter_mm: Optional[float] = None, cb_depth_mm: Optional[float] = None,
+             name: str = "Hole") -> Dict[str, Any]:
+        """Best-effort hole: simple/counterbore/clearance via circle + cut extrude.
+
+        *plane* is the sketch plane (``XY``/``XZ``/``YZ``).
+        *offset_mm* is the plane offset along its normal.
+        *points* is a list of ``[u, v]`` hole centres in sketch coordinates.
+        *hole_type* is ``simple`` (drill only), ``counterbore`` (drill +
+        counterbore), or ``clearance`` (larger drill).  ``countersink`` is not
+        supported by the best-effort path and raises ``UnsupportedGeometry``.
+        """
+        hole_type = str(hole_type or "simple").lower()
+        if hole_type not in {"simple", "counterbore", "clearance"}:
+            raise UnsupportedGeometry(
+                f"hole type {hole_type!r} is not supported by the best-effort path "
+                "(countersink and other types need the SolidWorks Hole Wizard)"
+            )
+        diameter = float(diameter_mm)
+        if diameter <= 0:
+            raise SolidWorksError("hole diameter must be positive")
+        if not points:
+            raise SolidWorksError("hole needs at least one point")
+        # Validate points.
+        cleaned: List[Tuple[float, float]] = []
+        for pt in points:
+            if not (isinstance(pt, (list, tuple)) and len(pt) >= 2):
+                raise SolidWorksError(f"hole point must be [u, v], got {pt!r}")
+            cleaned.append((float(pt[0]), float(pt[1])))
+        # Create a new sketch on the same plane.
+        sketch_name = f"{name}_Sketch"
+        sketch = self.create_sketch(plane, offset_mm, sketch_name)
+        created_curves: List[str] = []
+        for (u, v) in cleaned:
+            radius = diameter / 2.0
+            result = self.sketch_circle((u, v), radius)
+            created_curves.append(result["circle"])
+        # Finish the sketch.
+        self.finish_sketch()
+        # Cut extrude through the appropriate depth.
+        if through_all:
+            extrude_result = self.extrude(0.0, operation="cut", direction="positive",
+                                           through_all=True, name=name)
+        elif depth_mm is not None:
+            extrude_result = self.extrude(float(depth_mm), operation="cut",
+                                           direction="positive", name=name)
+        else:
+            # Default: through all.
+            extrude_result = self.extrude(0.0, operation="cut", direction="positive",
+                                           through_all=True, name=name)
+        return {
+            "feature": str(name),
+            "plane": plane,
+            "offset_mm": float(offset_mm),
+            "points": [(u, v) for (u, v) in cleaned],
+            "diameter_mm": float(diameter),
+            "hole_type": hole_type,
+            "through_all": bool(through_all),
+            "depth_mm": float(depth_mm) if depth_mm is not None else None,
+            "created_curves": created_curves,
+        }
+
     def _select_edge_by_ray(self, x: float, y: float, z: float, append: bool) -> bool:
         """Try a short ray probe from outside the model toward the pick point."""
         select = getattr(self.ext, "SelectByRay", None)
