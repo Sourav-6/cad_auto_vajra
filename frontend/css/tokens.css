@@ -270,9 +270,11 @@ html[data-theme="dark"] {
   .console-filter-pill, .preset-glide-pill,
   .verify-switch-thumb, .verify-switch-track,
   .search-expand, .search-expand-input, .model-combobox,
+  .attachment-card, .toast-item, .metric-cell, .kv-box, .chip-btn,
   .model-picker-popover, .model-picker-item, .model-picker-chevron {
     animation: none !important;
     transition: none !important;
+    rotate: none !important;
   }
   .btn-magnetic {
     translate: none !important;

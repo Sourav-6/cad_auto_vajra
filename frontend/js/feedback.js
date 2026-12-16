@@ -1,5 +1,9 @@
 import { state } from './state.js';
 
+function normalizedConsoleQuery() {
+  return (state.consoleSearchQuery || '').trim().toLowerCase();
+}
+
 export function appendLog(msg, type = 'muted') {
   const log = document.getElementById('terminalLog');
   if (!log) return;
@@ -11,8 +15,9 @@ export function appendLog(msg, type = 'muted') {
     : ((upper.includes('USAGE]') || upper.includes('TOKENS')) ? 'usage' : 'info');
   div.dataset.cat = cat;
   div.innerText = msg;
-  if (state.consoleSearchQuery) {
-    div.classList.toggle('is-search-hidden', !String(msg || '').toLowerCase().includes(state.consoleSearchQuery));
+  const q = normalizedConsoleQuery();
+  if (q) {
+    div.classList.toggle('is-search-hidden', !String(msg || '').toLowerCase().includes(q));
   }
   log.appendChild(div);
   log.scrollTop = log.scrollHeight;
@@ -38,9 +43,10 @@ export function appendLogLink(msg, url, type = 'muted') {
   copyBtn.innerText = 'Copy';
   copyBtn.onclick = () => copyTextToClipboard(url, copyBtn);
   div.append(link, copyBtn);
-  if (state.consoleSearchQuery) {
+  const q = normalizedConsoleQuery();
+  if (q) {
     const fullText = `${msg} ${url}`.toLowerCase();
-    div.classList.toggle('is-search-hidden', !fullText.includes(state.consoleSearchQuery));
+    div.classList.toggle('is-search-hidden', !fullText.includes(q));
   }
   log.appendChild(div);
   log.scrollTop = log.scrollHeight;
@@ -49,9 +55,10 @@ export function appendLogLink(msg, url, type = 'muted') {
 export function applyConsoleSearchFilter() {
   const log = document.getElementById('terminalLog');
   if (!log) return;
-  const q = (state.consoleSearchQuery || '').trim().toLowerCase();
+  const q = normalizedConsoleQuery();
   Array.from(log.children).forEach(line => {
-    line.classList.toggle('is-search-hidden', Boolean(q) && !String(line.textContent || '').toLowerCase().includes(q));
+    const lineText = String(line.textContent || line.innerText || '').toLowerCase();
+    line.classList.toggle('is-search-hidden', Boolean(q) && !lineText.includes(q));
   });
 }
 
@@ -167,12 +174,56 @@ export function showToast(message, type = 'info', durationMs = 4200) {
     relayoutToasts(deck.matches(':hover'));
   };
   close.onclick = (e) => { e.stopPropagation(); dismiss(); };
-  item.onclick = () => dismiss();
   let swipeStartX = 0;
-  item.addEventListener('pointerdown', (e) => { swipeStartX = e.clientX; });
-  item.addEventListener('pointerup', (e) => {
-    if (swipeStartX && e.clientX - swipeStartX > 48) dismiss();
+  let isSwiping = false;
+  let swipeMoved = false;
+  let lastMoveX = 0;
+  let lastMoveTs = 0;
+  item.onclick = () => {
+    if (swipeMoved) {
+      swipeMoved = false;
+      return;
+    }
+    dismiss();
+  };
+  item.addEventListener('pointerdown', (e) => {
+    isSwiping = true;
+    swipeStartX = e.clientX;
+    lastMoveX = e.clientX;
+    lastMoveTs = performance.now();
+    swipeMoved = false;
+    item.classList.add('is-swiping');
   });
+  item.addEventListener('pointermove', (e) => {
+    if (!isSwiping) return;
+    const dxTotal = e.clientX - swipeStartX;
+    if (Math.abs(dxTotal) > 6) swipeMoved = true;
+    const dragX = Math.max(-18, dxTotal);
+    const now = performance.now();
+    const dt = Math.max(4, now - lastMoveTs);
+    const vx = (e.clientX - lastMoveX) / dt;
+    const tiltDeg = Math.max(-5, Math.min(5, vx * 4.2));
+    lastMoveX = e.clientX;
+    lastMoveTs = now;
+    item.style.setProperty('--toast-drag-x', `${dragX.toFixed(1)}px`);
+    item.style.setProperty('--vtilt-axis', '0 0 1');
+    item.style.setProperty('--vtilt-deg', `${tiltDeg.toFixed(2)}deg`);
+  });
+  const resetSwipe = (e) => {
+    if (!isSwiping) return;
+    const dxTotal = e ? (e.clientX - swipeStartX) : 0;
+    isSwiping = false;
+    swipeStartX = 0;
+    item.classList.remove('is-swiping');
+    if (dxTotal > 48) {
+      dismiss();
+      return;
+    }
+    item.style.setProperty('--toast-drag-x', '0px');
+    item.style.setProperty('--vtilt-deg', '0deg');
+  };
+  item.addEventListener('pointerup', resetSwipe);
+  item.addEventListener('pointercancel', () => resetSwipe(null));
 
   item.append(dot, msgEl, close);
   deck.appendChild(item);
@@ -552,27 +603,85 @@ export function initInteractiveFeedback() {
   });
 
   if (finePointer && !prefersReducedMotion) {
+    const tiltSelector = '.attachment-card, .toast-item, .metric-cell, .kv-box, .chip-btn';
+    const activeTilts = new Map();
+    let tiltRafId = null;
+    let prevPtrX = null;
+    let prevPtrY = null;
+    let prevPtrTs = 0;
+
+    function runTiltSpring() {
+      tiltRafId = null;
+      for (const [el, st] of activeTilts.entries()) {
+        if (!el || !el.isConnected) {
+          activeTilts.delete(el);
+          continue;
+        }
+        st.tx *= 0.80;
+        st.ty *= 0.80;
+        st.rx += (st.tx - st.rx) * 0.28;
+        st.ry += (st.ty - st.ry) * 0.28;
+        const mag = Math.hypot(st.rx, st.ry);
+        if (mag < 0.04 && Math.hypot(st.tx, st.ty) < 0.04) {
+          el.style.setProperty('--vtilt-deg', '0deg');
+          activeTilts.delete(el);
+        } else {
+          const ax = mag > 0.001 ? (st.rx / mag) : 0;
+          const ay = mag > 0.001 ? (st.ry / mag) : 1;
+          el.style.setProperty('--vtilt-axis', `${ax.toFixed(3)} ${ay.toFixed(3)} 0`);
+          el.style.setProperty('--vtilt-deg', `${mag.toFixed(2)}deg`);
+        }
+      }
+      if (activeTilts.size > 0) {
+        tiltRafId = requestAnimationFrame(runTiltSpring);
+      }
+    }
+
     document.addEventListener('pointermove', (event) => {
       const btn = event.target && event.target.closest ? event.target.closest('.btn-magnetic') : null;
       if (activeMagnetEl && activeMagnetEl !== btn) {
         resetMagnet(activeMagnetEl);
         activeMagnetEl = null;
       }
-      if (!btn || btn.disabled || btn.classList.contains('is-disabled')) return;
-      const rect = btn.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      const relX = (event.clientX - (rect.left + rect.width / 2)) / (rect.width / 2);
-      const relY = (event.clientY - (rect.top + rect.height / 2)) / (rect.height / 2);
-      const maxX = Math.min(6.5, rect.width * 0.08);
-      const maxY = Math.min(4.5, rect.height * 0.14);
-      const pullX = Math.max(-1, Math.min(1, relX)) * maxX;
-      const pullY = Math.max(-1, Math.min(1, relY)) * maxY;
-      btn.classList.add('is-magnet-active');
-      btn.style.setProperty('--mag-x', `${pullX.toFixed(2)}px`);
-      btn.style.setProperty('--mag-y', `${pullY.toFixed(2)}px`);
-      btn.style.setProperty('--mag-inner-x', `${(pullX * 0.38).toFixed(2)}px`);
-      btn.style.setProperty('--mag-inner-y', `${(pullY * 0.38).toFixed(2)}px`);
-      activeMagnetEl = btn;
+      if (btn && !btn.disabled && !btn.classList.contains('is-disabled')) {
+        const rect = btn.getBoundingClientRect();
+        if (rect.width && rect.height) {
+          const relX = (event.clientX - (rect.left + rect.width / 2)) / (rect.width / 2);
+          const relY = (event.clientY - (rect.top + rect.height / 2)) / (rect.height / 2);
+          const maxX = Math.min(6.5, rect.width * 0.08);
+          const maxY = Math.min(4.5, rect.height * 0.14);
+          const pullX = Math.max(-1, Math.min(1, relX)) * maxX;
+          const pullY = Math.max(-1, Math.min(1, relY)) * maxY;
+          btn.classList.add('is-magnet-active');
+          btn.style.setProperty('--mag-x', `${pullX.toFixed(2)}px`);
+          btn.style.setProperty('--mag-y', `${pullY.toFixed(2)}px`);
+          btn.style.setProperty('--mag-inner-x', `${(pullX * 0.38).toFixed(2)}px`);
+          btn.style.setProperty('--mag-inner-y', `${(pullY * 0.38).toFixed(2)}px`);
+          activeMagnetEl = btn;
+        }
+      }
+
+      const now = performance.now();
+      const tiltEl = event.target && event.target.closest ? event.target.closest(tiltSelector) : null;
+      if (tiltEl && prevPtrX !== null && prevPtrTs > 0 && !tiltEl.classList.contains('is-swiping')) {
+        const dt = Math.max(4, now - prevPtrTs);
+        const vx = (event.clientX - prevPtrX) / dt;
+        const vy = (event.clientY - prevPtrY) / dt;
+        const speed = Math.hypot(vx, vy);
+        if (speed > 0.04) {
+          const maxDeg = tiltEl.matches('.toast-item, .kv-box') ? 3.8 : 2.8;
+          const targetRx = Math.max(-maxDeg, Math.min(maxDeg, -vy * 2.4));
+          const targetRy = Math.max(-maxDeg, Math.min(maxDeg, vx * 2.4));
+          const st = activeTilts.get(tiltEl) || { rx: 0, ry: 0, tx: 0, ty: 0 };
+          st.tx = targetRx;
+          st.ty = targetRy;
+          activeTilts.set(tiltEl, st);
+          if (!tiltRafId) tiltRafId = requestAnimationFrame(runTiltSpring);
+        }
+      }
+      prevPtrX = event.clientX;
+      prevPtrY = event.clientY;
+      prevPtrTs = now;
     }, { passive: true });
 
     window.addEventListener('blur', () => {
@@ -580,6 +689,9 @@ export function initInteractiveFeedback() {
         resetMagnet(activeMagnetEl);
         activeMagnetEl = null;
       }
+      prevPtrX = null;
+      prevPtrY = null;
+      prevPtrTs = 0;
     });
   }
 }

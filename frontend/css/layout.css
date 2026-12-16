@@ -416,6 +416,7 @@ main {
   max-height: 256px;
   overflow-y: auto;
   padding-right: 2px;
+  perspective: 780px;
 }
 
 .attachment-card {
@@ -428,6 +429,8 @@ main {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   cursor: pointer;
+  rotate: var(--vtilt-axis, 0 1 0) var(--vtilt-deg, 0deg);
+  transform-origin: center center;
   transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
@@ -609,6 +612,7 @@ main {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
+  perspective: 760px;
 }
 
 .kv-box {
@@ -616,6 +620,8 @@ main {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   padding: 10px 12px;
+  rotate: var(--vtilt-axis, 0 1 0) var(--vtilt-deg, 0deg);
+  transform-origin: center center;
 }
 
 .kv-label {
@@ -692,6 +698,7 @@ main {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  perspective: 760px;
 }
 
 .preset-glide-pill {
@@ -743,6 +750,8 @@ main {
   border-radius: var(--radius-sm);
   cursor: pointer;
   user-select: none;
+  rotate: var(--vtilt-axis, 0 1 0) var(--vtilt-deg, 0deg);
+  transform-origin: center center;
   transition: transform 0.2s cubic-bezier(0.22, 1.35, 0.36, 1), background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.2s ease;
 }
 
