@@ -6072,17 +6072,24 @@
       if (jobId && dismissedClarifications.has(jobId)) return;
       const text = (doubtText || 'The model stopped and requires confirmation in the Specifications panel before continuing.').trim();
       const sameRequest = Boolean(clarificationJobId && clarificationJobId === jobId);
+      const inputFocused = Boolean(inputEl && modal.classList.contains('open') && sameRequest && document.activeElement === inputEl);
       clarificationJobId = jobId || clarificationJobId;
       clarificationDoubtText = text;
-      doubtEl.innerText = text;
-      if (inputEl && (!sameRequest || !inputEl.value.trim())) {
+      if ((doubtEl.textContent || '') !== text) doubtEl.textContent = text;
+      if (inputEl && (!sameRequest || !inputEl.value.trim()) && !inputFocused) {
         inputEl.value = suggestClarificationPrompt(text);
       }
       if (modal.dataset) modal.dataset.jobId = clarificationJobId || '';
-      modal.classList.add('open');
-      if (!sameRequest) {
+      if (!modal.classList.contains('open')) modal.classList.add('open');
+      if (!sameRequest && !inputFocused) {
         modal.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        if (inputEl) setTimeout(() => inputEl.focus({ preventScroll: true }), 120);
+        if (inputEl) setTimeout(() => {
+          if (document.getElementById('clarificationModal')?.classList.contains('open')
+            && document.activeElement !== inputEl
+            && !inputEl.value.trim()) {
+            inputEl.focus({ preventScroll: true });
+          }
+        }, 120);
       }
     }
 
@@ -6094,6 +6101,7 @@
     function closeClarificationModal() {
       const modal = document.getElementById('clarificationModal');
       if (modal) modal.classList.remove('open');
+      // Treat explicit dismiss as "don't auto-pop this same blocker again" for this session.
       if (clarificationJobId) dismissedClarifications.add(clarificationJobId);
       clearClarificationState();
     }
@@ -6118,19 +6126,38 @@
     function syncClarificationForSession(session) {
       if (!session) return;
       const modal = document.getElementById('clarificationModal');
+      const inputEl = document.getElementById('clarificationInput');
       const isOpen = Boolean(modal && modal.classList.contains('open'));
       const jobId = String(session.id || '');
+      const sameSessionOpen = Boolean(isOpen && clarificationJobId === jobId);
+      const userEditing = Boolean(sameSessionOpen && inputEl && document.activeElement === inputEl);
+
       if (session.needs_input) {
         if (jobId && dismissedClarifications.has(jobId)) {
           if (isOpen && clarificationJobId && clarificationJobId !== jobId) resetClarification();
           return;
         }
-        if (isOpen && clarificationJobId === jobId) return;
-        const text = session.clarification
+        const text = (session.clarification
           || (Array.isArray(session.findings) && session.findings[0])
           || session.failure_reason
-          || '';
+          || '').trim();
+        if (sameSessionOpen) {
+          // Keep the dock stable while the user reads/types; only refresh text when it changed.
+          if (text && text !== clarificationDoubtText && !userEditing) {
+            showClarificationModal(text, { jobId });
+          }
+          return;
+        }
+        if (!text) return;
         showClarificationModal(text, { jobId });
+        return;
+      }
+
+      // Keep same-session dock stable during background session refreshes.
+      // Auto-close same-session dock only when backend says input is no longer needed
+      // and the user is not actively typing.
+      if (sameSessionOpen) {
+        if (!session.needs_input && !userEditing) resetClarification();
         return;
       }
       if (isOpen && clarificationJobId && clarificationJobId !== jobId) {
