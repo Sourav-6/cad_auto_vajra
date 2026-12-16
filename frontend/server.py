@@ -636,27 +636,35 @@ def _session_summary(job_dir, active_ids=frozenset()):
     review_summary = str(validation.get('review_summary') or '').strip()
     status = _session_status(checkpoint, validation, meta)
     # Back-compat for older validation.json files that only stored generic findings.
-    if not review_items and (status == 'review_required' or needs_input):
-        if findings:
-            for f in findings[:6]:
-                item = str(f).strip()
-                # Keep item short but identifiable (tests/UX expect key refs visible).
-                short_item = item if len(item) <= 90 else (item[:87].rstrip() + '...')
-                review_items.append({
-                    'item': short_item or 'Review required',
-                    'evidence': 'Build/validation finding',
-                    'issue': item,
-                    'action': 'Confirm how to proceed or provide the missing information, then rerun Build.',
-                })
-        elif str(checkpoint.get('failure_reason') or '').strip():
+    def _generic_review_line(line: str) -> bool:
+        s = str(line or '').strip().lower()
+        return s in {
+            'no .sldprt/.step artifact was produced for this run.',
+            'no .sc/.step artifact was produced for this run.',
+            'model saved but not verified.',
+        } or 'no .sldprt/.step artifact was produced' in s or 'no .sc/.step artifact was produced' in s
+
+    # If we already have a real summary, don't replace it with generic "no artifact" rows.
+    has_meaningful_summary = bool(review_summary and not _generic_review_line(review_summary))
+    if not review_items and (status == 'review_required' or needs_input) and not has_meaningful_summary:
+        source = [str(f).strip() for f in findings[:6] if str(f).strip()]
+        if not source:
+            reason = str(checkpoint.get('failure_reason') or '').strip()
+            if reason:
+                source = [reason]
+        for f in source:
+            short_item = f if len(f) <= 90 else (f[:87].rstrip() + '...')
             review_items.append({
-                'item': 'Review required',
-                'evidence': 'Build result',
-                'issue': str(checkpoint.get('failure_reason') or '').strip(),
+                'item': short_item or 'Review required',
+                'evidence': 'Build/validation finding',
+                'issue': f,
                 'action': 'Confirm how to proceed or provide the missing information, then rerun Build.',
             })
         if review_items and not review_summary:
             review_summary = 'Build stopped for review. Confirm the items below, then rerun Build (no auto-rebuild).'
+    elif has_meaningful_summary and not review_items:
+        # Keep the summary visible; UI can show summary-only review without fake table rows.
+        pass
 
     clarification = str(validation.get('clarification') or '').strip()
     if not clarification and (needs_input or status == 'review_required' or review_items):

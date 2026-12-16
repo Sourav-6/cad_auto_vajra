@@ -1140,24 +1140,75 @@ def build_with_codex_acp(
         cur_reason = "; ".join(findings[:3])
         repeated_same_block = bool(user_confirmed and prev_failure and cur_reason and prev_failure == cur_reason)
         needs_input = bool((not verified) and summary_text.strip() and not repeated_same_block) if verify_phase else False
+        def _is_generic_review_line(line: str) -> bool:
+            s = (line or "").strip().lower()
+            if not s:
+                return True
+            generic = (
+                "no .sldprt/.step artifact was produced",
+                "no .sc/.step artifact was produced",
+                "model saved but not verified",
+                "output verification incomplete",
+                "codex summary indicates unresolved/review-required details",
+                "designer review is required",
+            )
+            return any(g in s for g in generic)
+
         review_items = []
-        if review_required:
-            # Prefer explicit blocker lines from findings; fall back to summary.
-            src_lines = [str(f).strip() for f in findings if str(f).strip()]
-            if not src_lines and summary_text.strip():
-                src_lines = [ln.strip('-* ').strip() for ln in summary_text.splitlines() if ln.strip()][:6]
-            if not src_lines:
-                src_lines = [f"No {native_suffix}/.step artifact was produced for this run."]
-            for line in src_lines[:8]:
-                review_items.append({
-                    "item": "Review required",
-                    "evidence": "Codex build/verification result",
-                    "issue": line,
-                    "action": "Confirm/provide the required decision or missing information, then rerun Build.",
-                })
         review_summary = ""
         if review_required:
-            review_summary = (summary_text.strip()[:1200] if summary_text.strip() else "Build requires review before a verified artifact can be accepted.")
+            review_summary = (summary_text.strip()[:2000] if summary_text.strip() else "")
+            src_lines = []
+            # Prefer actual questions/conflicts from the Codex summary.
+            if summary_text.strip():
+                for raw in summary_text.splitlines():
+                    line = raw.strip().lstrip("-*0123456789. )").strip()
+                    if not line or _is_generic_review_line(line):
+                        continue
+                    lower = line.lower()
+                    looks_actionable = (
+                        "?" in line
+                        or lower.startswith(("confirm", "please", "provide", "select", "choose", "clarify", "which ", "what "))
+                        or "confirm" in lower
+                        or "please provide" in lower
+                        or "missing" in lower
+                        or "conflict" in lower
+                        or "ambiguous" in lower
+                        or "discrep" in lower
+                    )
+                    if looks_actionable:
+                        src_lines.append(line)
+            # Fall back to non-generic findings.
+            if not src_lines:
+                for f in findings:
+                    line = str(f).strip()
+                    if line and not _is_generic_review_line(line):
+                        src_lines.append(line)
+            # Last resort: keep summary, but avoid a meaningless "no artifact" table row.
+            if not src_lines and not review_summary:
+                src_lines = [f"No {native_suffix}/.step artifact was produced for this run."]
+
+            seen = set()
+            for line in src_lines[:8]:
+                norm = line.lower()
+                if norm in seen:
+                    continue
+                seen.add(norm)
+                action = "Confirm/provide this in Specs/response, then rerun Build."
+                lower = line.lower()
+                if "?" in line or lower.startswith(("confirm", "please", "provide", "select", "choose", "clarify", "which ", "what ")):
+                    action = "Answer this question in the response box, then rerun Build."
+                review_items.append({
+                    "item": (line[:90].rstrip() + "...") if len(line) > 93 else line,
+                    "evidence": "Codex review summary" if summary_text.strip() else "Build/verification finding",
+                    "issue": line,
+                    "action": action,
+                })
+            if not review_summary:
+                review_summary = "Build requires review before a verified artifact can be accepted."
+            if review_items and not any(_is_generic_review_line(it.get('issue','')) for it in review_items) and not has_artifacts:
+                # Keep status context without hiding the real review question.
+                review_summary = (review_summary + "\n\nBuild status: no verified model artifact was produced.").strip()
         val_obj = {
             "ok": bool((verified and not findings) if verify_phase else (has_fresh_artifacts and not findings)),
             "review_required": bool(review_required),

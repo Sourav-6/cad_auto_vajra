@@ -6150,7 +6150,16 @@
       const wrap = document.getElementById('clarifyReviewTableWrap');
       const body = document.getElementById('clarifyReviewTableBody');
       if (!wrap || !body) return [];
-      const normalized = normalizeReviewItems({ review_items: items });
+      let normalized = normalizeReviewItems({ review_items: items });
+      // Hide meaningless generic-only rows when a real summary exists.
+      const summaryText = String(summary || '').trim().toLowerCase();
+      const genericOnly = normalized.length > 0 && normalized.every((it) => {
+        const s = `${it.item} ${it.issue}`.toLowerCase();
+        return s.includes('no .sldprt/.step artifact was produced') || s.includes('no .sc/.step artifact was produced');
+      });
+      if (genericOnly && summaryText && !summaryText.includes('no .sldprt/.step artifact was produced')) {
+        normalized = [];
+      }
       body.innerHTML = '';
       if (!normalized.length) {
         wrap.style.display = 'none';
@@ -6176,9 +6185,14 @@
     function buildReviewResponseTemplate(summary, items) {
       const lines = [];
       const s = String(summary || '').trim();
-      if (s) lines.push(s, '');
+      if (s) lines.push('Review summary:', s, '');
       const normalized = normalizeReviewItems({ review_items: items });
-      if (!normalized.length) return suggestClarificationPrompt(s);
+      if (!normalized.length) {
+        lines.push('My response / confirmations:');
+        lines.push('- ');
+        lines.push('', 'After clarification, rerun Build (no auto-rebuild).');
+        return lines.join('\n').trim();
+      }
       lines.push('Please confirm/provide the following:');
       normalized.forEach((it, i) => {
         lines.push(`${i + 1}. ${it.item || `Item ${i + 1}`}`);
@@ -6226,17 +6240,18 @@
           return;
         }
         const reviewItems = normalizeReviewItems(session);
+        const summaryText = (text || session.review_summary || 'Review required.').trim();
         if (sameSessionOpen) {
           // Keep the dock stable while the user reads/types; only refresh text when it changed.
-          if (text && text !== clarificationDoubtText && !userEditing) {
-            showClarificationModal(text, { jobId, reviewItems, data: session });
-          } else if (reviewItems.length) {
-            renderClarificationReview(reviewItems, clarificationDoubtText || text);
+          if (summaryText && summaryText !== clarificationDoubtText && !userEditing) {
+            showClarificationModal(summaryText, { jobId, reviewItems, data: session });
+          } else {
+            renderClarificationReview(reviewItems, clarificationDoubtText || summaryText);
           }
           return;
         }
-        if (!text && !reviewItems.length) return;
-        showClarificationModal(text || session.review_summary || 'Review required.', { jobId, reviewItems, data: session });
+        if (!summaryText && !reviewItems.length) return;
+        showClarificationModal(summaryText, { jobId, reviewItems, data: session });
         return;
       }
 
