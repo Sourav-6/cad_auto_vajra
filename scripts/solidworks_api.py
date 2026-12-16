@@ -3666,7 +3666,6 @@ class SolidWorksDocument:
             bodies.append(entry)
         return {"bodies": bodies}
 
-    # -- batch rollback ----------------------------------------------------
     def feature_count(self) -> int:
         try:
             feats = self.fm.GetFeatures(True)
