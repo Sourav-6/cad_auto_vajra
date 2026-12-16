@@ -66,6 +66,10 @@ cut extrude; countersink needs the SolidWorks Hole Wizard): `solid.hole`
 (sketch with points, diameter, type, optional depth/through_all, optional
 counterbore diameter/depth).
 
+W2b cheap-tier (best-effort — COM shell/thicken call only; without COM
+raises `review_required`): `solid.shell` (faces as ``[x,y,z]`` points,
+thickness).
+
 W3 medium-tier (best-effort, COM-only — needs a SolidWorks machine; without
 COM they raise `review_required`): `solid.sweep` (profile + path),
 `solid.loft` (2+ profiles), `solid.rib` (sketch + lean-on face).  These

@@ -300,7 +300,6 @@ def command(command_id: str, tier: str, description: str, *,
 
 #: Commands known to SolidCraft that this adapter intentionally refuses for now.
 _UNSUPPORTED: Dict[str, str] = {
-    "solid.shell": "shelling is scheduled for W2/W3 (COM signature needs real-SW verification)",
     "solid.draft": "draft is scheduled for W2/W3 (COM signature needs real-SW verification)",
     # solid.sweep / solid.loft / solid.rib implemented in W3 (remote-gated: COM signatures need real-SW verification)
     "solid.boundary_fill": "boundary features are scheduled for W3",
@@ -2062,8 +2061,32 @@ def _solid_hole(context: CommandContext, params: Dict[str, Any]) -> Dict[str, An
         "hole_type": hole_type,
         "diameter_mm": float(diameter),
         "through_all": bool(through_all),
-        "depth_mm": float(depth) if depth is not None else None,
+                "depth_mm": float(depth) if depth is not None else None,
         "points": points,
         "plane": plane,
     }
+
+
+# --- W2b shell (best-effort: COM shell/thicken call; needs a SolidWorks machine) ---
+
+@command("solid.shell", "cheap",
+         "Best-effort shell: offset faces inward by a thickness; needs the SolidWorks shell/thicken API.",
+         params={"faces": "list of [x,y,z] points on faces to remove", "thickness": "mm|expression",
+                 "name": "str (optional)"},
+         required=("faces", "thickness"),
+         needs=("body",))
+def _solid_shell(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    faces = params.get("faces")
+    if isinstance(faces, str):
+        faces = [faces]
+    if not faces:
+        raise CommandError("solid.shell needs faces")
+    thickness = context.length(_required(params, "thickness"), "thickness")
+    result = context.modeller.shell(
+        faces=[list(f) for f in faces],
+        thickness_mm=thickness,
+        name=context.feature_name(params.get("name"), "Shell"),
+    )
+    return result
+
 

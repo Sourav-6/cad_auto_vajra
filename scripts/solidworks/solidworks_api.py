@@ -3468,6 +3468,67 @@ class SolidWorksDocument:
             "created_curves": created_curves,
         }
 
+    def shell(self, faces: Sequence[Sequence[float]], thickness_mm: float,
+              name: str = "Shell") -> Dict[str, Any]:
+        """Best-effort shell: offset faces inward by a thickness.
+
+        *faces* is a list of ``[x, y, z]`` points on the faces to remove.
+        *thickness_mm* is the wall thickness (positive = inward offset).
+
+        Without the SolidWorks shell/thicken COM method this raises
+        ``UnsupportedGeometry`` so the command handler can mark it
+        ``review_required``.
+        """
+        thickness = float(thickness_mm)
+        if thickness <= 0:
+            raise SolidWorksError("shell thickness must be positive")
+        if not faces:
+            raise SolidWorksError("shell needs at least one face point")
+        cleaned: List[Tuple[float, float, float]] = []
+        for f in faces:
+            if not (isinstance(f, (list, tuple)) and len(f) >= 3):
+                raise SolidWorksError(f"shell face point must be [x, y, z], got {f!r}")
+            cleaned.append((float(f[0]), float(f[1]), float(f[2])))
+        # Try the SolidWorks shell/thicken API.
+        fn = getattr(self.fm, "InsertShell", None)
+        if fn is None:
+            fn = getattr(self.fm, "InsertThicken", None)
+        if fn is None:
+            ext = getattr(self.doc, "Extension", None)
+            if ext is not None:
+                fn = getattr(ext, "InsertShell", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks shell/thicken feature is not available on this build "
+                "(InsertShell/InsertThicken missing)"
+            )
+        # Select the faces to remove.
+        self.clear_selection()
+        for (x, y, z) in cleaned:
+            try:
+                self.ext.SelectByID2(f"Face<{x},{y},{z}>", "FACE", x, y, z, True, 2, None, 0)
+            except Exception:
+                pass
+        feat = None
+        try:
+            feat = fn(mm_to_m(thickness), False, False)
+        except Exception:
+            feat = None
+        if feat is None:
+            raise SolidWorksError(
+                "SolidWorks could not create the shell feature"
+            )
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {
+            "feature": str(name),
+            "thickness_mm": float(thickness),
+            "faces": [(x, y, z) for (x, y, z) in cleaned],
+        }
+
     def _select_edge_by_ray(self, x: float, y: float, z: float, append: bool) -> bool:
         """Try a short ray probe from outside the model toward the pick point."""
         select = getattr(self.ext, "SelectByRay", None)
