@@ -3601,6 +3601,70 @@ class SolidWorksDocument:
         self._features.append(str(name))
         return {"feature": str(name), "distance_mm": float(distance_mm), "edges": count}
 
+    def draft(self, faces: Sequence[Sequence[float]], angle_deg: float,
+              direction: Optional[Any] = None, taper_in: bool = True,
+              name: str = "Draft") -> Dict[str, Any]:
+        """Best-effort draft: taper selected faces by an angle.
+
+        *faces* is a list of ``[x, y, z]`` points on the faces to draft.
+        *angle_deg* is the draft angle in degrees.
+        *direction* is an optional axis/plane reference for the draft direction.
+        *taper_in* selects inward (True) or outward (False) taper.
+
+        Without the SolidWorks draft COM method this raises
+        ``UnsupportedGeometry`` so the command handler can mark it
+        ``review_required``.
+        """
+        angle = float(angle_deg)
+        if abs(angle) < 1e-9:
+            raise SolidWorksError("draft angle must be nonzero")
+        if not faces:
+            raise SolidWorksError("draft needs at least one face point")
+        cleaned: List[Tuple[float, float, float]] = []
+        for f in faces:
+            if not (isinstance(f, (list, tuple)) and len(f) >= 3):
+                raise SolidWorksError(f"draft face point must be [x, y, z], got {f!r}")
+            cleaned.append((float(f[0]), float(f[1]), float(f[2])))
+        # Try the SolidWorks draft API.
+        fn = getattr(self.fm, "InsertDraft", None)
+        if fn is None:
+            ext = getattr(self.doc, "Extension", None)
+            if ext is not None:
+                fn = getattr(ext, "InsertDraft", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks draft feature is not available on this build "
+                "(InsertDraft missing)"
+            )
+        # Select the faces to draft.
+        self.clear_selection()
+        for (x, y, z) in cleaned:
+            try:
+                self.ext.SelectByID2(f"Face<{x},{y},{z}>", "FACE", x, y, z, True, 2, None, 0)
+            except Exception:
+                pass
+        feat = None
+        try:
+            feat = fn(deg_to_rad(angle), False, False, False, False,
+                      False, False, False, taper_in, False, False)
+        except Exception:
+            feat = None
+        if feat is None:
+            raise SolidWorksError(
+                "SolidWorks could not create the draft feature"
+            )
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {
+            "feature": str(name),
+            "angle_deg": float(angle),
+            "taper_in": bool(taper_in),
+            "faces": [(x, y, z) for (x, y, z) in cleaned],
+        }
+
     # -- feature selection / reference geometry ----------------------------
     def _select_feature_by_name(self, name: str, append: bool = False,
                                 mark: int = 0, type_name: str = "BODYFEATURE") -> str:

@@ -300,7 +300,7 @@ def command(command_id: str, tier: str, description: str, *,
 
 #: Commands known to SolidCraft that this adapter intentionally refuses for now.
 _UNSUPPORTED: Dict[str, str] = {
-    "solid.draft": "draft is scheduled for W2/W3 (COM signature needs real-SW verification)",
+    # solid.draft implemented in W2b (best-effort: COM draft call; needs a SolidWorks machine)
     # solid.sweep / solid.loft / solid.rib implemented in W3 (remote-gated: COM signatures need real-SW verification)
     "solid.boundary_fill": "boundary features are scheduled for W3",
     "solid.emboss": "wrap/emboss is an E-tier feature and is not enabled",
@@ -2085,8 +2085,41 @@ def _solid_shell(context: CommandContext, params: Dict[str, Any]) -> Dict[str, A
     result = context.modeller.shell(
         faces=[list(f) for f in faces],
         thickness_mm=thickness,
-        name=context.feature_name(params.get("name"), "Shell"),
+                name=context.feature_name(params.get("name"), "Shell"),
     )
     return result
+
+
+# --- W2b draft (best-effort: COM draft call; needs a SolidWorks machine) ---
+
+@command("solid.draft", "cheap",
+         "Best-effort draft: taper selected faces by an angle; needs the SolidWorks draft API.",
+         params={"faces": "list of [x,y,z] points on faces to draft",
+                 "angle": "deg|expression",
+                 "direction": "axis/plane ref (optional)",
+                 "taper_in": "bool (default true)",
+                 "name": "str (optional)"},
+         required=("faces", "angle"),
+         needs=("body",))
+def _solid_draft(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    faces = params.get("faces")
+    if isinstance(faces, str):
+        faces = [faces]
+    if not faces:
+        raise CommandError("solid.draft needs faces")
+    angle = context.angle(_required(params, "angle"), "draft angle")
+    taper_in = bool(params.get("taper_in", True))
+    direction = params.get("direction")
+    result = context.modeller.draft(
+        faces=[list(f) for f in faces],
+        angle_deg=angle,
+        direction=direction,
+        taper_in=taper_in,
+        name=context.feature_name(params.get("name"), "Draft"),
+    )
+    return result
+
+
+
 
 

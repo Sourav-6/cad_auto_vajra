@@ -70,6 +70,10 @@ W2b cheap-tier (best-effort — COM shell/thicken call only; without COM
 raises `review_required`): `solid.shell` (faces as ``[x,y,z]`` points,
 thickness).
 
+W2b cheap-tier (best-effort — COM draft call only; without COM raises
+`review_required`): `solid.draft` (faces as ``[x,y,z]`` points, angle,
+optional direction, taper_in).
+
 W3 medium-tier (best-effort, COM-only — needs a SolidWorks machine; without
 COM they raise `review_required`): `solid.sweep` (profile + path),
 `solid.loft` (2+ profiles), `solid.rib` (sketch + lean-on face).  These
