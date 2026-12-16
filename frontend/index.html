@@ -478,6 +478,50 @@
             <div class="clarify-hint">Review summary (viewport stays interactive so you can zoom/pan the drawing above):</div>
             <div class="clarify-doubt" id="clarifyDoubtText"></div>
           </div>
+          <div id="clarifyVerifyPanel" style="display:none;">
+            <div class="clarify-hint" style="font-weight:700; color:var(--ink-primary); margin-bottom:6px; display:flex; align-items:center; gap:6px;">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 11l3 3l8-8"/></svg>
+              Verification Details — Proposed Design
+            </div>
+            <div style="overflow:auto; max-height:240px; border:1px solid rgba(255,255,255,0.08); border-radius:8px; background:rgba(0,0,0,0.10);">
+              <div id="clarifyDesignState" style="font-size:12px; padding:8px 10px; border-bottom:1px solid rgba(255,255,255,0.06); background:rgba(255,255,255,0.03);"></div>
+              <table id="clarifyDimTable" style="width:100%; border-collapse:collapse; font-size:11.5px; display:none;">
+                <thead>
+                  <tr style="text-align:left; background:rgba(255,255,255,0.05);">
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">ID</th>
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">Source</th>
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">Nominal</th>
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">Tolerance</th>
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">Kind</th>
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">Status</th>
+                  </tr>
+                </thead>
+                <tbody id="clarifyDimTableBody"></tbody>
+              </table>
+              <table id="clarifyPlanTable" style="width:100%; border-collapse:collapse; font-size:11.5px; display:none;">
+                <thead>
+                  <tr style="text-align:left; background:rgba(255,255,255,0.05);">
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">#</th>
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">Operation</th>
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">Description</th>
+                  </tr>
+                </thead>
+                <tbody id="clarifyPlanTableBody"></tbody>
+              </table>
+              <table id="clarifyChecksTable" style="width:100%; border-collapse:collapse; font-size:11.5px; display:none;">
+                <thead>
+                  <tr style="text-align:left; background:rgba(255,255,255,0.05);">
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">Check</th>
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">Status</th>
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">Expected / Actual</th>
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">Detail</th>
+                  </tr>
+                </thead>
+                <tbody id="clarifyChecksTableBody"></tbody>
+              </table>
+              <div id="clarifyFindings" style="font-size:11.5px; padding:6px 10px 8px;"></div>
+            </div>
+          </div>
           <div id="clarifyReviewTableWrap" style="display:none;">
             <div class="clarify-hint" style="font-weight:600; color:var(--ink-primary); margin-bottom:6px;">What needs review (confirm/provide):</div>
             <div style="overflow:auto; max-height:220px; border:1px solid rgba(255,255,255,0.08); border-radius:8px;">

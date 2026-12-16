@@ -887,6 +887,16 @@ def run_stream_build(
     emit('log', {'text': f'Watertight Closed Solid verified: {part_title} (Vol: {vol_label})', 'level': 'success'})
     emit('stage', {'stage': 4, 'status': 'completed', 'label': '100% Watertight Verification Passed'})
 
+    def _plan_summary(steps):
+        rows = []
+        for desc, cmds in steps:
+            if cmds and isinstance(cmds, list):
+                ops = ', '.join(sorted({c.get('command', 'op') for c in cmds if isinstance(c, dict)}))
+            else:
+                ops = ''
+            rows.append({'description': str(desc), 'operation': ops})
+        return rows
+
     emit('complete', {
         'ok': True,
         'resumable': False,
@@ -897,5 +907,6 @@ def run_stream_build(
         'closed': is_closed,
         'step_url': sessions._output_url(step_path),
         'sc_url': sessions._output_url(sc_path),
+        'plan': _plan_summary(feature_steps),
     })
     emit('log', {'text': f'Successfully built {part_title} in SolidCraft!', 'level': 'cherry'})

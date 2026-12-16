@@ -3,7 +3,7 @@ import { appendLog, appendLogLink, getVerifyPhase, playTactileSound, showToast }
 import { applyMetrics, logValidation, renderUsagePanel, resetMetrics, resetPipelineRail, setApproveReviewVisible, setExports, setPipelineStage, syncPipelineFromStageLabel, updateLiveOperations } from './telemetry.js';
 import { refresh3dPreview } from './viewport.js';
 import { getSelectedFiles } from './attachments.js';
-import { deduplicatePromptLines, extractReviewText, presentNeedsInput, resetClarification } from './clarification.js';
+import { deduplicatePromptLines, extractReviewText, presentNeedsInput, renderVerificationDialog, resetClarification } from './clarification.js';
 import { restoreBuildButton, setEngine, setKernel } from './engines.js';
 import { askSessionName, defaultSessionName, finishLiveSession, markLiveSession, noteLiveSession, scheduleSessionRefresh, setSessionStage } from './sessions.js';
 
@@ -222,6 +222,7 @@ export function triggerBuild(resumeJobId = null) {
         } else if (data.type === 'validation') {
           logValidation(data);
           setPipelineStage(3, data.ok ? 'is-done' : 'is-warn');
+          renderVerificationDialog(data);
         } else if (data.type === 'complete') {
           state.pendingSessionName = '';
           state.pendingSessionId = '';

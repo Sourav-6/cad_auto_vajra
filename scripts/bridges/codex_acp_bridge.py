@@ -891,7 +891,7 @@ def build_with_codex_acp(
     def send_json(obj):
         proc.stdin.write(json.dumps(obj) + "\n"); proc.stdin.flush()
 
-    text_buffer = []; tool_calls_count = 0; final_agent_messages = []; session_id = None
+    text_buffer = []; tool_calls_count = 0; tool_titles = []; final_agent_messages = []; session_id = None
     usage_stats = {"model": codex_model, "context_used": 0, "context_size": 0, "total_tokens": 0, "input_tokens": 0, "cached_tokens": 0, "output_tokens": 0, "thought_tokens": 0}
 
     def flush_text_buffer():
@@ -964,6 +964,7 @@ def build_with_codex_acp(
                         err_txt = "".join(item.get("content", {}).get("text", "") for item in upd.get("content", []))
                         raise RuntimeError(f"{product_name} MCP startup inside Codex failed: {err_txt}")
                     tool_calls_count += 1
+                    tool_titles.append(title)
                     emit("feature", {"index": tool_calls_count, "total": tool_calls_count + 2, "desc": title, "pct": min(92, 15 + tool_calls_count * 7)})
                     emit("log", {"text": f"[CODEX -> TOOL] {title}", "level": "cherry"})
                 elif utype == "tool_call_update":
@@ -1262,6 +1263,10 @@ def build_with_codex_acp(
             "body_count": body_count,
             "closed": is_closed,
             "verification_skipped": (not verify_phase),
+            "plan": [
+                {"description": t, "operation": ""}
+                for t in tool_titles[:200]
+            ],
         }
         val_json_path = job_dir / "validation.json"
         val_obj["validation_path"] = str(val_json_path)

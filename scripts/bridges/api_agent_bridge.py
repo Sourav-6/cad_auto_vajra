@@ -1102,6 +1102,7 @@ def build_with_api(
     feature_count = 0
     batch_count = 0
     tool_call_count = 0
+    feature_descriptions: List[str] = []
     partial_sc_path: Optional[Path] = None
     messages: List[Dict[str, Any]] = []
     final_text = ""
@@ -1299,11 +1300,13 @@ def build_with_api(
                     call_id = str(call.get("id") or f"call_{step}_{call_index}")
                     tool_call_count += 1
                     feature_count = max(feature_count, tool_call_count)
-                    emit("log", {"text": f"[API -> TOOL] {original_name} {_tool_call_summary(original_name, arguments)}", "level": "cherry"})
+                    feature_desc = f"{original_name} {_tool_call_summary(original_name, arguments)}"
+                    feature_descriptions.append(feature_desc)
+                    emit("log", {"text": f"[API -> TOOL] {feature_desc}", "level": "cherry"})
                     emit("feature", {
                         "index": tool_call_count,
                         "total": max(12, step + 2),
-                        "desc": f"{original_name} {_tool_call_summary(original_name, arguments)}",
+                        "desc": feature_desc,
                         "pct": min(92, 8 + tool_call_count * 6),
                     })
                     if not _is_allowed_tool(original_name):
@@ -1508,6 +1511,10 @@ def build_with_api(
             "body_count": body_count,
             "closed": is_closed,
             "verification_skipped": (not verify_phase),
+            "plan": [
+                {"description": desc, "operation": ""}
+                for desc in feature_descriptions[:200]
+            ],
         }
         try:
             (job_dir / "validation.json").write_text(json.dumps(validation, indent=2, ensure_ascii=False), encoding="utf-8")
