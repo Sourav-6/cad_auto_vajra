@@ -1286,7 +1286,7 @@ class TranslatorTests(unittest.TestCase):
 
     def test_unsupported_command_is_explicit_and_review_required(self):
         with self.assertRaises(commands.UnsupportedCommand) as ctx:
-            self.run_command('solid.loft', {})
+            self.run_command('solid.boundary_fill', {})
         self.assertTrue(ctx.exception.review_required)
         self.assertIn('not supported by the SolidWorks backend', str(ctx.exception))
 
@@ -1742,7 +1742,7 @@ class McpServerTests(unittest.TestCase):
         self.assertEqual(manifest['manifest_version'], 7)
         self.assertEqual(manifest['command_count'], len(commands.supported_command_ids()))
         self.assertIn('solid.extrude', manifest['commands'])
-        self.assertEqual(manifest['tiers'], ['cheap'])
+        self.assertEqual(manifest['tiers'], ['cheap', 'medium'])
         self.assertRegex(manifest['fingerprint'], r'^[0-9a-f]{16}$')
 
     def test_capabilities_tool_has_params_and_unsupported(self):
@@ -1781,7 +1781,7 @@ class McpServerTests(unittest.TestCase):
                              'params': {'name': 'batch', 'arguments': {'commands': [
                                  {'command': 'parameters.add',
                                   'params': {'name': 'L', 'expression': '80 mm'}},
-                                 {'command': 'solid.loft', 'params': {}},
+                                 {'command': 'solid.boundary_fill', 'params': {}},
                              ]}}})['result']
         self.assertTrue(result['isError'])
         payload = json.loads(result['content'][0]['text'])

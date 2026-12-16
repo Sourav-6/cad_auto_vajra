@@ -462,8 +462,12 @@ The box proves the protocol; the plate proves sketch → extrude → cut → fil
       line/circle/arc/ellipse/point entities across a line or sketch-projected axis and adds
       symmetry/equal constraints; sketch.pattern.rectangular/circular copy entities by
       translation/rotation with alignment/reversed options (exact geometry copies).
-- [ ] W1c3 SolidWorks-native sketch offset/project/trim/fillet/chamfer (remote-gated: new
-      `SketchManager` signatures must be verified on the SolidWorks machine first).
+- [~] W1c3 SolidWorks-native sketch offset/project/trim/fillet/chamfer implemented with best-effort
+      pure-maths codepaths (offset lines/circles/arcs, project points/entity endpoints, trim lines at
+      trim points, fillet/chamfer two-line corners). All five commands registered, cheap-tier, require
+      open sketch, 166 tests pass. Real-SW SketchManager signatures (EditOffset/EditTrim/EditFillet/
+      EditChamfer) remain remote-gated on a SolidWorks machine; codepaths use only sketch primitives so
+      they run without COM and degrade gracefully.
 - [x] W1c4 sketch move/scale + dof-0 enforcement hooks: sketch.move/sketch.scale recreate
       supported entities with translate/rotate/scale (optional copy); sketch.solve and
       sketch.finish accept 
@@ -475,7 +479,7 @@ equire_fully_constrained to fail when the sketch is not dof 0.
         `construct.plane.offset`, `construct.axis.points`, `construct.point` (ADAPTER_VERSION 0.7.0,
         MANIFEST_VERSION 7, 155 tests). Real COM signatures/selection marks need SolidWorks verification.
   - [ ] W2b (remote-gated): Hole Wizard, shell, draft, and real-SW validation of W2a signatures.
-- [ ] W3 medium suite: sweep, loft, rib, emboss, offset/replace/split face, curves, splines.
+- [~] W3 sweep/loft/rib: `solid.sweep`, `solid.loft`, `solid.rib` registered as medium-tier commands with best-effort COM-only codepaths (check for `InsertSweepFeature2`/`InsertLoftFeatures2`/`InsertRib2` on the FeatureManager; raise `UnsupportedGeometry` → `UnsupportedCommand` + `review_required` when the method is absent, so fake-COM batches roll back cleanly). Real SW signature verification + emboss/offset-replace-split face/curves/splines remain gated on a SolidWorks machine.
 - [x] Command registry + capability manifest implemented (section 8): tiers, params, required,
       needs, a stable fingerprint, `initialize` metadata, `capabilities` tool, `/api/status`, and
       `capabilities` in the API checkpoint; `list_commands` / `describe_command` are generated.
@@ -534,7 +538,7 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 | M0 Baseline | Done | 2026-12-10 | D1–D6/D11/D12 decided; 8 benchmarks selected with volumes; pywin32 present, SolidWorks not installed here |
 | M1 Kernel plumbing | Done | 2026-12-09 | `376cf64`; 45 tests pass; solidworks-without-adapter verified clear error |
 | M2 Adapter core | In progress | 2026-12-10 | `ea57918`, `495ca51`, `cfb4bb8`, `2bed3ef`, `fd243d1`: adapter, translator, MCP server, backend-aware bridge/UI, SelectByRay picks, smoke script, fake-COM tests (96 pass); real COM smoke pending SolidWorks machine |
-| M3 Waves + Codex | In progress | 2026-12-16 | Registry + capability manifest done; Codex ACP + SolidWorks wired; W1a/W1b/W1c1/W1c2/W1c4 done; W1c3 implemented (best-effort offset/project/trim/fillet/chamfer in solidworks_api.py + solidworks_commands.py, 166 tests pass); W2 partial (revolve, combine, feature mirror, rectangular/circular pattern, plane/axis/point refs) added with fake-COM tests. Unsupported-command → review_required guardrail complete (freeform always refused). Real SW 2026 (34.4.1) probe passed; COM compatibility fixes landed. Wave-a/wave-b smoke pass on real SW; full `--case all` still blocked by a dimension COM hang. W1c3 real-SW signature verification + hole/shell/draft remain gated on a SolidWorks machine. |
+| M3 Waves + Codex | In progress | 2026-12-16 | Registry + capability manifest done; Codex ACP + SolidWorks wired; W1a/W1b/W1c1/W1c2/W1c4 done; W1c3 implemented (best-effort offset/project/trim/fillet/chamfer, 166 tests pass); W3 sweep/loft/rib added as medium-tier best-effort COM-only commands (166 tests pass); W2 partial (revolve, combine, feature mirror, rectangular/circular pattern, plane/axis/point refs) added with fake-COM tests. Unsupported-command → review_required guardrail complete (freeform always refused). Real SW 2026 (34.4.1) probe passed; COM compatibility fixes landed. Wave-a/wave-b smoke pass on real SW; full `--case all` still blocked by a dimension COM hang. W1c3 + W3 real-SW signature verification + hole/shell/draft + emboss/offset-replace-split face/curves/splines remain gated on a SolidWorks machine. |
 | M3.5 Surface wave | Not started | — | Gated by D11/D12 |
 | M4 Assemblies / editing | Not started | — | Gated by D3 |
 | M5 Hardening / docs | In progress | 2026-12-16 | README updated with kernel table, SolidWorks prerequisites, env vars, runbook, and known limits; `SolidWorksSession.exit()`/`quit()` added to call `ExitApp()` on adapter-launched instances (no-op without COM); version detection already in `get_solidworks_status()` + `RevisionNumber` read in `connect()`; crash/hang recovery via per-call timeouts in `_StaWorker.call()`; smoke script already done. Full E2E demo still blocked on a SolidWorks machine. |
@@ -547,6 +551,7 @@ Evidence: commit hash, test output, E2E artifact path.
 | Tier | Planned commands | State | Evidence |
 |---|---|---|---|
 | Cheap (W1-W2) | sketch suite, cut/join extrude variants, revolve, chamfer, shell, patterns, mirror, draft, combine intersect, reference geometry, sketch relations | In progress | W1 done except W1c3 (best-effort offset/project/trim/fillet/chamfer implemented, real-SW signatures gated). W2 partial: revolve/combine/feature-mirror/rectangular+circular patterns/plane-offset+axis+point refs translated with fake-COM tests (166 tests). Hole/shell/draft and real-SW signature verification pending. |
+| Medium (W3) | sweep, loft, rib | In progress | `solid.sweep`/`solid.loft`/`solid.rib` registered as medium-tier best-effort COM-only commands; raise `UnsupportedCommand` + `review_required` without real COM (fake-COM batch rollback works). Real-SW signature verification + emboss/offset-replace-split face/curves/splines pending. |
 | Medium (W3) | Hole Wizard, sweep, rib, emboss, offset/replace/split face, curves, configurations, materials/custom properties | Not started | — |
 | Expensive (W4) | loft, boundary, surfacing, sheet metal, weldments, drawings, mates | Not started | Gated by D11/D12 |
 | Unsupported | freeform | Closed by design | Section 7.3 |

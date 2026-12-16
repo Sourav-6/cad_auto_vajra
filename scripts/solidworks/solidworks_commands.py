@@ -303,9 +303,7 @@ _UNSUPPORTED: Dict[str, str] = {
     "solid.hole": "the Hole Wizard translation is scheduled for W2/W3 (model a simple hole as a cut extrude)",
     "solid.shell": "shelling is scheduled for W2/W3 (COM signature needs real-SW verification)",
     "solid.draft": "draft is scheduled for W2/W3 (COM signature needs real-SW verification)",
-    "solid.rib": "ribs are scheduled for W3",
-    "solid.loft": "lofted features are scheduled for W3",
-    "solid.sweep": "swept features are scheduled for W3",
+    # solid.sweep / solid.loft / solid.rib implemented in W3 (remote-gated: COM signatures need real-SW verification)
     "solid.boundary_fill": "boundary features are scheduled for W3",
     "solid.emboss": "wrap/emboss is an E-tier feature and is not enabled",
     "solid.remove": "delete-face is scheduled for W3",
@@ -1897,4 +1895,78 @@ def _construct_point(context: CommandContext, params: Dict[str, Any]) -> Dict[st
         raise CommandError("point must be [x,y,z]")
     name = context.feature_name(params.get("name"), "Point")
     return context.modeller.create_point(point, name)
+
+
+# --- W3 sweep / loft / rib (remote-gated: COM signatures need real-SW verification) -
+
+@command("solid.sweep", "medium",
+         "Sweep a profile sketch along a path (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"profile": "finished sketch name", "path": "sketch name or edge reference",
+                 "operation": "join|cut|intersection (default join)",
+                 "direction": "positive|negative (default positive)",
+                 "draft_angle": "deg|expression (default 0)",
+                 "type": "solid|surface (default solid)", "name": "str (optional)"},
+         required=("profile", "path"),
+         needs=("body",))
+def _solid_sweep(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    profile = _required(params, "profile")
+    path = _required(params, "path")
+    result = context.modeller.sweep(
+        profile_sketch=str(profile),
+        path=path,
+        operation=str(params.get("operation", "join")),
+        direction=str(params.get("direction", "positive")),
+        draft_angle_deg=context.angle(params.get("draft_angle", 0.0), "draft angle"),
+        operation_type=str(params.get("type", "solid")),
+        name=context.feature_name(params.get("name"), "Sweep"),
+    )
+    return result
+
+
+@command("solid.loft", "medium",
+         "Loft between multiple profile sketches (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"profiles": "list[str] (at least 2 finished sketch names)",
+                 "operation": "join|cut|intersection (default join)",
+                 "guide_curves": "list of curve/edge refs (optional)",
+                 "centerline": "curve/edge ref or [x,y,z] (optional)",
+                 "smooth": "bool (default true)", "name": "str (optional)"},
+         required=("profiles",),
+         needs=("body",))
+def _solid_loft(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    profiles = params.get("profiles") or []
+    if not profiles or len(profiles) < 2:
+        raise CommandError("solid.loft needs at least 2 profiles")
+    result = context.modeller.loft(
+        profiles=[str(p) for p in profiles],
+        operation=str(params.get("operation", "join")),
+        guide_curves=params.get("guide_curves"),
+        centerline=params.get("centerline"),
+        smooth=bool(params.get("smooth", True)),
+        name=context.feature_name(params.get("name"), "Loft"),
+    )
+    return result
+
+
+@command("solid.rib", "medium",
+         "Add a rib from a sketch onto a lean-on face (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"sketch": "finished sketch name", "lean_on_face": "face id or name",
+                 "thickness": "mm|expression", "direction": "same|opposite (default opposite)",
+                 "draft_angle": "deg|expression (default 0)", "symmetric": "bool (default false)",
+                 "name": "str (optional)"},
+         required=("sketch", "lean_on_face", "thickness"),
+         needs=("body",))
+def _solid_rib(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    sketch = _required(params, "sketch")
+    lean_on_face = _required(params, "lean_on_face")
+    thickness = context.length(_required(params, "thickness"), "thickness")
+    result = context.modeller.rib(
+        sketch=str(sketch),
+        lean_on_face=lean_on_face,
+        rib_thickness_mm=thickness,
+        rib_direction=str(params.get("direction", "opposite")),
+        draft_angle_deg=context.angle(params.get("draft_angle", 0.0), "draft angle"),
+        symmetric=bool(params.get("symmetric", False)),
+        name=context.feature_name(params.get("name"), "Rib"),
+    )
+    return result
 

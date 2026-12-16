@@ -3896,6 +3896,191 @@ class SolidWorksDocument:
         self._features.append(str(name))
         return {"feature": str(name), "features": list(features), "count": int(count), "angle_deg": float(angle_deg)}
 
+    # -- W3 sweep / loft / rib (remote-gated: COM signatures need real-SW verification) -
+    def sweep(self, profile_sketch: str, path: Any, operation: str = "join",
+              direction: str = "positive", draft_angle_deg: float = 0.0,
+              operation_type: str = "solid", name: str = "Sweep") -> Dict[str, Any]:
+        """Sweep a profile sketch along a path.
+
+        *profile_sketch* is the name of a finished sketch to use as the profile.
+        *path* is a sketch id, an edge id, or a curve reference.
+        """
+        self._select_last_sketch()
+        # Select the profile sketch
+        self.clear_selection()
+        try:
+            self._select_feature_by_name(str(profile_sketch), False, 0, "SKETCH")
+        except Exception:
+            raise SolidWorksError(f"cannot select profile sketch {profile_sketch!r}")
+        # Select the path
+        try:
+            if isinstance(path, str):
+                self.ext.SelectByID2(str(path), "SKETCH", 0, 0, 0, True, 2, None, 0)
+            elif isinstance(path, (list, tuple)) and len(path) == 3:
+                # World point path — not supported; need a sketch/edge
+                raise SolidWorksError("sweep path must be a sketch or edge reference, not a point")
+            else:
+                raise SolidWorksError(f"unsupported sweep path type: {type(path).__name__}")
+        except Exception as exc:
+            raise SolidWorksError(f"cannot select sweep path: {exc}") from exc
+        operation = str(operation or "join").lower()
+        if operation not in {"join", "cut", "intersection"}:
+            raise UnsupportedGeometry(f"sweep operation {operation!r} is not supported")
+        op_flag = 0 if operation == "join" else 1 if operation == "cut" else 2
+        direction = str(direction or "positive").lower()
+        draft_angle = float(draft_angle_deg)
+        feat_type = str(operation_type or "solid").lower()
+        if feat_type not in {"solid", "surface"}:
+            raise UnsupportedGeometry(f"sweep type {feat_type!r} is not supported")
+        fn = getattr(self.fm, "InsertSweepFeature2", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks sweep feature is not available on this build "
+                "(InsertSweepFeature2 missing)"
+            )
+        feat = None
+        try:
+            feat = fn(
+                False, True, True, False, False, False, op_flag,
+                False, False, False, False, False, False, False,
+                False, False, False, False, False, 0, 0, 0,
+                draft_angle if draft_angle != 0 else 0.0, False, False,
+                False, False, False, False, False, "NULL", 0,
+            )
+        except Exception:
+            feat = None
+        if feat is None:
+            raise SolidWorksError(
+                "SolidWorks could not create the sweep feature"
+            )
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {
+            "feature": str(name),
+            "profile": str(profile_sketch),
+            "operation": operation,
+            "draft_angle_deg": float(draft_angle_deg),
+            "type": feat_type,
+        }
+
+    def loft(self, profiles: Sequence[str], operation: str = "join",
+              guide_curves: Optional[Sequence[Any]] = None,
+              centerline: Optional[Any] = None,
+              smooth: bool = True, name: str = "Loft") -> Dict[str, Any]:
+        """Loft between multiple profile sketches.
+
+        *profiles* is a list of finished sketch names (at least 2).
+        """
+        if not profiles or len(profiles) < 2:
+            raise SolidWorksError("loft needs at least 2 profiles")
+        self.clear_selection()
+        for idx, pname in enumerate(profiles):
+            try:
+                self._select_feature_by_name(str(pname), idx > 0, idx + 1, "SKETCH")
+            except Exception:
+                raise SolidWorksError(f"cannot select loft profile {pname!r}") from exc
+        operation = str(operation or "join").lower()
+        if operation not in {"join", "cut", "intersection"}:
+            raise UnsupportedGeometry(f"loft operation {operation!r} is not supported")
+        op_flag = 0 if operation == "join" else 1 if operation == "cut" else 2
+        fn = getattr(self.fm, "InsertLoftFeatures2", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks loft feature is not available on this build "
+                "(InsertLoftFeatures2 missing)"
+            )
+        feat = None
+        try:
+            feat = fn(
+                0, True, True, False, False, op_flag, False, False, False,
+                False, True if smooth else False, False, False, False, False,
+                "NULL", 0, 0, 0, 0,
+            )
+        except Exception:
+            feat = None
+        if feat is None:
+            raise SolidWorksError(
+                "SolidWorks could not create the loft feature"
+            )
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {
+            "feature": str(name),
+            "profiles": [str(p) for p in profiles],
+            "operation": operation,
+            "smooth": bool(smooth),
+        }
+
+    def rib(self, sketch: str, lean_on_face: Any, rib_thickness_mm: float,
+            rib_direction: str = "opposite", draft_angle_deg: float = 0.0,
+            symmetric: bool = False, name: str = "Rib") -> Dict[str, Any]:
+        """Add a rib from a sketch onto a lean-on face.
+
+        *sketch* is the name of a finished sketch defining the rib profile.
+        *lean_on_face* is a face reference (face id or name).
+        """
+        self._select_last_sketch()
+        self.clear_selection()
+        # Select the sketch
+        try:
+            self._select_feature_by_name(str(sketch), False, 0, "SKETCH")
+        except Exception:
+            raise SolidWorksError(f"cannot select rib sketch {sketch!r}")
+        # Select the lean-on face
+        try:
+            if isinstance(lean_on_face, str):
+                self.ext.SelectByID2(str(lean_on_face), "FACE", 0, 0, 0, True, 2, None, 0)
+            else:
+                raise SolidWorksError(f"unsupported rib lean-on face type: {type(lean_on_face).__name__}")
+        except Exception as exc:
+            raise SolidWorksError(f"cannot select lean-on face: {exc}") from exc
+        thickness = float(rib_thickness_mm)
+        if thickness <= 0:
+            raise SolidWorksError("rib thickness must be positive")
+        direction = str(rib_direction or "opposite").lower()
+        if direction not in {"same", "opposite"}:
+            raise UnsupportedGeometry(f"rib direction {direction!r} is not supported")
+        draft_angle = float(draft_angle_deg)
+        fn = getattr(self.fm, "InsertRib2", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks rib feature is not available on this build "
+                "(InsertRib2 missing)"
+            )
+        feat = None
+        try:
+            feat = fn(
+                mm_to_m(thickness), False, True if symmetric else False,
+                False, False, False, False, False, False,
+                draft_angle if draft_angle != 0 else 0.0, False, False,
+                "NULL", 0, 0, 0, 0,
+            )
+        except Exception:
+            feat = None
+        if feat is None:
+            raise SolidWorksError(
+                "SolidWorks could not create the rib feature"
+            )
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {
+            "feature": str(name),
+            "sketch": str(sketch),
+            "thickness_mm": float(thickness),
+            "direction": direction,
+            "symmetric": bool(symmetric),
+            "draft_angle_deg": float(draft_angle_deg),
+        }
+
     # -- verification ------------------------------------------------------
     def _solid_bodies(self) -> List[Any]:
         try:

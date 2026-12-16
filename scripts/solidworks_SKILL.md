@@ -61,8 +61,16 @@ Solids: `solid.extrude` (operations `new`, `join`, `cut`, `auto`; directions
 `positive`, `negative`, `symmetric`; `through_all`), `solid.fillet`,
 `solid.chamfer`.
 
-Unsupported (loft, sweep, hole wizard, shell, patterns, mirror, draft, rib,
-surfaces, freeform, reference geometry, splines)
+W3 medium-tier (best-effort, COM-only — needs a SolidWorks machine; without
+COM they raise `review_required`): `solid.sweep` (profile + path),
+`solid.loft` (2+ profiles), `solid.rib` (sketch + lean-on face).  These
+call `InsertSweepFeature2` / `InsertLoftFeatures2` / `InsertRib2` on the
+SolidWorks FeatureManager and degrade gracefully when the method signature
+differs; on a real SW install they still use the best-effort codepath until
+the signatures are verified.
+
+Unsupported (hole wizard, shell, draft, surfaces,
+freeform, reference geometry, splines)
 fail with `... is not supported by the SolidWorks backend` and are marked
 `review_required`. Never substitute a rough box for a feature the drawings
 require: report the gap instead.
