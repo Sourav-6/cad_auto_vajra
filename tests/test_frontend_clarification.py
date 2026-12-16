@@ -95,18 +95,23 @@ class SessionSummaryClarificationTests(unittest.TestCase):
             'needs_input': True,
             'findings': ['Missing referenced drawing(s): A1012117000.PDF'],
         })
-        self.assertEqual(summary['clarification'], 'Missing referenced drawing(s): A1012117000.PDF')
+        self.assertIn('Missing referenced drawing(s): A1012117000.PDF', summary['clarification'])
+        self.assertTrue(summary['review_items'])
+        self.assertIn('A1012117000.PDF', summary['review_items'][0]['item'])
 
-    def test_review_without_input_has_no_clarification(self):
+    def test_review_required_exposes_review_details_for_ui(self):
         summary = self._summary({
             'ok': False,
             'review_required': True,
             'needs_input': False,
-            'clarification': 'should not leak',
-            'findings': ['Model saved but not verified.'],
+            'clarification': '',
+            'findings': ['No .sldprt/.step artifact was produced for this run.'],
         })
         self.assertFalse(summary['needs_input'])
-        self.assertNotEqual(summary['clarification'], 'should not leak')
+        self.assertEqual(summary['status'], 'review_required')
+        self.assertIn('No .sldprt/.step artifact was produced', summary['clarification'])
+        self.assertTrue(summary['review_items'])
+        self.assertTrue(summary['review_summary'])
 
 
 if __name__ == '__main__':

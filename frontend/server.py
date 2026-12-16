@@ -546,6 +546,8 @@ def _session_status(checkpoint, validation, meta=None):
             return 'review_required'
         if validation.get('ok'):
             return 'completed'
+        if validation.get('review_required') or validation.get('artifacts') or validation.get('findings'):
+            return 'review_required'
         return 'failed'
     meta_status = str((meta or {}).get('status') or '').strip().lower()
     if meta_status in ('new', 'completed', 'failed', 'stopped', 'timed_out'):
@@ -630,11 +632,57 @@ def _session_summary(job_dir, active_ids=frozenset()):
     meta = _read_json_file(job_dir / 'session.json') or {}
     findings = [str(f) for f in (validation.get('findings') or []) if str(f).strip()]
     needs_input = bool(validation.get('needs_input'))
-    clarification = str(validation.get('clarification') or '').strip() if needs_input else ''
-    if needs_input and not clarification:
-        clarification = '\n'.join(findings[:3]).strip() or str(checkpoint.get('failure_reason') or '').strip()
-    clarification = clarification[:2000]
+    review_items = [x for x in (validation.get('review_items') or []) if isinstance(x, dict)]
+    review_summary = str(validation.get('review_summary') or '').strip()
     status = _session_status(checkpoint, validation, meta)
+    # Back-compat for older validation.json files that only stored generic findings.
+    if not review_items and (status == 'review_required' or needs_input):
+        if findings:
+            for f in findings[:6]:
+                item = str(f).strip()
+                # Keep item short but identifiable (tests/UX expect key refs visible).
+                short_item = item if len(item) <= 90 else (item[:87].rstrip() + '...')
+                review_items.append({
+                    'item': short_item or 'Review required',
+                    'evidence': 'Build/validation finding',
+                    'issue': item,
+                    'action': 'Confirm how to proceed or provide the missing information, then rerun Build.',
+                })
+        elif str(checkpoint.get('failure_reason') or '').strip():
+            review_items.append({
+                'item': 'Review required',
+                'evidence': 'Build result',
+                'issue': str(checkpoint.get('failure_reason') or '').strip(),
+                'action': 'Confirm how to proceed or provide the missing information, then rerun Build.',
+            })
+        if review_items and not review_summary:
+            review_summary = 'Build stopped for review. Confirm the items below, then rerun Build (no auto-rebuild).'
+
+    clarification = str(validation.get('clarification') or '').strip()
+    if not clarification and (needs_input or status == 'review_required' or review_items):
+        if review_summary and review_items:
+            lines = [review_summary]
+            for i, it in enumerate(review_items[:6], 1):
+                label = str(it.get('item') or f'Item {i}').strip()
+                issue = str(it.get('issue') or '').strip()
+                action = str(it.get('action') or '').strip()
+                msg = f"{i}. {label}"
+                if issue: msg += f" — {issue}"
+                if action: msg += f" (Confirm/provide: {action})"
+                lines.append(msg)
+            clarification = '\n'.join(lines)
+        elif review_summary:
+            clarification = review_summary
+        elif review_items:
+            lines = []
+            for i, it in enumerate(review_items[:6], 1):
+                label = str(it.get('item') or f'Item {i}').strip()
+                action = str(it.get('action') or it.get('issue') or '').strip()
+                lines.append(f"{i}. {label}: {action}" if action else f"{i}. {label}")
+            clarification = '\n'.join(lines)
+        else:
+            clarification = '\n'.join(findings[:4]).strip() or str(checkpoint.get('failure_reason') or '').strip()
+    clarification = clarification[:4000]
     active = job_dir.name in active_ids
     if active:
         status = 'running'
@@ -718,6 +766,8 @@ def _session_summary(job_dir, active_ids=frozenset()):
         'resumable': bool(checkpoint) and status in ('stopped', 'failed', 'timed_out', 'review_required'),
         'needs_input': needs_input,
         'clarification': clarification,
+        'review_summary': review_summary[:1000],
+        'review_items': review_items[:10],
         'findings': findings[:6],
         'partial': bool(checkpoint.get('partial_sc_path') and Path(checkpoint['partial_sc_path']).is_file()),
         'failure_reason': str(checkpoint.get('failure_reason') or ''),
@@ -1703,7 +1753,9 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     'review_required': review_required,
                     'needs_input': needs_input,
                     'summary': res_api.get('summary') or '',
-                    'clarification': str(validation.get('clarification') or ''),
+                    'clarification': str(validation.get('clarification') or (validation.get('review_summary') if (review_required or needs_input) else '') or ''),
+                    'review_summary': str(validation.get('review_summary') or ''),
+                    'review_items': validation.get('review_items') or [],
                     'part_name': res_api.get('part_name', 'API Model'),
                     'message': message,
                     'features': res_api.get('features', 1),
@@ -1784,7 +1836,9 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     'review_required': review_required,
                     'needs_input': needs_input,
                     'summary': res_codex.get('summary') or '',
-                    'clarification': str(validation.get('clarification') or ''),
+                    'clarification': str(validation.get('clarification') or (validation.get('review_summary') if (review_required or needs_input) else '') or ''),
+                    'review_summary': str(validation.get('review_summary') or ''),
+                    'review_items': validation.get('review_items') or [],
                     'part_name': res_codex.get('part_name', 'Codex ACP Model'),
                     'message': message,
                     'features': res_codex.get('features', 1),

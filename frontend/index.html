@@ -3317,14 +3317,31 @@
         </div>
         <div class="clarify-body">
           <div>
-            <div class="clarify-hint">Agent blocker (viewport stays interactive so you can zoom/pan the drawing above):</div>
+            <div class="clarify-hint">Review summary (viewport stays interactive so you can zoom/pan the drawing above):</div>
             <div class="clarify-doubt" id="clarifyDoubtText"></div>
+          </div>
+          <div id="clarifyReviewTableWrap" style="display:none;">
+            <div class="clarify-hint" style="font-weight:600; color:var(--ink-primary); margin-bottom:6px;">What needs review (confirm/provide):</div>
+            <div style="overflow:auto; max-height:220px; border:1px solid rgba(255,255,255,0.08); border-radius:8px;">
+              <table style="width:100%; border-collapse:collapse; font-size:12px; background:rgba(0,0,0,0.12);">
+                <thead>
+                  <tr style="text-align:left; background:rgba(255,255,255,0.05);">
+                    <th style="padding:8px; border-bottom:1px solid rgba(255,255,255,0.08);">Item</th>
+                    <th style="padding:8px; border-bottom:1px solid rgba(255,255,255,0.08);">Evidence</th>
+                    <th style="padding:8px; border-bottom:1px solid rgba(255,255,255,0.08);">Issue / conflict</th>
+                    <th style="padding:8px; border-bottom:1px solid rgba(255,255,255,0.08);">Confirm / provide</th>
+                  </tr>
+                </thead>
+                <tbody id="clarifyReviewTableBody"></tbody>
+              </table>
+            </div>
           </div>
           <div>
             <label class="clarify-hint" for="clarificationInput" style="display:block; font-weight:600; color:var(--ink-primary);">
-              Suggested Confirmation Prompt (editable):
+              Your response (edit the template):
             </label>
-            <textarea id="clarificationInput" class="form-control" rows="4" placeholder="Suggested prompt will appear here..."></textarea>
+            <textarea id="clarificationInput" class="form-control" rows="5" placeholder="Suggested prompt will appear here..."></textarea>
+            <div class="clarify-hint">Answer each review item, then Apply &amp; Continue Build.</div>
           </div>
         </div>
         <div class="clarify-foot">
@@ -6076,8 +6093,11 @@
       clarificationJobId = jobId || clarificationJobId;
       clarificationDoubtText = text;
       if ((doubtEl.textContent || '') !== text) doubtEl.textContent = text;
+      const reviewItems = normalizeReviewItems(options.reviewItems ? { review_items: options.reviewItems } : (options.data || {}));
+      renderClarificationReview(reviewItems, text);
       if (inputEl && (!sameRequest || !inputEl.value.trim()) && !inputFocused) {
-        inputEl.value = suggestClarificationPrompt(text);
+        const template = reviewItems.length ? buildReviewResponseTemplate(text, reviewItems) : suggestClarificationPrompt(text);
+        inputEl.value = template;
       }
       if (modal.dataset) modal.dataset.jobId = clarificationJobId || '';
       if (!modal.classList.contains('open')) modal.classList.add('open');
@@ -6112,15 +6132,74 @@
       clearClarificationState();
     }
 
+    function normalizeReviewItems(data) {
+      const src = (data && (data.review_items || (data.validation && data.validation.review_items))) || [];
+      if (!Array.isArray(src)) return [];
+      return src
+        .filter((x) => x && typeof x === 'object')
+        .map((x, i) => ({
+          item: String(x.item || `Item ${i + 1}`).trim(),
+          evidence: String(x.evidence || '').trim(),
+          issue: String(x.issue || '').trim(),
+          action: String(x.action || x.confirm || '').trim(),
+        }))
+        .filter((x) => x.item || x.evidence || x.issue || x.action);
+    }
+
+    function renderClarificationReview(items, summary) {
+      const wrap = document.getElementById('clarifyReviewTableWrap');
+      const body = document.getElementById('clarifyReviewTableBody');
+      if (!wrap || !body) return [];
+      const normalized = normalizeReviewItems({ review_items: items });
+      body.innerHTML = '';
+      if (!normalized.length) {
+        wrap.style.display = 'none';
+        return [];
+      }
+      normalized.forEach((it) => {
+        const tr = document.createElement('tr');
+        [it.item, it.evidence, it.issue, it.action].forEach((val) => {
+          const td = document.createElement('td');
+          td.style.padding = '8px';
+          td.style.borderBottom = '1px solid rgba(255,255,255,0.06)';
+          td.style.verticalAlign = 'top';
+          td.style.whiteSpace = 'pre-wrap';
+          td.textContent = val || '-';
+          tr.appendChild(td);
+        });
+        body.appendChild(tr);
+      });
+      wrap.style.display = 'block';
+      return normalized;
+    }
+
+    function buildReviewResponseTemplate(summary, items) {
+      const lines = [];
+      const s = String(summary || '').trim();
+      if (s) lines.push(s, '');
+      const normalized = normalizeReviewItems({ review_items: items });
+      if (!normalized.length) return suggestClarificationPrompt(s);
+      lines.push('Please confirm/provide the following:');
+      normalized.forEach((it, i) => {
+        lines.push(`${i + 1}. ${it.item || `Item ${i + 1}`}`);
+        if (it.issue) lines.push(`   - Issue: ${it.issue}`);
+        if (it.evidence) lines.push(`   - Evidence: ${it.evidence}`);
+        lines.push(`   - Decision/answer: `);
+      });
+      lines.push('', 'After clarification, rerun Build (no auto-rebuild).');
+      return lines.join('\n');
+    }
+
     function presentNeedsInput(data) {
       const findings = (data && data.validation && data.validation.findings) || [];
-      const text = (data && (data.clarification || (data.validation && data.validation.clarification) || data.summary))
+      const summary = String((data && (data.review_summary || (data.validation && data.validation.review_summary) || data.clarification || (data.validation && data.validation.clarification) || data.summary))
         || findings.join('\n')
         || (data && data.error)
-        || '';
-      const jobId = String((data && (data.job_id || data.session_id)) || lastResumableJobId || activeSessionId || '');
+        || '').trim();
+      const reviewItems = normalizeReviewItems(data);
+      const jobId = String((data && (data.job_id || data.session_id || data.id)) || lastResumableJobId || activeSessionId || '');
       if (jobId) dismissedClarifications.delete(jobId);
-      showClarificationModal(text, { jobId });
+      showClarificationModal(summary, { jobId, reviewItems, reviewSummary: summary });
     }
 
     function syncClarificationForSession(session) {
@@ -6146,15 +6225,18 @@
           if (isOpen && clarificationJobId && clarificationJobId !== jobId) resetClarification();
           return;
         }
+        const reviewItems = normalizeReviewItems(session);
         if (sameSessionOpen) {
           // Keep the dock stable while the user reads/types; only refresh text when it changed.
           if (text && text !== clarificationDoubtText && !userEditing) {
-            showClarificationModal(text, { jobId });
+            showClarificationModal(text, { jobId, reviewItems, data: session });
+          } else if (reviewItems.length) {
+            renderClarificationReview(reviewItems, clarificationDoubtText || text);
           }
           return;
         }
-        if (!text) return;
-        showClarificationModal(text, { jobId });
+        if (!text && !reviewItems.length) return;
+        showClarificationModal(text || session.review_summary || 'Review required.', { jobId, reviewItems, data: session });
         return;
       }
 

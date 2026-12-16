@@ -1140,11 +1140,31 @@ def build_with_codex_acp(
         cur_reason = "; ".join(findings[:3])
         repeated_same_block = bool(user_confirmed and prev_failure and cur_reason and prev_failure == cur_reason)
         needs_input = bool((not verified) and summary_text.strip() and not repeated_same_block) if verify_phase else False
+        review_items = []
+        if review_required:
+            # Prefer explicit blocker lines from findings; fall back to summary.
+            src_lines = [str(f).strip() for f in findings if str(f).strip()]
+            if not src_lines and summary_text.strip():
+                src_lines = [ln.strip('-* ').strip() for ln in summary_text.splitlines() if ln.strip()][:6]
+            if not src_lines:
+                src_lines = [f"No {native_suffix}/.step artifact was produced for this run."]
+            for line in src_lines[:8]:
+                review_items.append({
+                    "item": "Review required",
+                    "evidence": "Codex build/verification result",
+                    "issue": line,
+                    "action": "Confirm/provide the required decision or missing information, then rerun Build.",
+                })
+        review_summary = ""
+        if review_required:
+            review_summary = (summary_text.strip()[:1200] if summary_text.strip() else "Build requires review before a verified artifact can be accepted.")
         val_obj = {
             "ok": bool((verified and not findings) if verify_phase else (has_fresh_artifacts and not findings)),
             "review_required": bool(review_required),
             "needs_input": needs_input,
-            "clarification": summary_text.strip()[-2000:] if needs_input else "",
+            "clarification": (review_summary if (needs_input or review_required) else "")[:4000],
+            "review_summary": review_summary[:2000],
+            "review_items": review_items,
             "findings": findings,
             "checks": [],
             "artifacts": {"ok": has_artifacts, "checks": [], "findings": [] if has_artifacts else [f"No {native_suffix}/.step artifact was produced for this run."]},

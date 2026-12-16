@@ -479,6 +479,41 @@ def validate_model(
 
     ok = bool(artifacts.get("ok")) and not failed_checks
 
+    review_items = []
+    if missing_references:
+        for ref in missing_references:
+            review_items.append({
+                "item": f"Referenced drawing {ref}",
+                "evidence": "Drawing references / BOM",
+                "issue": "Referenced drawing is missing from job inputs.",
+                "action": f"Provide {ref} (or confirm it is not required for this build).",
+            })
+    if isinstance(evidence, dict) and evidence.get("needs_ocr"):
+        review_items.append({
+            "item": "Raster drawing readability",
+            "evidence": "Evidence extraction",
+            "issue": "One or more raster drawings require OCR/visual inspection.",
+            "action": "Provide a clearer drawing/PDF or confirm the interpreted dimensions.",
+        })
+    if not artifacts.get("ok"):
+        missing = [name for name in ("sc", "step") if not (artifacts.get(name) or {}).get("exists")]
+        detail = "No .sc/.step artifact was produced for this run." if missing else "Required build artifacts are missing/invalid."
+        review_items.append({
+            "item": "Build artifact status",
+            "evidence": "Build output",
+            "issue": detail,
+            "action": "Resolve the review items above, then rerun Build (no auto-rebuild).",
+        })
+    # Keep explicit review items authoritative when present.
+    review_summary = ""
+    if review_items:
+        if needs_input:
+            review_summary = "Review required before building. Confirm/provide the items below."
+        elif not artifacts.get("ok"):
+            review_summary = "Build stopped before a verified model artifact was produced. Review the items below."
+        else:
+            review_summary = "Review required. Confirm the items below."
+
     return {
         "ok": ok,
         "review_required": review_required,
@@ -494,4 +529,6 @@ def validate_model(
             "items": requirements,
         },
         "findings": findings,
+        "review_summary": review_summary,
+        "review_items": review_items,
     }
