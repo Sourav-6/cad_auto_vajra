@@ -19,14 +19,14 @@ export const DEFAULT_BUILD_BTN_HTML = `
   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
     <polygon points="5 3 19 12 5 21 5 3"/>
   </svg>
-  Build 3D Model in SolidCraft
+  <span>Build 3D Model in SolidCraft</span>
 `;
 
 export const DEFAULT_STOP_BTN_HTML = `
   <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
     <rect x="5" y="5" width="14" height="14" rx="2"/>
   </svg>
-  Stop Build
+  <span>Stop Build</span>
 `;
 
 export const studioActions = {};

@@ -43,7 +43,7 @@
 
       <div class="header-actions">
         <div class="sys-status-wrap" id="sysStatusWrap">
-          <button type="button" class="sys-status-btn" id="sysStatusBtn" onclick="toggleSysStatusPopover()" title="System Connections & Backend Diagnostics" aria-expanded="false">
+          <button type="button" class="sys-status-btn btn-magnetic" id="sysStatusBtn" onclick="toggleSysStatusPopover()" title="System Connections & Backend Diagnostics" aria-expanded="false">
             <span class="conn-dot" id="sysStatusDot"></span>
             <span id="sysStatusSummary">Checking backends...</span>
             <span style="opacity:0.6;">▾</span>
@@ -71,17 +71,17 @@
             </div>
           </div>
         </div>
-        <button type="button" class="btn btn-sm cmdk-trigger" id="btnCmdPalette" onclick="openCommandPalette()" title="Open Command Palette (Ctrl+K)">
+        <button type="button" class="btn btn-sm cmdk-trigger btn-magnetic" id="btnCmdPalette" onclick="openCommandPalette()" title="Open Command Palette (Ctrl+K)">
           <span>Commands</span>
           <span class="kbd-chip">Ctrl+K</span>
         </button>
-        <button class="btn btn-sm" onclick="openOutputDirectory()">
+        <button class="btn btn-sm btn-magnetic" onclick="openOutputDirectory()">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
           </svg>
-          Output Folder
+          <span>Output Folder</span>
         </button>
-        <button type="button" class="btn btn-sm theme-toggle-btn" id="sfxToggleBtn" onclick="toggleSfx()" title="Toggle tactile micro-click audio feedback" aria-pressed="true" style="min-width:64px;">
+        <button type="button" class="btn btn-sm theme-toggle-btn btn-magnetic" id="sfxToggleBtn" onclick="toggleSfx()" title="Toggle tactile micro-click audio feedback" aria-pressed="true" style="min-width:64px;">
           <svg id="sfxIconOn" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
             <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
@@ -93,7 +93,7 @@
           </svg>
           <span id="sfxToggleLabel">SFX</span>
         </button>
-        <button type="button" class="btn btn-sm theme-toggle-btn" id="themeToggleBtn" onclick="toggleTheme()" title="Switch to Dark Mode" aria-pressed="false" aria-label="Toggle color theme">
+        <button type="button" class="btn btn-sm theme-toggle-btn btn-magnetic" id="themeToggleBtn" onclick="toggleTheme()" title="Switch to Dark Mode" aria-pressed="false" aria-label="Toggle color theme">
           <svg id="themeIconSun" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:none;">
             <circle cx="12" cy="12" r="4"/>
             <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
@@ -112,10 +112,10 @@
       <div class="session-head">
         <span class="session-caption" id="sessionCount">Sessions</span>
         <div class="session-tabs" id="sessionTabs" role="tablist"></div>
-        <button type="button" class="btn btn-sm session-history-btn" id="btnSessionHistory" onclick="toggleSessionHistory()" title="Show every build session on disk">
+        <button type="button" class="btn btn-sm session-history-btn btn-magnetic" id="btnSessionHistory" onclick="toggleSessionHistory()" title="Show every build session on disk">
           History
         </button>
-        <button type="button" class="btn btn-sm session-new" onclick="startNewSession({askName:true})" title="Start a new build session">
+        <button type="button" class="btn btn-sm session-new btn-magnetic" onclick="startNewSession({askName:true})" title="Start a new build session">
           + New
         </button>
       </div>
@@ -232,7 +232,7 @@
         <div class="tab-panel" id="panelSpecs">
           <div>
             <span class="section-micro-label">Quick Part Templates</span>
-            <div class="preset-chips">
+            <div class="preset-chips" id="presetChipsGrid">
               <button type="button" class="chip-btn" onclick="applyPreset('cswa_10_9b', this)">CSWA 10.9B</button>
               <button type="button" class="chip-btn" onclick="applyPreset('cswa_1_1', this)">CSWA 1.1</button>
               <button type="button" class="chip-btn" onclick="applyPreset('cswa_1_3', this)">CSWA 1.3</button>
@@ -299,7 +299,7 @@
             <textarea class="textarea code-textarea" id="chatgptCodeInput" placeholder="Paste SolidCraft JSON command array here..."></textarea>
 
             <div style="display: flex; gap: 8px;">
-              <button class="btn btn-primary btn-sm" style="flex: 1.6;" id="btnRunChatGPT" onclick="executeChatGPTCode()">Execute Script</button>
+              <button class="btn btn-primary btn-sm btn-magnetic" style="flex: 1.6;" id="btnRunChatGPT" onclick="executeChatGPTCode()">Execute Script</button>
               <button class="btn btn-sm btn-ghost" style="flex: 0.6;" onclick="document.getElementById('chatgptCodeInput').value=''">Clear</button>
             </div>
           </div>
@@ -385,7 +385,7 @@
                 </svg>
                 <div style="font-size: 12.5px; font-weight: 600; color: var(--ink-primary);" id="preview3dStatusTitle">No 3D Model Built Yet</div>
                 <div style="font-size: 11.5px;" id="preview3dStatusSub">Build or select a completed session to render a 3D view.</div>
-                <button type="button" class="btn btn-sm" id="btnRefresh3d" onclick="refresh3dPreview(true)" style="margin-top:4px; display:none;">Render 3D View</button>
+                <button type="button" class="btn btn-sm btn-magnetic" id="btnRefresh3d" onclick="refresh3dPreview(true)" style="margin-top:4px; display:none;">Render 3D View</button>
               </div>
               <img src="" alt="3D Model Render" class="preview-3d-img" id="preview3dImg" style="display: none;">
             </div>
@@ -450,8 +450,8 @@
         <div class="clarify-foot">
           <span style="font-size:11px; color:var(--ink-muted);">Tip: Pan &amp; zoom the blueprint above before confirming.</span>
           <div style="display:flex; gap:8px;">
-            <button type="button" class="btn btn-sm" onclick="applyClarification(false)">Copy to Specs Panel</button>
-            <button type="button" class="btn btn-primary btn-sm" onclick="applyClarification(true)">Apply &amp; Continue Build</button>
+            <button type="button" class="btn btn-sm btn-magnetic" onclick="applyClarification(false)">Copy to Specs Panel</button>
+            <button type="button" class="btn btn-primary btn-sm btn-magnetic" onclick="applyClarification(true)">Apply &amp; Continue Build</button>
           </div>
         </div>
       </section>
@@ -460,18 +460,18 @@
       <section class="surface-card">
         <div class="build-dock-top">
           <div class="build-action-left">
-            <button class="btn btn-primary btn-build-main" id="btnBuild" onclick="triggerBuild()">
+            <button class="btn btn-primary btn-build-main btn-magnetic" id="btnBuild" onclick="triggerBuild()">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
                 <polygon points="5 3 19 12 5 21 5 3"/>
               </svg>
-              Build 3D Model in SolidCraft
+              <span>Build 3D Model in SolidCraft</span>
             </button>
 
-            <button type="button" class="btn btn-stop" id="btnStopBuild" onclick="stopBuild()" style="display: none;" title="Stop active build and terminate Codex/SolidCraft processes to save tokens">
+            <button type="button" class="btn btn-stop btn-magnetic" id="btnStopBuild" onclick="stopBuild()" style="display: none;" title="Stop active build and terminate Codex/SolidCraft processes to save tokens">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                 <rect x="5" y="5" width="14" height="14" rx="2"/>
               </svg>
-              Stop Build
+              <span>Stop Build</span>
             </button>
 
             <div class="pace-group">
@@ -535,8 +535,9 @@
             </div>
 
             <div class="pace-group" id="verifyPhaseGroup" title="After build, save outputs then run the final verification/measurement pass (Stage 3). Turn off to save outputs without post-build verification.">
-              <label class="pace-caption" style="display:inline-flex; align-items:center; gap:8px; cursor:pointer; user-select:none; text-transform:none; letter-spacing:0;">
-                <input type="checkbox" id="verifyPhaseToggle" checked onchange="setVerifyPhase(this.checked)" style="width:14px; height:14px; accent-color: var(--accent-solid, #4f8cff); cursor:pointer; margin:0;" />
+              <label class="pace-caption verify-switch" id="verifySwitchLabel">
+                <input type="checkbox" class="verify-switch-input" id="verifyPhaseToggle" checked onchange="setVerifyPhase(this.checked)" />
+                <span class="verify-switch-track" aria-hidden="true"><span class="verify-switch-thumb"></span></span>
                 <span>Verify output</span>
               </label>
             </div>
@@ -574,7 +575,7 @@
           </div>
 
           <div class="build-action-right">
-            <a class="btn btn-sm is-disabled" id="btnDownloadStep" download="model.step">
+            <a class="btn btn-sm btn-magnetic is-disabled" id="btnDownloadStep" download="model.step">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
                 <polyline points="7 10 12 15 17 10"/>
@@ -582,7 +583,7 @@
               </svg>
               <span id="btnDownloadStepLabel">Export .STEP</span>
             </a>
-            <a class="btn btn-sm is-disabled" id="btnDownloadSc" download="model.sc">
+            <a class="btn btn-sm btn-magnetic is-disabled" id="btnDownloadSc" download="model.sc">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
                 <polyline points="14 2 14 8 20 8"/>
@@ -601,7 +602,7 @@
             <div class="metric-label">Status</div>
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
               <div class="metric-val" id="metricStatus">Idle</div>
-              <button type="button" class="btn btn-sm" id="btnApproveReview" onclick="approveReview()" style="display:none; padding:2px 8px; font-size:11px; background:#0F766E; border-color:#0F766E; color:#fff;" title="Approve the model after reviewing SolidCraft / validation.json and mark as Completed">Approve Review</button>
+              <button type="button" class="btn btn-sm btn-magnetic" id="btnApproveReview" onclick="approveReview()" style="display:none; padding:2px 8px; font-size:11px; background:#0F766E; border-color:#0F766E; color:#fff;" title="Approve the model after reviewing SolidCraft / validation.json and mark as Completed">Approve Review</button>
             </div>
           </div>
           <div class="metric-cell">
@@ -643,7 +644,7 @@
           <div class="console-bar">
             <span id="buildConsoleTitle">Build Console &middot; SolidCraft MCP 127.0.0.1:27878</span>
             <div class="console-controls">
-              <div class="console-controls" role="group" aria-label="Log filter">
+              <div class="console-filter-group" id="consoleFilterGroup" role="group" aria-label="Log filter">
                 <button type="button" class="console-filter-btn active" data-logfilter="all" onclick="setConsoleFilter('all', this)">All</button>
                 <button type="button" class="console-filter-btn" data-logfilter="warn" onclick="setConsoleFilter('warn', this)">Warnings</button>
                 <button type="button" class="console-filter-btn" data-logfilter="usage" onclick="setConsoleFilter('usage', this)">Usage</button>

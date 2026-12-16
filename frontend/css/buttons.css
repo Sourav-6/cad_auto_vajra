@@ -181,3 +181,39 @@ html[data-theme="dark"] .btn-primary {
   border-color: #115E59;
   box-shadow: 0 6px 14px -4px rgba(15, 118, 110, 0.42);
 }
+
+/* Magnetic pointer attraction (composes additively via CSS `translate`) */
+@media (hover: hover) and (pointer: fine) {
+  .btn-magnetic {
+    translate: var(--mag-x, 0px) var(--mag-y, 0px);
+    transition:
+      translate 340ms cubic-bezier(0.22, 1.4, 0.36, 1),
+      transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 140ms ease,
+      border-color 140ms ease,
+      box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+      color 140ms ease;
+    will-change: translate, transform;
+  }
+
+  .btn-magnetic > svg,
+  .btn-magnetic > span {
+    translate: var(--mag-inner-x, 0px) var(--mag-inner-y, 0px);
+    transition: translate 320ms cubic-bezier(0.22, 1.4, 0.36, 1), transform 0.28s cubic-bezier(0.22, 1.35, 0.36, 1);
+  }
+
+  .btn-magnetic.is-magnet-active,
+  .btn-magnetic.is-magnet-active > svg,
+  .btn-magnetic.is-magnet-active > span {
+    transition-property: translate, transform, background-color, border-color, box-shadow, color;
+    transition-duration: 55ms, 150ms, 140ms, 140ms, 180ms, 140ms;
+    transition-timing-function: linear, cubic-bezier(0.22, 1, 0.36, 1), ease, ease, ease, ease;
+  }
+
+  .btn-magnetic:disabled,
+  .btn-magnetic.is-disabled,
+  .btn-magnetic:disabled > *,
+  .btn-magnetic.is-disabled > * {
+    translate: 0px 0px !important;
+  }
+}

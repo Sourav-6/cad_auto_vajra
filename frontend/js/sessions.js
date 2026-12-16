@@ -1,5 +1,5 @@
 import { studioActions, state, engineLabelFor, formatBytes, getSession, persistOpenSessions, readStoredActiveSession, readStoredSessionIds, sessionDisplayStatus, sessionMetaLine, sessionStatusLabel, writeStoredActiveSession } from './state.js';
-import { appendLog, showToast } from './feedback.js';
+import { appendLog, showToast, syncSessionGlide } from './feedback.js';
 import { applyMetrics, clearExports, resetMetrics, resetPipelineRail, setApproveReviewVisible, setExports, syncPipelineFromSession } from './telemetry.js';
 import { clearAllCommittedScales, hidePdfCrispTile, maybeUpgradePdfPreview, refresh3dPreview, resetZoom, updateMinimap } from './viewport.js';
 import { renderAttachmentsTray, selectPreview } from './attachments.js';
@@ -10,6 +10,7 @@ export function renderSessionBar() {
   const tabs = document.getElementById('sessionTabs');
   const countEl = document.getElementById('sessionCount');
   if (!tabs) return;
+  const prevGlideRect = tabs._lastGlideRect || null;
 
   const openSessions = state.sessions.filter(s => state.openSessionIds.includes(s.id));
   tabs.innerHTML = '';
@@ -63,6 +64,7 @@ export function renderSessionBar() {
   if (activeTab && activeTab.scrollIntoView) {
     activeTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
+  syncSessionGlide(tabs, false, prevGlideRect);
 
   renderSessionDetail();
 }

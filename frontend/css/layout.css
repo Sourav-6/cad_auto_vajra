@@ -543,8 +543,14 @@ main {
   pointer-events: none;
   z-index: 3;
   opacity: 0;
-  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), width 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
-  will-change: transform, width;
+  scale: 1 1;
+  transform-origin: center;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), width 220ms cubic-bezier(0.22, 1, 0.36, 1), scale 200ms cubic-bezier(0.22, 1.4, 0.36, 1), opacity 140ms ease;
+  will-change: transform, width, scale;
+}
+
+.tab-glide-bar.is-gliding {
+  scale: 1.09 0.88;
 }
 
 .tab-bar.pill-ready .tab-glide-bar {
@@ -682,12 +688,51 @@ main {
 }
 
 .preset-chips {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
 
+.preset-glide-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: var(--radius-sm);
+  background: var(--chip-active-bg);
+  box-shadow: var(--shadow-sm);
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  scale: 0.94;
+  transform-origin: center;
+  transition:
+    transform 230ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 230ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 230ms cubic-bezier(0.22, 1, 0.36, 1),
+    scale 210ms cubic-bezier(0.22, 1.4, 0.36, 1),
+    opacity 140ms ease;
+  will-change: transform, width, height, scale;
+}
+
+.preset-chips.pill-ready .preset-glide-pill {
+  opacity: 1;
+  scale: 1;
+}
+
+.preset-glide-pill.is-gliding {
+  scale: 1.06 0.92;
+}
+
+.preset-chips.pill-ready .chip-btn.active {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
 .chip-btn {
+  position: relative;
+  z-index: 1;
   background: var(--bg-subtle);
   border: 1px solid var(--border);
   color: var(--ink-secondary);
@@ -772,8 +817,18 @@ main {
   pointer-events: none;
   z-index: 0;
   opacity: 0;
-  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), width 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
-  will-change: transform, width;
+  scale: 1 1;
+  transform-origin: center;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), width 220ms cubic-bezier(0.22, 1, 0.36, 1), scale 200ms cubic-bezier(0.22, 1.4, 0.36, 1), opacity 140ms ease;
+  will-change: transform, width, scale;
+}
+
+.seg-glide-pill.is-gliding {
+  scale: 1.07 0.91;
+}
+
+.seg-glide-pill.is-pressing {
+  scale: 0.94 1.04;
 }
 
 .segmented.pill-ready .seg-glide-pill {

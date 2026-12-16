@@ -1,5 +1,5 @@
 import { state } from './state.js';
-import { appendLog, copyTextToClipboard, showToast } from './feedback.js';
+import { appendLog, copyTextToClipboard, showToast, syncPresetGlide } from './feedback.js';
 import { clearAllCommittedScales, hidePdfCrispTile, maybeUpgradePdfPreview, resetZoom, schedulePdfCrispRender, updateMinimap } from './viewport.js';
 
 export function handleFilesSelected(e) {
@@ -351,10 +351,12 @@ export function applyPreset(type, el) {
     promptInput.value = 'Packer base plate 11.0x5.0x0.91 inch with dual pockets, bore chambers, and 18 fastener holes';
   }
   appendLog(`[SPEC] Loaded ${type.toUpperCase()} specification.`, 'muted');
+  syncPresetGlide(document.getElementById('presetChipsGrid'), false);
 }
 
 export function clearPresetActive() {
   document.querySelectorAll('.chip-btn').forEach(btn => btn.classList.remove('active'));
+  syncPresetGlide(document.getElementById('presetChipsGrid'), false);
 }
 
 export function insertDimensionIntoSpecs(dimLabel, chipEl) {
