@@ -6132,15 +6132,20 @@
       const sameSessionOpen = Boolean(isOpen && clarificationJobId === jobId);
       const userEditing = Boolean(sameSessionOpen && inputEl && document.activeElement === inputEl);
 
-      if (session.needs_input) {
+      const needsClarification = Boolean(
+        session.needs_input
+        || (session.status === 'review_required' && (session.clarification || (Array.isArray(session.findings) && session.findings.length) || session.failure_reason))
+      );
+      const text = (session.clarification
+        || (Array.isArray(session.findings) && session.findings.filter(Boolean).slice(0, 6).join('\n'))
+        || session.failure_reason
+        || '').trim();
+
+      if (needsClarification) {
         if (jobId && dismissedClarifications.has(jobId)) {
           if (isOpen && clarificationJobId && clarificationJobId !== jobId) resetClarification();
           return;
         }
-        const text = (session.clarification
-          || (Array.isArray(session.findings) && session.findings[0])
-          || session.failure_reason
-          || '').trim();
         if (sameSessionOpen) {
           // Keep the dock stable while the user reads/types; only refresh text when it changed.
           if (text && text !== clarificationDoubtText && !userEditing) {
@@ -6157,7 +6162,7 @@
       // Auto-close same-session dock only when backend says input is no longer needed
       // and the user is not actively typing.
       if (sameSessionOpen) {
-        if (!session.needs_input && !userEditing) resetClarification();
+        if (!needsClarification && !userEditing) resetClarification();
         return;
       }
       if (isOpen && clarificationJobId && clarificationJobId !== jobId) {
@@ -6563,6 +6568,12 @@
                   metricStatus.style.color = 'var(--warn-text)';
                   metricStatus.innerText = 'Review Required';
                   setApproveReviewVisible(true);
+                  const reviewText = (data && (data.clarification || (data.validation && data.validation.clarification)))
+                    || ((data && data.validation && Array.isArray(data.validation.findings) && data.validation.findings.filter(Boolean).slice(0, 6).join('\n')))
+                    || (data && data.summary)
+                    || (data && data.error)
+                    || '';
+                  if (reviewText) presentNeedsInput({ ...data, job_id: data.job_id || activeSessionId || lastResumableJobId || '', clarification: reviewText });
                 } else {
                   const verificationSkipped = !!(data.verification_skipped || (data.validation && data.validation.verification_skipped));
                   if (verificationSkipped) {
@@ -6715,6 +6726,12 @@
             metricStatus.style.color = 'var(--warn-text)';
             metricStatus.innerText = 'Review Required';
             setApproveReviewVisible(true);
+            const reviewText = (data && (data.clarification || (data.validation && data.validation.clarification)))
+              || ((data && data.validation && Array.isArray(data.validation.findings) && data.validation.findings.filter(Boolean).slice(0, 6).join('\n')))
+              || (data && data.summary)
+              || (data && data.error)
+              || '';
+            if (reviewText) presentNeedsInput({ ...data, job_id: data.job_id || activeSessionId || lastResumableJobId || '', clarification: reviewText });
           } else if (data.ok === false) {
             metricStatus.style.color = 'var(--err-text)';
             metricStatus.innerText = 'Failed';
