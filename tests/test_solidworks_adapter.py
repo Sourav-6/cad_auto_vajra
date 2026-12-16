@@ -17,6 +17,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO_ROOT / 'scripts'
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
+# Subfolders so flat imports like ``import solidworks_api`` still resolve after the
+# scripts/ reorganization (modules now live under scripts/<folder>/).
+for _sub in ('solidworks', 'bridges', 'builders', 'evidence', 'blueprint'):
+    _sub_dir = SCRIPTS / _sub
+    if _sub_dir.is_dir() and str(_sub_dir) not in sys.path:
+        sys.path.insert(0, str(_sub_dir))
 
 import solidworks_api as api  # noqa: E402
 import solidworks_commands as commands  # noqa: E402

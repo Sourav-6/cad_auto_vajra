@@ -9,7 +9,7 @@ _ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(_ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(_ROOT_DIR))
 
-_SCRIPTS_DIR = Path(__file__).resolve().parent
+_SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
@@ -141,9 +141,9 @@ def reconstruct_2d_drawing_to_cad(file_path, dims=None):
     """
     try:
         try:
-            from scripts.blueprint_analyzer import analyze_and_synthesize
-        except ImportError:
             from blueprint_analyzer import analyze_and_synthesize
+        except ImportError:
+            from scripts.blueprint_analyzer import analyze_and_synthesize
         steps, title, meta = analyze_and_synthesize(file_path, dims=dims)
         return steps, title
     except Exception as e:
@@ -216,9 +216,9 @@ def synthesize_model_for_input(prompt="", drawing_name="", custom_code=None, dra
     if drawing_file_path and drawing_file_path.exists():
         try:
             try:
-                from scripts.blueprint_analyzer import analyze_and_synthesize
-            except ImportError:
                 from blueprint_analyzer import analyze_and_synthesize
+            except ImportError:
+                from scripts.blueprint_analyzer import analyze_and_synthesize
             steps, title, meta = analyze_and_synthesize(drawing_file_path, prompt=prompt, dims=dims)
             if steps and len(steps) > 0:
                 if len(drawing_paths) > 1 and not meta.get('is_standard'):

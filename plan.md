@@ -17,7 +17,7 @@ The agent engines (`Blueprint`, `Codex ACP`, `API`) stay as they are. A new **Ke
 selector chooses which MCP server receives the agent's tool calls:
 
 - `solidcraft` (existing, default) — `solidcraft-cli mcp` → SolidCraft kernel → `.sc` + `.step`
-- `solidworks` (new) — `python scripts/solidworks_mcp_server.py --mcp` → COM → `SOLIDWORKS.exe`
+- `solidworks` (new) — `python scripts/solidworks/solidworks_mcp_server.py --mcp` → COM → `SOLIDWORKS.exe`
   → `.sldprt` / `.sldasm` + `.step`
 
 Because the SolidWorks adapter implements the **same MCP protocol and tool names** as
@@ -117,14 +117,14 @@ undecided item.
 
 New:
 
-- `scripts/solidworks_api.py` — COM layer: attach/launch, templates, sketch/feature calls,
+- `scripts/solidworks/solidworks_api.py` — COM layer: attach/launch, templates, sketch/feature calls,
   selection, measure, save/export, clean exit.
-- `scripts/solidworks_commands.py` — pure translator from SolidCraft-style command dicts to
+- `scripts/solidworks/solidworks_commands.py` — pure translator from SolidCraft-style command dicts to
   ordered COM operations (no COM imports; unit-testable).
-- `scripts/solidworks_mcp_server.py` — stdio MCP server: `initialize`,
+- `scripts/solidworks/solidworks_mcp_server.py` — stdio MCP server: `initialize`,
   `notifications/initialized`, `tools/list`, `tools/call`, `ping`.
 - `scripts/modeling_SKILL_SOLIDWORKS.md` — backend-specific agent skill document.
-- `scripts/smoke_solidworks.py` — manual end-to-end smoke test on a machine with SolidWorks.
+- `scripts/solidworks/smoke_solidworks.py` — manual end-to-end smoke test on a machine with SolidWorks.
 - `tests/test_solidworks_commands.py` — translator tests.
 - `tests/test_solidworks_mcp.py` — MCP server tests against a fake COM model.
 - `tests/test_solidworks_backend.py` — server kernel selection/session tests.
@@ -133,8 +133,8 @@ Modified:
 
 - `frontend/server.py` — `get_backend_args()`, kernel parsing/validation, session/checkpoint
   persistence, status probe, artifact naming, skip SolidCraft-only measure fallback.
-- `scripts/api_agent_bridge.py` — accept `backend`, backend-aware skill doc/logs/fallback.
-- `scripts/codex_acp_bridge.py` — same backend plumbing.
+- `scripts/bridges/api_agent_bridge.py` — accept `backend`, backend-aware skill doc/logs/fallback.
+- `scripts/bridges/codex_acp_bridge.py` — same backend plumbing.
 - `frontend/index.html` — Kernel segmented control, SolidWorks pill, labels, per-session
   restore, export labels.
 - `README.md` — kernel table, SolidWorks prerequisites, runbook.
@@ -428,7 +428,7 @@ Acceptance: default requests are unchanged; all existing tests pass; selecting
 - [x] Fake COM model + translator/MCP tests.
 - [x] Acceptance case 1 exercised through the fake COM stack: 40 × 30 × 20 box → 24,000 mm³,
   1 closed body, `.sldprt` and `.step` paths returned.
-- [x] `scripts/smoke_solidworks.py`: box round-trip plus the drilled/filleted plate, with
+- [x] `scripts/solidworks/smoke_solidworks.py`: box round-trip plus the drilled/filleted plate, with
   explicit volume, hole-radius and artifact checks (CLI wiring covered by tests; run pending).
 - [ ] Real COM smoke on a SolidWorks machine (blocked on hardware).
 
@@ -520,7 +520,7 @@ without losing features.
 
 - [ ] Version detection, crash/hang recovery, `ExitApp()` cleanup, log capture.
 - [ ] README: kernel table, prerequisites, env vars, runbook, known limits.
-- [ ] `scripts/smoke_solidworks.py` + full E2E demo recorded.
+- [ ] `scripts/solidworks/smoke_solidworks.py` + full E2E demo recorded.
 - [ ] Plan file closed out with results.
 
 Acceptance: docs complete; smoke and E2E reproduce on a clean machine with SolidWorks.
@@ -567,7 +567,7 @@ Unit (no SolidWorks):
 
 Integration (machine with SolidWorks):
 
-- `scripts/smoke_solidworks.py`: create box, measure, save, reopen; build the M2 plate and
+- `scripts/solidworks/smoke_solidworks.py`: create box, measure, save, reopen; build the M2 plate and
   check the volume/face-count deltas.
 - API engine + SolidWorks E2E with a local fake OpenAI endpoint (same pattern as the existing
   `tests/test_api_agent_bridge.py` E2E).
@@ -641,7 +641,7 @@ Regression:
 - 2026-12-09 — M2 adapter core scaffolded: `scripts/solidworks_api.py` (STA COM worker, mm/deg
   boundary, expressions, sketches, extrude/cut, fillet/chamfer, SolidCraft-shaped measure,
   topology, rollback), `scripts/solidworks_commands.py` (W1/W2 registry with explicit
-  `review_required` refusals), `scripts/solidworks_mcp_server.py` (stdio JSON-RPC, lifecycle,
+  `review_required` refusals), `scripts/solidworks/solidworks_mcp_server.py` (stdio JSON-RPC, lifecycle,
   batch rollback, `ERROR:` convention), SolidWorks skill/reference docs, API-bridge backend
   awareness (`.sldprt`, kernel prompt, no SolidCraft measure fallback), and
   `tests/test_solidworks_adapter.py` (fake COM). Codex ACP + SolidWorks stays
@@ -672,7 +672,7 @@ Regression:
   saved part in a fresh adapter session, and only a closed body counts as verified. The frontend
   stops blocking Codex + SolidWorks and resolves native paths per kernel (`native_model_path`).
   96 tests pass; real Codex + COM run still needs a SolidWorks desktop.
-- 2026-12-10 — Added `scripts/smoke_solidworks.py` (box round-trip, drilled/filleted plate,
+- 2026-12-10 — Added `scripts/solidworks/smoke_solidworks.py` (box round-trip, drilled/filleted plate,
   volume/hole/artifact assertions, JSON report, exit codes for unavailable/failure) and its CLI
   tests. On this machine it exits 2 with `SolidWorks unavailable: ... Invalid class string`;
   the run itself awaits a SolidWorks desktop. 87 tests pass.

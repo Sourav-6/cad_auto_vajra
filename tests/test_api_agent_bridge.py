@@ -15,6 +15,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / 'scripts'
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
+# Subfolders so flat imports like ``import api_agent_bridge`` still resolve after the
+# scripts/ reorganization (modules now live under scripts/<folder>/).
+for _sub in ('solidworks', 'bridges', 'builders', 'evidence', 'blueprint'):
+    _sub_dir = SCRIPTS_DIR / _sub
+    if _sub_dir.is_dir() and str(_sub_dir) not in sys.path:
+        sys.path.insert(0, str(_sub_dir))
 
 import api_agent_bridge  # noqa: E402
 

@@ -37,7 +37,7 @@ During a build the workbench metrics strip updates as the model progresses: the 
 
 The **Engine** selector offers three build modes:
 
-- **Blueprint** — the deterministic local synthesizer (`scripts/cad_synthesizer.py`), no model quota.
+- **Blueprint** — the deterministic local synthesizer (`scripts/blueprint/cad_synthesizer.py`), no model quota.
 - **Codex ACP** — the `codex-acp` agent driving the SolidCraft MCP server.
 - **API** — any OpenAI-compatible Chat Completions endpoint driving the SolidCraft MCP server through tool calling. The agent reads the drawing evidence, builds with `batch`, verifies with `measure`, and streams logs, metrics, and usage over SSE exactly like the Codex engine.
 

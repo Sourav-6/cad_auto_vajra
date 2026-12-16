@@ -9,10 +9,10 @@ This repository automates 2D engineering drawings to 3D parametric B-Rep CAD mod
 - Save native designs (`.sc`) and STEP exports (`.step`) under `output/`.
 
 ## Blueprint Extraction Utilities
-- `scripts/blueprint_analyzer.py`: `extract_drawing_data(file_path)` extracts PDF text, units, callout dimensions, target volume, and renders page images.
-- `scripts/drawing_evidence.py`: deterministic evidence extraction (`evidence.json`, `evidence.md`, overview/tile/title-block crops) for PDFs and images.
-- `scripts/model_validation.py`: post-build artifact, topology, assembly-contact, and drawing-requirement validation.
-- `scripts/live_builder.py`: CLI runner (`python scripts/live_builder.py <drawing.pdf>`) that connects to SolidCraft Desktop (`127.0.0.1:27878`).
+- `scripts/blueprint/blueprint_analyzer.py`: `extract_drawing_data(file_path)` extracts PDF text, units, callout dimensions, target volume, and renders page images.
+- `scripts/evidence/drawing_evidence.py`: deterministic evidence extraction (`evidence.json`, `evidence.md`, overview/tile/title-block crops) for PDFs and images.
+- `scripts/evidence/model_validation.py`: post-build artifact, topology, assembly-contact, and drawing-requirement validation.
+- `scripts/builders/live_builder.py`: CLI runner (`python scripts/builders/live_builder.py <drawing.pdf>`) that connects to SolidCraft Desktop (`127.0.0.1:27878`).
 
 ## Complex Drawing and Assembly Rules
 - Before modeling, read the job's `evidence.json`; do not infer part identity from a filename or a preset.

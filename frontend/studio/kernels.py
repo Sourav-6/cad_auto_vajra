@@ -178,7 +178,7 @@ def get_solidworks_status(refresh=False):
     installed = exe_path is not None
     reg_fn = config.server_attr('_solidworks_registry_version', _solidworks_registry_version)
     version = reg_fn() if installed else ''
-    adapter_present = (scripts_dir / 'solidworks_mcp_server.py').is_file()
+    adapter_present = (scripts_dir / 'solidworks' / 'solidworks_mcp_server.py').is_file()
     com_ready = importlib.util.find_spec('win32com') is not None
     proc_fn = config.server_attr('_solidworks_process_running', _solidworks_process_running)
     running = proc_fn() if installed else False
@@ -188,7 +188,7 @@ def get_solidworks_status(refresh=False):
     if not installed:
         reason = 'SolidWorks is not installed on this machine.'
     elif not adapter_present:
-        reason = 'SolidWorks adapter is not installed (scripts/solidworks_mcp_server.py is missing).'
+        reason = 'SolidWorks adapter is not installed (scripts/solidworks/solidworks_mcp_server.py is missing).'
     elif not com_ready:
         reason = 'pywin32 is not installed; run: pip install pywin32'
     else:
@@ -228,7 +228,7 @@ def get_solidworks_args(*_args, **_kwargs):
     if not status.get('available'):
         raise BackendUnavailable(f"SolidWorks backend unavailable: {status.get('reason') or 'not ready'}")
     scripts_dir = Path(config.server_attr('SCRIPTS_DIR', config.SCRIPTS_DIR))
-    adapter = scripts_dir / 'solidworks_mcp_server.py'
+    adapter = scripts_dir / 'solidworks' / 'solidworks_mcp_server.py'
     return (
         [sys.executable, str(adapter), '--stdio'],
         bool(status.get('running')),

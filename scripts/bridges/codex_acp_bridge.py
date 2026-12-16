@@ -39,7 +39,7 @@ except Exception:
     np = None
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-SCRIPTS_DIR = Path(__file__).resolve().parent
+SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 
 PathLike = Any  # kept broad for JSON-serializable path strings
 
@@ -768,15 +768,15 @@ def build_with_codex_acp(
     native_suffix = ".sldprt" if is_solidworks else ".sc"
     verify_phase = _env_flag("CODEX_VERIFY_PHASE", "1") if verify_phase is None else bool(verify_phase)
     skill_files = (
-        ("scripts/solidworks_SKILL.md", "scripts/solidworks_reference.md")
+        ("scripts/solidworks_SKILL.md", "scripts/solidworks_reference.md")  # still at scripts/ root
         if is_solidworks else
-        ("scripts/modeling_SKILL.md", "scripts/modeling_reference.md")
+        ("scripts/modeling_SKILL.md", "scripts/modeling_reference.md")  # still at scripts/ root
     )
 
     workspace_dir = Path(workspace_dir or ROOT_DIR).resolve()
     if not solidcraft_args:
         if is_solidworks:
-            adapter = Path(__file__).resolve().parent / "solidworks_mcp_server.py"
+            adapter = Path(__file__).resolve().parent.parent / "solidworks" / "solidworks_mcp_server.py"
             solidcraft_args = [sys.executable, str(adapter), "--stdio"]
         else:
             cli_path = r"C:\Program Files\SolidCraft\solidcraft-cli.exe"

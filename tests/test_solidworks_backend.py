@@ -60,7 +60,9 @@ class KernelSelectionTests(unittest.TestCase):
 
     def test_solidworks_backend_launches_adapter_when_ready(self):
         with tempfile.TemporaryDirectory() as tmp:
-            adapter = Path(tmp) / 'solidworks_mcp_server.py'
+            adapter_dir = Path(tmp) / 'solidworks'
+            adapter_dir.mkdir()
+            adapter = adapter_dir / 'solidworks_mcp_server.py'
             adapter.write_text('', encoding='utf-8')
             status = {
                 'available': True,

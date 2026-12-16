@@ -5,7 +5,7 @@ import socket
 import subprocess
 from pathlib import Path
 
-ROOT_DIR = Path(__file__).resolve().parent
+ROOT_DIR = Path(__file__).resolve().parent.parent
 WORKSPACE_DIR = ROOT_DIR.parent
 OUTPUT_DIR = WORKSPACE_DIR / 'output'
 OUTPUT_DIR.mkdir(exist_ok=True)

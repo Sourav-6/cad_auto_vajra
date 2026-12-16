@@ -56,6 +56,12 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
+# Subfolder paths so flat imports like ``import solidworks_commands`` still resolve
+# after the scripts/ reorganization (modules now live under scripts/<folder>/).
+for _sub in ('solidworks', 'bridges', 'builders', 'evidence', 'blueprint'):
+    _sub_dir = SCRIPTS_DIR / _sub
+    if _sub_dir.is_dir() and str(_sub_dir) not in sys.path:
+        sys.path.insert(0, str(_sub_dir))
 
 import pdf_cad  # noqa: E402
 

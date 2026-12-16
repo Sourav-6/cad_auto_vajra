@@ -3,10 +3,10 @@
 Run this on a Windows machine with SolidWorks 2026 (or a best-effort newer
 version) and a matching 64-bit Python with ``pywin32`` installed::
 
-    python scripts/smoke_solidworks.py
-    python scripts/smoke_solidworks.py --output-dir output/smoke_solidworks
-    python scripts/smoke_solidworks.py --probe
-    python scripts/smoke_solidworks.py --case wave-a
+    python scripts/solidworks/smoke_solidworks.py
+    python scripts/solidworks/smoke_solidworks.py --output-dir output/smoke_solidworks
+    python scripts/solidworks/smoke_solidworks.py --probe
+    python scripts/solidworks/smoke_solidworks.py --case wave-a
 
 ``--probe`` prints the SolidWorks build, the part template and the adapter
 version without building anything (M0 check). ``--case wave-a`` builds the
@@ -38,7 +38,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-SCRIPTS_DIR = Path(__file__).resolve().parent
+SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
@@ -404,7 +404,7 @@ def run(output_dir: Path, fillet: bool = True, case: str = "all") -> Dict[str, A
 def main(argv: Optional[list] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", default=str(
-        Path(__file__).resolve().parent.parent / "output" / "smoke_solidworks"))
+        Path(__file__).resolve().parent.parent / "output" / "smoke_solidworks"))  # parent.parent = scripts/
     parser.add_argument("--no-fillet", action="store_true",
                         help="skip the edge fillet (use when the pick is under review)")
     parser.add_argument("--case", default="all", choices=("all", "wave-a", "wave-b"),
