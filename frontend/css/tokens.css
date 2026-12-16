@@ -199,6 +199,28 @@ html[data-theme="dark"] {
   100% { transform: rotate(0deg) scale(1); opacity: 1; }
 }
 
+@keyframes skeletonShimmer {
+  0% { background-position: 100% 50%; }
+  100% { background-position: -100% 50%; }
+}
+
+@keyframes handoffReveal {
+  0% { opacity: 0; transform: translateY(4px) scale(0.992); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.skel {
+  display: block;
+  border-radius: 5px;
+  background: linear-gradient(90deg, var(--bg-muted) 20%, var(--bg-surface) 48%, var(--bg-muted) 78%);
+  background-size: 240% 100%;
+  animation: skeletonShimmer 1.25s linear infinite;
+}
+
+.is-handoff-in {
+  animation: handoffReveal 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 .ui-ripple {
   position: absolute;
   border-radius: 50%;
@@ -243,9 +265,11 @@ html[data-theme="dark"] {
 
 @media (prefers-reduced-motion: reduce) {
   .ui-ripple, .is-clicked, .is-toggle-squash, .theme-glyph-animate,
+  .skel, .is-handoff-in,
   .seg-glide-pill, .tab-glide-bar, .session-glide-bar,
   .console-filter-pill, .preset-glide-pill,
   .verify-switch-thumb, .verify-switch-track,
+  .search-expand, .search-expand-input, .model-combobox,
   .model-picker-popover, .model-picker-item, .model-picker-chevron {
     animation: none !important;
     transition: none !important;

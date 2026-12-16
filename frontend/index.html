@@ -130,7 +130,19 @@
       <div class="session-history" id="sessionHistory" hidden>
         <div class="session-history-head">
           <span>All build sessions</span>
-          <button type="button" class="console-clear" onclick="toggleSessionHistory(false)">Close</button>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <div class="search-expand" id="sessionSearchExpand">
+              <button type="button" class="search-expand-btn" id="btnSessionSearchToggle" onclick="toggleSessionSearch()" title="Search sessions" aria-label="Search sessions">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                  <circle cx="11" cy="11" r="7"/>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                </svg>
+              </button>
+              <input type="search" class="search-expand-input" id="sessionHistorySearch" placeholder="Filter sessions..." autocomplete="off" spellcheck="false" />
+              <button type="button" class="search-expand-clear" id="btnSessionSearchClear" onclick="clearSessionSearch()" aria-label="Clear session search">×</button>
+            </div>
+            <button type="button" class="console-clear" onclick="toggleSessionHistory(false)">Close</button>
+          </div>
         </div>
         <div class="session-history-list scroll-shadow-y" id="sessionHistoryList"></div>
       </div>
@@ -194,6 +206,34 @@
         <div class="tab-panel active" id="panelAnalysis">
           <div id="analysisEmpty" style="font-size: 12px; color: var(--ink-muted);">
             Select or upload a drawing to inspect extracted measurements and operations.
+          </div>
+
+          <div class="analysis-skeleton" id="analysisSkeleton" style="display: none;" aria-hidden="true">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px;">
+              <div style="flex:1; display:flex; flex-direction:column; gap:6px;">
+                <span class="skel skel-line-lg"></span>
+                <span class="skel skel-line-md"></span>
+              </div>
+              <span class="skel skel-pill-badge"></span>
+            </div>
+            <div class="kv-grid">
+              <span class="skel skel-kv-box"></span>
+              <span class="skel skel-kv-box"></span>
+            </div>
+            <div>
+              <span class="skel skel-line-md" style="width:40%;"></span>
+              <div class="skel-chip-row">
+                <span class="skel skel-chip"></span>
+                <span class="skel skel-chip" style="width:78px;"></span>
+                <span class="skel skel-chip" style="width:56px;"></span>
+                <span class="skel skel-chip" style="width:70px;"></span>
+              </div>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:7px;">
+              <span class="skel skel-line-md" style="width:44%;"></span>
+              <span class="skel skel-line-sm"></span>
+              <span class="skel skel-line-sm" style="width:76%;"></span>
+            </div>
           </div>
 
           <div id="analysisCard" style="display: none; flex-direction: column; gap: 14px;">
@@ -371,6 +411,16 @@
                 <div style="font-size: 13px; font-weight: 600; color: var(--ink-primary);">No Drawing Loaded</div>
                 <div style="font-size: 12px;">Select a sheet from the left rail or upload a PDF/image.</div>
               </div>
+              <div class="preview-skeleton" id="preview2dSkeleton" style="display: none;" aria-hidden="true">
+                <div style="display:flex; justify-content:space-between; gap:12px;">
+                  <span class="skel" style="height:12px; width:34%;"></span>
+                  <span class="skel" style="height:12px; width:18%;"></span>
+                </div>
+                <span class="skel" style="height:56%; width:76%; align-self:center; border-radius:8px;"></span>
+                <div style="display:flex; justify-content:flex-end;">
+                  <span class="skel" style="height:34px; width:44%; border-radius:4px;"></span>
+                </div>
+              </div>
               <img src="" alt="2D Blueprint Preview" class="preview-canvas-img" id="previewImg" style="display: none;">
               <img src="" alt="" class="pdf-crisp-tile" id="pdfCrispTile" style="display: none;" aria-hidden="true">
             </div>
@@ -386,6 +436,11 @@
                 <div style="font-size: 12.5px; font-weight: 600; color: var(--ink-primary);" id="preview3dStatusTitle">No 3D Model Built Yet</div>
                 <div style="font-size: 11.5px;" id="preview3dStatusSub">Build or select a completed session to render a 3D view.</div>
                 <button type="button" class="btn btn-sm btn-magnetic" id="btnRefresh3d" onclick="refresh3dPreview(true)" style="margin-top:4px; display:none;">Render 3D View</button>
+              </div>
+              <div class="preview-skeleton preview-3d-skeleton" id="preview3dSkeleton" style="display: none;" aria-hidden="true">
+                <span class="skel preview-3d-skel-cube"></span>
+                <span class="preview-skel-label" id="preview3dSkeletonLabel">Rendering 3D B-Rep...</span>
+                <span class="skel" style="height:9px; width:136px;"></span>
               </div>
               <img src="" alt="3D Model Render" class="preview-3d-img" id="preview3dImg" style="display: none;">
             </div>
@@ -644,6 +699,16 @@
           <div class="console-bar">
             <span id="buildConsoleTitle">Build Console &middot; SolidCraft MCP 127.0.0.1:27878</span>
             <div class="console-controls">
+              <div class="search-expand is-dark" id="consoleSearchExpand">
+                <button type="button" class="search-expand-btn" id="btnConsoleSearchToggle" onclick="toggleConsoleSearch()" title="Search build console logs" aria-label="Search build console logs">
+                  <svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <circle cx="11" cy="11" r="7"/>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                  </svg>
+                </button>
+                <input type="search" class="search-expand-input" id="consoleSearchInput" placeholder="Filter console..." autocomplete="off" spellcheck="false" />
+                <button type="button" class="search-expand-clear" id="btnConsoleSearchClear" onclick="clearConsoleSearch()" aria-label="Clear console search">×</button>
+              </div>
               <div class="console-filter-group" id="consoleFilterGroup" role="group" aria-label="Log filter">
                 <button type="button" class="console-filter-btn active" data-logfilter="all" onclick="setConsoleFilter('all', this)">All</button>
                 <button type="button" class="console-filter-btn" data-logfilter="warn" onclick="setConsoleFilter('warn', this)">Warnings</button>

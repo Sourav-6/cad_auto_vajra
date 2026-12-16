@@ -1,6 +1,6 @@
 import { state } from './state.js';
-import { appendLog, copyTextToClipboard, showToast, syncPresetGlide } from './feedback.js';
-import { clearAllCommittedScales, hidePdfCrispTile, maybeUpgradePdfPreview, resetZoom, schedulePdfCrispRender, updateMinimap } from './viewport.js';
+import { appendLog, copyTextToClipboard, showToast, syncPresetGlide, triggerHandoffReveal } from './feedback.js';
+import { clearAllCommittedScales, hidePdfCrispTile, loadPreviewImageWithHandoff, maybeUpgradePdfPreview, resetZoom, schedulePdfCrispRender, updateMinimap } from './viewport.js';
 
 export function handleFilesSelected(e) {
   if (e.target.files.length > 0) {
@@ -189,25 +189,18 @@ export function selectPreview(index, preserveSelection = false) {
 
   const img = document.getElementById('previewImg');
   const empty = document.getElementById('emptyPreview');
+  const skeleton = document.getElementById('preview2dSkeleton');
   const rawDataUrl = (file.dataUrl && !String(file.dataUrl).startsWith('data:application/pdf')) ? file.dataUrl : null;
   const src = file.previewUrl || rawDataUrl || (file.name.toLowerCase().endsWith('.pdf') ? `/uploads/${encodeURIComponent(file.name)}.png` : null);
 
   hidePdfCrispTile();
   clearAllCommittedScales();
-  if (src) {
-    img.dataset.upgradedSrc = '';
-    img.onload = () => {
-      maybeUpgradePdfPreview(img);
-      updateMinimap();
-      if (state.viewStates['2d'].scale > 1.15) schedulePdfCrispRender(40);
-    };
-    img.src = src;
-    img.style.display = 'block';
-    empty.style.display = 'none';
-  } else {
-    img.style.display = 'none';
-    empty.style.display = 'flex';
-  }
+  if (img) img.dataset.upgradedSrc = '';
+  loadPreviewImageWithHandoff(img, empty, skeleton, src, (loadedImg) => {
+    maybeUpgradePdfPreview(loadedImg);
+    updateMinimap();
+    if (state.viewStates['2d'].scale > 1.15) schedulePdfCrispRender(40);
+  });
 
   fetchBlueprintAnalysis(file.uploadedName || file.name);
   resetZoom(true, '2d');
@@ -218,14 +211,22 @@ export function selectPreview(index, preserveSelection = false) {
 export async function fetchBlueprintAnalysis(filename) {
   const card = document.getElementById('analysisCard');
   const empty = document.getElementById('analysisEmpty');
+  const skeleton = document.getElementById('analysisSkeleton');
   if (!card || !filename) return;
+  const seq = ++state._analysisSeq;
+  card.style.display = 'none';
+  if (empty) empty.style.display = 'none';
+  if (skeleton) skeleton.style.display = 'flex';
 
   try {
     const resp = await fetch(`/api/analyze?filename=${encodeURIComponent(filename)}`);
     const data = await resp.json();
+    if (seq !== state._analysisSeq) return;
+    if (skeleton) skeleton.style.display = 'none';
     if (data && data.ok) {
       card.style.display = 'flex';
       if (empty) empty.style.display = 'none';
+      triggerHandoffReveal(card);
       document.getElementById('analysisTitle').innerText = data.title || filename;
       document.getElementById('analysisSubtitle').innerText = data.problem_id ? `Problem ID: ${data.problem_id}` : (data.filename || '');
       document.getElementById('analysisUnitsTag').innerText = data.units || 'MMGS';
@@ -265,8 +266,14 @@ export async function fetchBlueprintAnalysis(filename) {
       }
 
       appendLog(`[ANALYZER] ${data.title} (${data.feature_count} ops)`, 'muted');
+    } else if (empty) {
+      empty.style.display = 'block';
     }
   } catch (err) {
+    if (seq === state._analysisSeq) {
+      if (skeleton) skeleton.style.display = 'none';
+      if (empty && card.style.display === 'none') empty.style.display = 'block';
+    }
     console.warn('Blueprint analysis fetch error:', err);
   }
 }
@@ -293,10 +300,11 @@ export function updateNavControls() {
   if (state.attachedFiles.length === 0) {
     document.getElementById('sheetCounter').innerText = '0 / 0';
     document.getElementById('previewTitle').innerText = 'No drawing selected';
-    document.getElementById('previewImg').style.display = 'none';
-    document.getElementById('emptyPreview').style.display = 'flex';
+    loadPreviewImageWithHandoff(document.getElementById('previewImg'), document.getElementById('emptyPreview'), document.getElementById('preview2dSkeleton'), null);
     hidePdfCrispTile();
     clearAllCommittedScales();
+    const skel = document.getElementById('analysisSkeleton');
+    if (skel) skel.style.display = 'none';
     document.getElementById('analysisCard').style.display = 'none';
     const empty = document.getElementById('analysisEmpty');
     if (empty) empty.style.display = 'block';

@@ -1,12 +1,12 @@
 /* Application entrypoint: binds inline DOM handlers and initializes the workbench. */
 
 import { state } from './state.js';
-import { appendLog, applyTheme, copyMetricVolume, getCurrentTheme, initInteractiveFeedback, initVerifyPhase, loadSfxPreference, setConsoleFilter, setVerifyPhase, toggleConsoleCollapse, toggleSfx, toggleTheme, updateAllGlideIndicators } from './feedback.js';
+import { appendLog, applyConsoleSearchFilter, applyTheme, clearConsoleSearch, copyMetricVolume, getCurrentTheme, initInteractiveFeedback, initVerifyPhase, loadSfxPreference, setConsoleFilter, setVerifyPhase, toggleConsoleCollapse, toggleConsoleSearch, toggleSfx, toggleTheme, updateAllGlideIndicators, wireSearchExpandControl } from './feedback.js';
 import { applyPreviewTransform, clearAllCommittedScales, closeStageContextMenu, commitCrispImageScale, copyLastStageCoords, getActiveTransformKey, getPaneState, hasVisibleViewportImage, hidePdfCrispTile, initStageInspectionTools, refresh3dPreview, resetActivePaneZoom, resetZoom, schedulePdfCrispRender, setViewportMode, startViewportLoop, syncWipeStatesIfNeeded, toggleLoupe, updateCoords, updateOnionOpacity, zoom, zoomAt, zoomToPreset } from './viewport.js';
 import { applyPreset, clearAllAttachments, clearFileSelection, clearPresetActive, handleFilesSelected, initDropzone, navSheet, renderAttachmentsTray, selectPreview } from './attachments.js';
 import { applyClarification, closeClarificationModal } from './clarification.js';
 import { applyKernelUiState, closeModelPicker, initModelPicker, loadApiOptions, loadCodexOptions, onCodexModelChanged, pingOpenCode, refreshStatus, setEngine, setKernel, setPace, switchAgentTab, toggleCodexParamsDrawer, toggleModelPicker, toggleSysStatusPopover, updateCodexParamsSummary } from './engines.js';
-import { approveReview, loadSessions, startNewSession, toggleSessionHistory } from './sessions.js';
+import { approveReview, clearSessionSearch, initSessionSearch, loadSessions, startNewSession, toggleSessionHistory, toggleSessionSearch } from './sessions.js';
 import { copyChatGPTSystemPrompt, executeChatGPTCode, loadExampleChatGPTCode, stopBuild, triggerBuild, triggerBuildIfIdle } from './builds.js';
 import { closeCommandPalette, initCommandPaletteAndHotkeys, initResizableLayout, openCommandPalette, openOutputDirectory, switchInspectorTab } from './ui.js';
 
@@ -16,8 +16,10 @@ Object.assign(window, {
   applyPreset,
   approveReview,
   clearAllAttachments,
+  clearConsoleSearch,
   clearFileSelection,
   clearPresetActive,
+  clearSessionSearch,
   closeClarificationModal,
   closeCommandPalette,
   closeStageContextMenu,
@@ -51,9 +53,11 @@ Object.assign(window, {
   switchInspectorTab,
   toggleCodexParamsDrawer,
   toggleConsoleCollapse,
+  toggleConsoleSearch,
   toggleLoupe,
   toggleModelPicker,
   toggleSessionHistory,
+  toggleSessionSearch,
   toggleSfx,
   toggleSysStatusPopover,
   toggleTheme,
@@ -70,6 +74,15 @@ window.addEventListener('DOMContentLoaded', () => {
   loadSfxPreference();
   initVerifyPhase();
   initInteractiveFeedback();
+  initSessionSearch();
+  wireSearchExpandControl({
+    wrapId: 'consoleSearchExpand',
+    inputId: 'consoleSearchInput',
+    onQuery: (q) => {
+      state.consoleSearchQuery = q;
+      applyConsoleSearchFilter();
+    },
+  });
   initDropzone();
   initResizableLayout();
   initStageInspectionTools();

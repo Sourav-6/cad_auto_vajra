@@ -11,6 +11,9 @@ export function appendLog(msg, type = 'muted') {
     : ((upper.includes('USAGE]') || upper.includes('TOKENS')) ? 'usage' : 'info');
   div.dataset.cat = cat;
   div.innerText = msg;
+  if (state.consoleSearchQuery) {
+    div.classList.toggle('is-search-hidden', !String(msg || '').toLowerCase().includes(state.consoleSearchQuery));
+  }
   log.appendChild(div);
   log.scrollTop = log.scrollHeight;
 }
@@ -35,8 +38,86 @@ export function appendLogLink(msg, url, type = 'muted') {
   copyBtn.innerText = 'Copy';
   copyBtn.onclick = () => copyTextToClipboard(url, copyBtn);
   div.append(link, copyBtn);
+  if (state.consoleSearchQuery) {
+    const fullText = `${msg} ${url}`.toLowerCase();
+    div.classList.toggle('is-search-hidden', !fullText.includes(state.consoleSearchQuery));
+  }
   log.appendChild(div);
   log.scrollTop = log.scrollHeight;
+}
+
+export function applyConsoleSearchFilter() {
+  const log = document.getElementById('terminalLog');
+  if (!log) return;
+  const q = (state.consoleSearchQuery || '').trim().toLowerCase();
+  Array.from(log.children).forEach(line => {
+    line.classList.toggle('is-search-hidden', Boolean(q) && !String(line.textContent || '').toLowerCase().includes(q));
+  });
+}
+
+export function toggleSearchExpand(wrapId, inputId, force) {
+  const wrap = document.getElementById(wrapId);
+  const input = document.getElementById(inputId);
+  if (!wrap) return;
+  const expand = typeof force === 'boolean' ? force : !wrap.classList.contains('is-expanded');
+  wrap.classList.toggle('is-expanded', expand);
+  if (expand && input) {
+    setTimeout(() => input.focus(), 40);
+  }
+}
+
+export function wireSearchExpandControl({ wrapId, inputId, onQuery }) {
+  const wrap = document.getElementById(wrapId);
+  const input = document.getElementById(inputId);
+  if (!wrap || !input || wrap.dataset.wired) return;
+  wrap.dataset.wired = '1';
+  const syncHasQuery = () => wrap.classList.toggle('has-query', Boolean(input.value.trim()));
+  input.addEventListener('input', () => {
+    syncHasQuery();
+    onQuery(input.value);
+  });
+  input.addEventListener('focus', () => wrap.classList.add('is-expanded'));
+  input.addEventListener('blur', () => {
+    if (!input.value.trim()) wrap.classList.remove('is-expanded');
+  });
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      if (input.value) {
+        input.value = '';
+        syncHasQuery();
+        onQuery('');
+      } else {
+        wrap.classList.remove('is-expanded');
+        input.blur();
+      }
+    }
+  });
+}
+
+export function toggleConsoleSearch(force) {
+  toggleSearchExpand('consoleSearchExpand', 'consoleSearchInput', force);
+}
+
+export function clearConsoleSearch() {
+  const input = document.getElementById('consoleSearchInput');
+  const wrap = document.getElementById('consoleSearchExpand');
+  if (input) input.value = '';
+  if (wrap) wrap.classList.remove('has-query');
+  state.consoleSearchQuery = '';
+  applyConsoleSearchFilter();
+  if (input) input.focus();
+}
+
+export function triggerHandoffReveal(el) {
+  if (!el) return;
+  const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (reduced) return;
+  el.classList.remove('is-handoff-in');
+  void el.offsetWidth;
+  el.classList.add('is-handoff-in');
+  clearTimeout(el._handoffTimer);
+  el._handoffTimer = setTimeout(() => el.classList.remove('is-handoff-in'), 260);
 }
 
 export function setConsoleFilter(filter, btn) {

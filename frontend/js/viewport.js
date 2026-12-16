@@ -1,5 +1,5 @@
 import { state, getSession } from './state.js';
-import { copyTextToClipboard, playTactileSound, relayoutToasts, showToast, syncSegmentGlide, withViewTransition } from './feedback.js';
+import { copyTextToClipboard, playTactileSound, relayoutToasts, showToast, syncSegmentGlide, triggerHandoffReveal, withViewTransition } from './feedback.js';
 
 export function getActiveTransformKey(clientX = null) {
   if (state.viewportMode === '3d') return '3d';
@@ -502,9 +502,60 @@ export function setViewportMode(mode, btn, persist = true) {
   requestAnimationFrame(() => updateMinimap());
 }
 
+export function loadPreviewImageWithHandoff(img, emptyEl, skeletonEl, src, onLoaded) {
+  if (!img) return;
+  if (!src) {
+    img.dataset.loadingSrc = '';
+    img.dataset.loadedSrc = '';
+    img.classList.remove('is-loading-handoff');
+    img.style.display = 'none';
+    if (skeletonEl) skeletonEl.style.display = 'none';
+    if (emptyEl) emptyEl.style.display = 'flex';
+    return;
+  }
+
+  const reqSrc = String(src);
+  img.dataset.loadingSrc = reqSrc;
+  const cachedReady = img.dataset.loadedSrc === reqSrc && img.complete && img.naturalWidth > 0;
+  if (!cachedReady) {
+    img.classList.add('is-loading-handoff');
+    if (skeletonEl) skeletonEl.style.display = 'flex';
+  } else {
+    img.classList.remove('is-loading-handoff');
+    if (skeletonEl) skeletonEl.style.display = 'none';
+  }
+  if (emptyEl) emptyEl.style.display = 'none';
+
+  const handleLoad = () => {
+    if (img.dataset.loadingSrc !== reqSrc) return;
+    img.dataset.loadedSrc = reqSrc;
+    if (skeletonEl) skeletonEl.style.display = 'none';
+    img.classList.remove('is-loading-handoff');
+    if (!cachedReady) triggerHandoffReveal(img);
+    onLoaded?.(img);
+  };
+  const handleError = () => {
+    if (img.dataset.loadingSrc !== reqSrc) return;
+    if (skeletonEl) skeletonEl.style.display = 'none';
+    img.classList.remove('is-loading-handoff');
+  };
+
+  img.onload = handleLoad;
+  img.onerror = handleError;
+  img.style.display = 'block';
+  if (img.getAttribute('src') !== reqSrc) {
+    img.src = reqSrc;
+  }
+  if (img.complete && img.naturalWidth > 0) {
+    handleLoad();
+  }
+}
+
 export async function refresh3dPreview(forceRender = false) {
   const img3d = document.getElementById('preview3dImg');
   const empty3d = document.getElementById('emptyPreview3d');
+  const skeleton3d = document.getElementById('preview3dSkeleton');
+  const skeletonLabel = document.getElementById('preview3dSkeletonLabel');
   const titleEl = document.getElementById('preview3dStatusTitle');
   const subEl = document.getElementById('preview3dStatusSub');
   const btn = document.getElementById('btnRefresh3d');
@@ -517,6 +568,7 @@ export async function refresh3dPreview(forceRender = false) {
 
   if (!jobId && !scHref) {
     img3d.style.display = 'none';
+    if (skeleton3d) skeleton3d.style.display = 'none';
     empty3d.style.display = 'flex';
     if (titleEl) titleEl.innerText = 'No 3D Model Built Yet';
     if (subEl) subEl.innerText = 'Build or select a completed session to render a 3D view.';
@@ -525,6 +577,7 @@ export async function refresh3dPreview(forceRender = false) {
   }
   if (!hasScInSession && !forceRender) {
     img3d.style.display = 'none';
+    if (skeleton3d) skeleton3d.style.display = 'none';
     empty3d.style.display = 'flex';
     if (titleEl) titleEl.innerText = 'No .sc Artifact in Session';
     if (subEl) subEl.innerText = 'Run Build to generate SolidCraft 3D geometry.';
@@ -532,25 +585,42 @@ export async function refresh3dPreview(forceRender = false) {
     return;
   }
 
+  const seq = ++state._preview3dSeq;
   const angle = document.getElementById('view3dAngleSelect')?.value || 'iso';
   if (titleEl) titleEl.innerText = `Rendering ${angle.toUpperCase()} view...`;
   if (subEl) subEl.innerText = 'Capturing 3D B-Rep snapshot via SolidCraft headless renderer.';
   if (btn) btn.style.display = 'none';
+  if (skeleton3d) {
+    if (skeletonLabel) skeletonLabel.innerText = `Rendering ${angle.toUpperCase()} view...`;
+    skeleton3d.style.display = 'flex';
+    empty3d.style.display = 'none';
+    img3d.classList.add('is-loading-handoff');
+  }
 
   const url = `/api/preview_3d?job_id=${encodeURIComponent(jobId)}&sc=${encodeURIComponent(scHref)}&view=${encodeURIComponent(angle)}${forceRender ? `&t=${Date.now()}` : ''}`;
   try {
     const res = await fetch(url);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const blob = await res.blob();
+    if (seq !== state._preview3dSeq) return;
     const objUrl = URL.createObjectURL(blob);
     if (img3d._objUrl) URL.revokeObjectURL(img3d._objUrl);
     img3d._objUrl = objUrl;
-    img3d.onload = () => updateMinimap();
+    img3d.onload = () => {
+      if (seq !== state._preview3dSeq) return;
+      if (skeleton3d) skeleton3d.style.display = 'none';
+      img3d.classList.remove('is-loading-handoff');
+      triggerHandoffReveal(img3d);
+      updateMinimap();
+    };
     img3d.src = objUrl;
     img3d.style.display = 'block';
     empty3d.style.display = 'none';
     updateMinimap();
   } catch (err) {
+    if (seq !== state._preview3dSeq) return;
+    if (skeleton3d) skeleton3d.style.display = 'none';
+    img3d.classList.remove('is-loading-handoff');
     img3d.style.display = 'none';
     empty3d.style.display = 'flex';
     if (titleEl) titleEl.innerText = '3D Render Unavailable';

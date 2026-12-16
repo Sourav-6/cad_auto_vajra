@@ -1,7 +1,7 @@
 import { studioActions, state, engineLabelFor, formatBytes, getSession, persistOpenSessions, readStoredActiveSession, readStoredSessionIds, sessionDisplayStatus, sessionMetaLine, sessionStatusLabel, writeStoredActiveSession } from './state.js';
-import { appendLog, showToast, syncSessionGlide } from './feedback.js';
+import { appendLog, showToast, syncSessionGlide, toggleSearchExpand, wireSearchExpandControl } from './feedback.js';
 import { applyMetrics, clearExports, resetMetrics, resetPipelineRail, setApproveReviewVisible, setExports, syncPipelineFromSession } from './telemetry.js';
-import { clearAllCommittedScales, hidePdfCrispTile, maybeUpgradePdfPreview, refresh3dPreview, resetZoom, updateMinimap } from './viewport.js';
+import { clearAllCommittedScales, hidePdfCrispTile, loadPreviewImageWithHandoff, maybeUpgradePdfPreview, refresh3dPreview, resetZoom, updateMinimap } from './viewport.js';
 import { renderAttachmentsTray, selectPreview } from './attachments.js';
 import { resetClarification, syncClarificationForSession } from './clarification.js';
 import { setEngine, setKernel, updateBuildButtonForSession } from './engines.js';
@@ -158,18 +158,53 @@ export function renderSessionDetail() {
   });
 }
 
+export function renderSessionBarSkeleton(count = 3) {
+  const tabs = document.getElementById('sessionTabs');
+  if (!tabs) return;
+  tabs.classList.remove('pill-ready');
+  tabs.innerHTML = '';
+  for (let i = 0; i < count; i++) {
+    const skel = document.createElement('span');
+    skel.className = 'skel-session-tab';
+    skel.setAttribute('aria-hidden', 'true');
+    const dot = document.createElement('span');
+    dot.className = 'skel';
+    dot.style.cssText = 'width:7px;height:7px;border-radius:50%;';
+    const line = document.createElement('span');
+    line.className = 'skel';
+    line.style.cssText = `width:${74 + (i % 3) * 18}px;height:10px;border-radius:4px;`;
+    skel.append(dot, line);
+    tabs.appendChild(skel);
+  }
+}
+
 export function renderSessionHistory() {
   const list = document.getElementById('sessionHistoryList');
   if (!list) return;
   list.innerHTML = '';
-  if (!state.sessions.length) {
+  const query = (state.sessionSearchQuery || '').trim().toLowerCase();
+  const filtered = query
+    ? state.sessions.filter(session => {
+        const hay = [
+          session.title || '',
+          session.id || '',
+          session.engine || '',
+          session.backend || '',
+          sessionDisplayStatus(session),
+          ...(session.drawings || []),
+        ].join(' ').toLowerCase();
+        return hay.includes(query);
+      })
+    : state.sessions;
+
+  if (!filtered.length) {
     const empty = document.createElement('div');
     empty.className = 'session-history-empty';
-    empty.innerText = 'No build sessions on disk yet.';
+    empty.innerText = query ? `No sessions matching "${state.sessionSearchQuery.trim()}".` : 'No build sessions on disk yet.';
     list.appendChild(empty);
     return;
   }
-  state.sessions.forEach(session => {
+  filtered.forEach(session => {
     const item = document.createElement('button');
     item.type = 'button';
     item.className = 'session-history-item';
@@ -191,6 +226,31 @@ export function renderSessionHistory() {
   });
 }
 
+export function toggleSessionSearch(force) {
+  toggleSearchExpand('sessionSearchExpand', 'sessionHistorySearch', force);
+}
+
+export function clearSessionSearch() {
+  const input = document.getElementById('sessionHistorySearch');
+  const wrap = document.getElementById('sessionSearchExpand');
+  if (input) input.value = '';
+  if (wrap) wrap.classList.remove('has-query');
+  state.sessionSearchQuery = '';
+  renderSessionHistory();
+  if (input) input.focus();
+}
+
+export function initSessionSearch() {
+  wireSearchExpandControl({
+    wrapId: 'sessionSearchExpand',
+    inputId: 'sessionHistorySearch',
+    onQuery: (q) => {
+      state.sessionSearchQuery = q;
+      renderSessionHistory();
+    },
+  });
+}
+
 export function toggleSessionHistory(force) {
   const popover = document.getElementById('sessionHistory');
   if (!popover) return;
@@ -208,6 +268,7 @@ export function scheduleSessionRefresh(delay = 400) {
 }
 
 export async function loadSessions() {
+  if (!state.sessions.length) renderSessionBarSkeleton(3);
   try {
     const res = await fetch('/api/sessions?limit=200');
     const data = await res.json();
@@ -345,25 +406,20 @@ export async function activateSession(id, options = {}) {
 export function showSessionPreview(url, label) {
   const img = document.getElementById('previewImg');
   const empty = document.getElementById('emptyPreview');
+  const skeleton = document.getElementById('preview2dSkeleton');
   if (!img || !empty) return;
-  if (!url) {
-    img.style.display = 'none';
-    empty.style.display = 'flex';
-    return;
-  }
-  img.onload = () => {
-    maybeUpgradePdfPreview(img);
-    updateMinimap();
-  };
   img.dataset.upgradedSrc = '';
   clearAllCommittedScales();
   hidePdfCrispTile();
-  img.src = url;
-  img.style.display = 'block';
-  empty.style.display = 'none';
-  const title = document.getElementById('previewTitle');
-  if (title) title.innerText = label || 'Session drawing';
-  resetZoom(true, '2d');
+  loadPreviewImageWithHandoff(img, empty, skeleton, url, (loadedImg) => {
+    maybeUpgradePdfPreview(loadedImg);
+    updateMinimap();
+  });
+  if (url) {
+    const title = document.getElementById('previewTitle');
+    if (title) title.innerText = label || 'Session drawing';
+    resetZoom(true, '2d');
+  }
 }
 
 export async function headUploadSize(name) {

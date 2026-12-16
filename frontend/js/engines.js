@@ -202,6 +202,10 @@ export function syncCodexPowersForModel() {
 
 export async function loadCodexOptions(forceRefresh = false) {
   const syncBtn = document.getElementById('btnSyncCodexOpts');
+  state.modelSyncing.codex = Boolean(forceRefresh);
+  if (state._modelPickerState.open && state._modelPickerState.kind === 'codex') {
+    renderModelPickerList();
+  }
   if (syncBtn && forceRefresh) {
     syncBtn.disabled = true;
     syncBtn.innerText = 'Syncing...';
@@ -260,6 +264,10 @@ export async function loadCodexOptions(forceRefresh = false) {
       appendLog(`[CODEX] Failed to sync models: ${err.message}`, 'warning');
     }
   } finally {
+    state.modelSyncing.codex = false;
+    if (state._modelPickerState.open && state._modelPickerState.kind === 'codex') {
+      renderModelPickerList();
+    }
     if (syncBtn) {
       syncBtn.disabled = false;
       syncBtn.innerText = 'Sync';
@@ -270,6 +278,10 @@ export async function loadCodexOptions(forceRefresh = false) {
 export async function loadApiOptions(forceRefresh = false) {
   const syncBtn = document.getElementById('btnSyncApiOpts');
   const statusText = document.getElementById('apiModelStatusText');
+  state.modelSyncing.api = Boolean(forceRefresh);
+  if (state._modelPickerState.open && state._modelPickerState.kind === 'api') {
+    renderModelPickerList();
+  }
   if (syncBtn && forceRefresh) {
     syncBtn.disabled = true;
     syncBtn.innerText = 'Syncing...';
@@ -326,6 +338,10 @@ export async function loadApiOptions(forceRefresh = false) {
       appendLog(`[API] Failed to sync models: ${err.message}`, 'warning');
     }
   } finally {
+    state.modelSyncing.api = false;
+    if (state._modelPickerState.open && state._modelPickerState.kind === 'api') {
+      renderModelPickerList();
+    }
     if (syncBtn) {
       syncBtn.disabled = false;
       syncBtn.innerText = 'Sync';
@@ -466,6 +482,23 @@ export function renderModelPickerList() {
   if (countEl) countEl.innerText = `${items.length} model${items.length === 1 ? '' : 's'}`;
 
   listEl.innerHTML = '';
+  if (state.modelSyncing?.[kind]) {
+    if (countEl) countEl.innerText = 'Syncing...';
+    for (let i = 0; i < 5; i++) {
+      const row = document.createElement('div');
+      row.className = 'skel-model-row';
+      row.setAttribute('aria-hidden', 'true');
+      const left = document.createElement('span');
+      left.className = 'skel';
+      left.style.cssText = `height:12px;width:${52 + ((i * 13) % 30)}%;`;
+      const right = document.createElement('span');
+      right.className = 'skel';
+      right.style.cssText = 'height:10px;width:28px;';
+      row.append(left, right);
+      listEl.appendChild(row);
+    }
+    return;
+  }
   if (items.length === 0) {
     state._modelPickerState.hiIndex = -1;
     const empty = document.createElement('div');
