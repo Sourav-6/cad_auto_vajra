@@ -487,7 +487,7 @@ equire_fully_constrained to fail when the sketch is not dof 0.
 - [x] `solidworks_SKILL.md` + `solidworks_reference.md` (the ported prompt docs).
 - [x] Codex ACP + SolidWorks path wired (prompt docs, `.sldprt` save suffix, topology-only
       verification, adapter-owned reopen/measure); a real Codex run awaits a SolidWorks machine.
-- [ ] Unsupported feature → `review_required` with a specific finding; freeform always.
+- [x] Unsupported feature -> `review_required` with a specific finding; freeform always. (verified by adapter/MCP tests; full suite green)
 
 Acceptance: benchmark parts from `PracticeSolids` (section 8.6) build with labeled dimensions;
 volume within 2% of the reference; review-required path exercised (freeform).
@@ -538,7 +538,7 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 | M0 Baseline | Done | 2026-12-10 | D1–D6/D11/D12 decided; 8 benchmarks selected with volumes; pywin32 present, SolidWorks not installed here |
 | M1 Kernel plumbing | Done | 2026-12-09 | `376cf64`; 45 tests pass; solidworks-without-adapter verified clear error |
 | M2 Adapter core | In progress | 2026-12-10 | `ea57918`, `495ca51`, `cfb4bb8`, `2bed3ef`, `fd243d1`: adapter, translator, MCP server, backend-aware bridge/UI, SelectByRay picks, smoke script, fake-COM tests (96 pass); real COM smoke pending SolidWorks machine |
-| M3 Waves + Codex | In progress | 2026-12-16 | Registry + capability manifest done; Codex ACP + SolidWorks wired; W1a/W1b/W1c1/W1c2/W1c4 done; W1c3 implemented (best-effort offset/project/trim/fillet/chamfer, 166 tests pass); W3 sweep/loft/rib added as medium-tier best-effort COM-only commands (166 tests pass); W2 partial (revolve, combine, feature mirror, rectangular/circular pattern, plane/axis/point refs) added with fake-COM tests. Unsupported-command → review_required guardrail complete (freeform always refused). Real SW 2026 (34.4.1) probe passed; COM compatibility fixes landed. Wave-a/wave-b smoke pass on real SW; full `--case all` still blocked by a dimension COM hang. W1c3 + W3 real-SW signature verification + hole (best-effort cut-extrude fallback) + shell + draft (best-effort COM-only) implemented; emboss/offset-replace-split face/curves/splines remain gated on a SolidWorks machine. |
+| M3 Waves + Codex | In progress | 2026-12-17 | Registry + capability manifest done; Codex ACP + SolidWorks wired; W1a/W1b/W1c1/W1c2/W1c4 done; W1c3 best-effort; W3 sweep/loft/rib best-effort; W2 partial (revolve/combine/mirror/patterns/refs/hole/shell/draft best-effort). Unsupported-command -> review_required guardrail verified (freeform always refused) via adapter/MCP tests; full suite green (215 tests). Real SW 2026 probe passed; wave-a/wave-b smoke pass; full `--case all` blocked by dimension COM hang. Real-SW signature verification + emboss/offset-replace-split face/curves/splines remain gated. |
 | M3.5 Surface wave | Not started | — | Gated by D11/D12 |
 | M4 Assemblies / editing | Not started | — | Gated by D3 |
 | M5 Hardening / docs | In progress | 2026-12-16 | README updated with kernel table, SolidWorks prerequisites, env vars, runbook, and known limits; `SolidWorksSession.exit()`/`quit()` added to call `ExitApp()` on adapter-launched instances (no-op without COM); version detection already in `get_solidworks_status()` + `RevisionNumber` read in `connect()`; crash/hang recovery via per-call timeouts in `_StaWorker.call()`; smoke script already done. Full E2E demo still blocked on a SolidWorks machine. |
@@ -754,3 +754,5 @@ Regression:
   translator tests cover command contracts. Hole Wizard, shell, and draft remain unsupported until
   their COM signatures are verified on a real SolidWorks machine. `MANIFEST_VERSION 7` /
   `ADAPTER_VERSION 0.7.0`, 155 tests pass.
+
+- 2026-12-17 - M3 guardrail closed: confirmed unsupported commands (including freeform) return `review_required` with specific findings through the command registry and MCP server; verified by `tests.test_solidworks_adapter` and full `python -m unittest discover -s tests` (215 tests, green).
