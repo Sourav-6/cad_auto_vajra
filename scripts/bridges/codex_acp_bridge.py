@@ -710,6 +710,13 @@ def _has_user_confirmation(prompt: str) -> bool:
     return any(marker in text for marker in markers)
 
 
+def _env_flag(name: str, default: str = "0") -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        raw = default
+    return str(raw).strip().lower() not in ("0", "false", "no", "off", "disable", "disabled")
+
+
 def _summary_indicates_blocker(summary_text: str) -> bool:
     if not summary_text or not summary_text.strip():
         return False

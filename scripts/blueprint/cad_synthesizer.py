@@ -781,10 +781,21 @@ def synthesize_model_for_input(prompt="", drawing_name="", custom_code=None, dra
         ]
         return steps, f"Custom Parametric Component ({l_val}x{w_val}mm)"
 
-    # 8. Universal Dynamic Blueprint Synthesizer for ANY 2D Drawing PDF:
-    # Extracts dimensions, target volume (if specified), problem numbers, and features
-    # GUARANTEES: Never falls back to a generic default block!
+    # 8. Universal dynamic fallback when no drawing analysis/preset matched.
+    # If we have no usable dimensions from prompt/text, fail clearly instead of
+    # inventing geometry from undefined variables.
+    if not any(k in dims for k in ('length_val', 'width_val', 'thick_val', 'od_val')):
+        raise ValueError(
+            "Could not determine model dimensions from the prompt/drawing text. "
+            "Provide dimensions (for example: 80x60x10 mm) or use a clearer drawing."
+        )
 
+    L = float(dims.get('length_val', dims.get('od_val', 90.0)))
+    W = float(dims.get('width_val', dims.get('od_val', 90.0)))
+    T = float(dims.get('thick_val', 12.0))
+    prob_id = None
+    target_vol = None
+    clean_stem = re.sub(r'[^A-Za-z0-9 _-]+', ' ', (all_names_str or prompt or 'custom_part')).strip() or 'custom_part'
 
     L = max(12.0, min(L, 500.0))
     W = max(10.0, min(W, 400.0))
@@ -821,9 +832,9 @@ def synthesize_model_for_input(prompt="", drawing_name="", custom_code=None, dra
     ]
 
     if prob_id:
-        title = f"SolidWorks CSWA {prob_id} Blueprint (Vol: {int(target_vol):,} mm³)" if target_vol else f"SolidWorks CSWA {prob_id} Blueprint ({L}x{W}mm)"
+        title = f"SolidWorks CSWA {prob_id} Blueprint (Vol: {int(target_vol):,} mm^3)" if target_vol else f"SolidWorks CSWA {prob_id} Blueprint ({L}x{W}mm)"
     elif target_vol:
-        title = f"Analyzed Blueprint: {clean_stem} (Vol: {int(target_vol):,} mm³)"
+        title = f"Analyzed Blueprint: {clean_stem} (Vol: {int(target_vol):,} mm^3)"
     else:
         title = f"Analyzed Blueprint: {clean_stem} ({L}x{W}x{T}mm)"
 
