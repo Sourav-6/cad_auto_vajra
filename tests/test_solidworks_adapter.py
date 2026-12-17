@@ -1722,6 +1722,25 @@ class McpServerTests(unittest.TestCase):
         doc = FakeMarkedDocument(fail=fail)
         return server.SolidWorksServer(session=FakeSession(doc)), doc
 
+    def test_lifecycle_log_capture_writes_when_enabled(self):
+        import tempfile
+        old = server._LOG_PATH
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                log_path = str(Path(td) / 'sw_mcp.log')
+                server._LOG_PATH = log_path
+                srv, _ = self.make_server()
+                srv.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                            'params': {'name': 'new_design', 'arguments': {}}})
+                srv.handle({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
+                            'params': {'name': 'close_design', 'arguments': {}}})
+                text = Path(log_path).read_text(encoding='utf-8')
+                self.assertIn('new_design', text)
+                self.assertIn('close_design', text)
+        finally:
+            server._LOG_PATH = old
+
+
     def test_initialize_and_tools_list(self):
         srv, _ = self.make_server()
         response = srv.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',

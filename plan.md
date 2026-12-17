@@ -522,9 +522,9 @@ without losing features.
 
 ### M5 — Hardening and docs
 
-- [~] Version detection, crash/hang recovery, `ExitApp()` cleanup, log capture.
+- [x] Version detection, crash/hang recovery, `ExitApp()` cleanup, log capture. (implemented without SW: status/connect version detection, STA per-call timeouts, ExitApp on adapter-launched sessions, optional `SOLIDWORKS_MCP_LOG` lifecycle logging; real-SW validation still pending)
 - [x] README: kernel table, prerequisites, env vars, runbook, known limits. (runbook includes smoke commands/exit codes; real-SW E2E still pending)
-- [x] `scripts/solidworks/smoke_solidworks.py` + full E2E demo recorded.
+- [~] `scripts/solidworks/smoke_solidworks.py` + full E2E demo recorded. (smoke script exists; full real-SW E2E demo still blocked on a SolidWorks machine)
 - [ ] Plan file closed out with results.
 
 Acceptance: docs complete; smoke and E2E reproduce on a clean machine with SolidWorks.
@@ -541,7 +541,7 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 | M3 Waves + Codex | In progress | 2026-12-17 | Registry + capability manifest done; Codex ACP + SolidWorks wired; W1a/W1b/W1c1/W1c2/W1c4 done; W1c3 best-effort; W3 sweep/loft/rib best-effort; W2 partial (revolve/combine/mirror/patterns/refs/hole/shell/draft best-effort). Unsupported-command -> review_required guardrail verified (freeform always refused) via adapter/MCP tests; full suite green (215 tests). Real SW 2026 probe passed; wave-a/wave-b smoke pass; full `--case all` blocked by dimension COM hang. Real-SW signature verification + emboss/offset-replace-split face/curves/splines remain gated. |
 | M3.5 Surface wave | Not started | — | Gated by D11/D12 |
 | M4 Assemblies / editing | Not started | — | Gated by D3 |
-| M5 Hardening / docs | In progress | 2026-12-16 | README updated with kernel table, SolidWorks prerequisites, env vars, runbook, and known limits; `SolidWorksSession.exit()`/`quit()` added to call `ExitApp()` on adapter-launched instances (no-op without COM); version detection already in `get_solidworks_status()` + `RevisionNumber` read in `connect()`; crash/hang recovery via per-call timeouts in `_StaWorker.call()`; smoke script already done. Full E2E demo still blocked on a SolidWorks machine. |
+| M5 Hardening / docs | In progress | 2026-12-17 | README updated (kernel table/prereqs/env vars/runbook/known limits). Hardening (no-SW): `ExitApp()` cleanup on adapter-launched sessions, per-call STA timeouts/crash recovery hooks, version detection in status/connect, and optional MCP lifecycle log capture via `SOLIDWORKS_MCP_LOG`. Smoke script ready. Full E2E demo still blocked on a SolidWorks machine. |
 
 State values: `Not started`, `In progress`, `Blocked`, `Done`.
 Evidence: commit hash, test output, E2E artifact path.

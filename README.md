@@ -100,6 +100,12 @@ python frontend/server.py
 | --- | --- | --- |
 | `CAD_BACKEND` | `solidcraft` | Default kernel for new sessions; per-session override is available in the UI |
 
+For SolidWorks adapter diagnostics (no secrets), you can also set:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `SOLIDWORKS_MCP_LOG` | empty | Optional path for SolidWorks MCP lifecycle log lines (connect/new/open/close). Useful when debugging adapter startup on a SolidWorks machine. |
+
 The UI's Kernel segmented control overrides the default for a given build/session. Selecting
 `kernel=solidworks` on a machine without SolidWorks gives a clear log message and a 503
 response, not a crash.
