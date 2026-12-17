@@ -65,6 +65,73 @@ python frontend/server.py
 
 The key is never written to `session.json`, `checkpoint.json`, browser storage, or logs.
 
+## CAD kernels
+
+The **Kernel** selector chooses which CAD kernel receives the agent's tool calls. Both
+kernels expose the same MCP tool names and `measure` result shape, so the engine, bridges,
+SSE stream, metrics, checkpoints, resume, stop, and validation behave identically regardless
+of kernel. SolidCraft remains the default; any request without a kernel behaves exactly as
+before.
+
+| Kernel | Backend | Artifacts | Prerequisites |
+| --- | --- | --- | --- |
+| `solidcraft` (default) | `solidcraft-cli mcp` (stdio) | `.sc` + `.step` | SolidCraft CLI installed at `C:\Program Files\SolidCraft\solidcraft-cli.exe` or on `PATH` |
+| `solidworks` | `python scripts/solidworks/solidworks_mcp_server.py --mcp` (stdio) | `.sldprt` + `.step` | SolidWorks 2026 installed and registered; `pywin32`/`win32com` importable; interactive desktop (SolidWorks cannot run headless) |
+
+### SolidWorks prerequisites
+
+- SolidWorks 2026 (target version; other versions are best-effort).
+- `pywin32` (`pip install pywin32`) so `win32com.client` can reach the SolidWorks COM API.
+- An interactive desktop session — SolidWorks requires a visible desktop and cannot run as a
+  headless service or in a CI worker without a desktop.
+- A part template accessible to the adapter (the smoke script probes template paths with
+  `--probe`).
+
+### Kernel selection
+
+Set the default kernel with the `CAD_BACKEND` environment variable before starting the server:
+
+```powershell
+$env:CAD_BACKEND = "solidworks"   # or "solidcraft" (default)
+python frontend/server.py
+```
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CAD_BACKEND` | `solidcraft` | Default kernel for new sessions; per-session override is available in the UI |
+
+The UI's Kernel segmented control overrides the default for a given build/session. Selecting
+`kernel=solidworks` on a machine without SolidWorks gives a clear log message and a 503
+response, not a crash.
+
+### SolidWorks smoke runbook (requires a SolidWorks desktop)
+
+On a machine with SolidWorks 2026 + `pywin32`, probe the adapter and run the fake-safe smoke cases:
+
+```powershell
+python scripts/solidworks/smoke_solidworks.py --probe
+python scripts/solidworks/smoke_solidworks.py --case box
+python scripts/solidworks/smoke_solidworks.py --case wave-a
+python scripts/solidworks/smoke_solidworks.py --case wave-b
+# full plate case (may hit the known dimension COM hang on some machines)
+python scripts/solidworks/smoke_solidworks.py --case all --output-dir output/smoke_solidworks
+```
+
+Exit codes: `0` pass, `2` SolidWorks/pywin32 unavailable, `1` geometry/assertion failure. A JSON report is written next to artifacts.
+
+### Known limits
+
+- SolidWorks cannot run headless; builds require a live desktop session on a machine with
+  SolidWorks installed.
+- Freeform (`form.surface`, `form.prototype.*`) is unsupported by design and always surfaces
+  as `review_required`; it is never approximated.
+- Surfaces (when the M3.5 wave lands) are reported in a separate `surfaces` list and are never
+  counted as closed solid bodies.
+- Assemblies (`.sldasm`) are scheduled for M4, not v1.
+- The parametric-plate full `--case all` smoke is currently blocked by a dimension COM hang on
+  this machine; wave-a and wave-b smoke pass.
+- Notebooks, headless CI, and cloud/3DEXPERIENCE/4D PDM integration are out of scope for v1.
+
 ## Verify
 
 ```powershell
