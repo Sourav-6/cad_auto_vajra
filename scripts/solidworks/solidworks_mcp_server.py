@@ -109,6 +109,20 @@ Verification
 def _json_text(payload: Any) -> str:
     return json.dumps(payload, ensure_ascii=False, default=str, separators=(",", ":"))
 
+_LOG_PATH = os.environ.get("SOLIDWORKS_MCP_LOG", "").strip()
+
+
+def _log(message: str) -> None:
+    line = f"[solidworks-mcp] {message}"
+    print(line, file=sys.stderr, flush=True)
+    if _LOG_PATH:
+        try:
+            Path(_LOG_PATH).parent.mkdir(parents=True, exist_ok=True)
+            with open(_LOG_PATH, "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        except Exception:
+            pass
+
 
 class SolidWorksServer:
     """Protocol-independent MCP server core (easy to unit test)."""
@@ -126,6 +140,8 @@ class SolidWorksServer:
         if self._session is None:
             factory = self._session_factory or SolidWorksSession
             self._session = factory()
+            version = getattr(self._session, "version", "") or "unknown"
+            _log(f"session ready kernel={KERNEL} adapter={ADAPTER_VERSION} solidworks={version}")
         return self._session
 
     def _new_context(self) -> CommandContext:
@@ -241,6 +257,7 @@ class SolidWorksServer:
         template = arguments.get("template")
         self._doc = session.new_part(template) if template else session.new_part()
         self._context = CommandContext(self._doc)
+        _log(f"new_design template={template or 'default'}")
         return {"ok": True, "document": getattr(self._doc, "title", ""), "kernel": KERNEL}
 
     def _tool_open(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -250,6 +267,7 @@ class SolidWorksServer:
         session = self._get_session()
         self._doc = session.open_part(path)
         self._context = CommandContext(self._doc)
+        _log(f"open path={path}")
         return {"ok": True, "document": getattr(self._doc, "title", ""), "path": path}
 
     def _tool_save(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -279,6 +297,7 @@ class SolidWorksServer:
         session.close_document()
         self._doc = None
         self._context = None
+        _log("close_design")
         return {"ok": True, "closed": True}
 
     # -- modeling tools ----------------------------------------------------
