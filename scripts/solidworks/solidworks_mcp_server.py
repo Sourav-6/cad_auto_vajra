@@ -232,6 +232,7 @@ class SolidWorksServer:
         payload = {"ok": False, "error": message}
         if review_required:
             payload["review_required"] = True
+            payload["finding"] = message
         return {"content": [{"type": "text", "text": _json_text(payload)}], "isError": True}
 
     # -- lifecycle tools ---------------------------------------------------
