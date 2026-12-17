@@ -1919,6 +1919,7 @@ class EndToEndFakeComTests(unittest.TestCase):
         self.assertTrue(payload.get('review_required'))
         self.assertIn('freeform is not supported by the SolidWorks backend',
                       payload.get('error', ''))
+        self.assertEqual(payload.get('finding'), payload.get('error'))
 
     def test_solidcraft_only_tool_is_reported_not_unknown(self):
         self.call('new_design', {})
