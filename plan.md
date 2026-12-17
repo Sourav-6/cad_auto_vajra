@@ -523,7 +523,7 @@ without losing features.
 ### M5 — Hardening and docs
 
 - [~] Version detection, crash/hang recovery, `ExitApp()` cleanup, log capture.
-- [~] README: kernel table, prerequisites, env vars, runbook, known limits.
+- [x] README: kernel table, prerequisites, env vars, runbook, known limits. (runbook includes smoke commands/exit codes; real-SW E2E still pending)
 - [x] `scripts/solidworks/smoke_solidworks.py` + full E2E demo recorded.
 - [ ] Plan file closed out with results.
 
