@@ -320,6 +320,7 @@ class SolidWorksServer:
                         "command": command_id,
                         "error": str(exc),
                         "review_required": bool(exc.review_required),
+                        **({"finding": str(exc)} if exc.review_required else {}),
                     },
                     "rolled_back": rolled_back,
                 }

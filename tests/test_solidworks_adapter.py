@@ -1788,6 +1788,7 @@ class McpServerTests(unittest.TestCase):
         self.assertFalse(payload['ok'])
         self.assertEqual(payload['failed']['index'], 1)
         self.assertTrue(payload['failed']['review_required'])
+        self.assertIn('not supported by the SolidWorks backend', payload['failed'].get('finding', ''))
         self.assertTrue(payload['rolled_back'])
         self.assertEqual(doc.rollback_to, [0])
         # The parameter added by the failed batch is rolled back with its features.
