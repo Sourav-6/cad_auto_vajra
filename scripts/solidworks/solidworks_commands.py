@@ -30,7 +30,7 @@ from solidworks_api import (
 KERNEL = "solidworks"
 
 #: Bumped whenever a command's parameters, tiers or semantics change.
-MANIFEST_VERSION = 12
+MANIFEST_VERSION = 13
 
 
 class CommandError(SolidWorksError):
@@ -327,7 +327,6 @@ _UNSUPPORTED: Dict[str, str] = {
     "surface.offset": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.extend": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.trim": "surfaces are gated on D11/D12 and scheduled for M3.5",
-    "surface.untrim": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.ruled": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.fillet": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.stitch": "surfaces are gated on D11/D12 and scheduled for M3.5",
@@ -2236,4 +2235,25 @@ def _surface_patch(context: CommandContext, params: Dict[str, Any]) -> Dict[str,
     resolution = float(params.get("resolution", 0.01))
     name = context.feature_name(params.get("name"), "Surface-Patch")
     result = context.modeller.surface_patch(resolution=resolution, name=name)
+    return result
+
+
+# --- M3.5 surface untrim (best-effort: COM call; needs a SolidWorks machine) ---
+
+@command("surface.untrim", "medium",
+         "Untrim a surface (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"face_untrim_type": "int (default 0)", "edge_untrim_type": "int (default 0)",
+                 "distance": "mm|expression (default 0)", "merge": "bool (default true)",
+                 "name": "str (optional)"},
+         required=(),
+         needs=("body",))
+def _surface_untrim(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    distance = context.length(params.get("distance", 0.0), "distance") if params.get("distance") is not None else 0.0
+    result = context.modeller.surface_untrim(
+        face_untrim_type=int(params.get("face_untrim_type", 0)),
+        edge_untrim_type=int(params.get("edge_untrim_type", 0)),
+        distance_mm=distance,
+        merge=bool(params.get("merge", True)),
+        name=context.feature_name(params.get("name"), "Surface-Untrim"),
+    )
     return result

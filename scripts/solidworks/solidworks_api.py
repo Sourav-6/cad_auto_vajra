@@ -3652,6 +3652,37 @@ class SolidWorksDocument:
         self._features.append(str(name))
         return {"feature": str(name), "resolution": float(resolution)}
 
+    def surface_untrim(self, face_untrim_type: int = 0, edge_untrim_type: int = 0,
+                       distance_mm: float = 0.0, merge: bool = True,
+                       name: str = "Surface-Untrim") -> Dict[str, Any]:
+        """Untrim a surface (best-effort COM call: InsertUntrimSurface)."""
+        self._select_last_sketch() if False else None
+        fn = getattr(self.fm, "InsertUntrimSurface", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks untrim surface is not available on this build "
+                "(InsertUntrimSurface missing)"
+            )
+        feat = None
+        try:
+            feat = fn(int(face_untrim_type), int(edge_untrim_type),
+                      mm_to_m(float(distance_mm)), bool(merge))
+        except Exception:
+            feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError("SolidWorks could not create the untrim surface")
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name)}
+
     def hole(self, plane: str, offset_mm: float, points: Sequence[Sequence[float]],
              diameter_mm: float, hole_type: str = "simple",
              depth_mm: Optional[float] = None, through_all: bool = False,

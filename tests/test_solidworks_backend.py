@@ -128,7 +128,7 @@ class SolidWorksStatusTests(unittest.TestCase):
         manifest = server.get_solidworks_status(refresh=True)['capabilities']
         self.assertTrue(manifest['available'], manifest)
         self.assertEqual(manifest['kernel'], 'solidworks')
-        self.assertEqual(manifest['manifest_version'], 12)
+        self.assertEqual(manifest['manifest_version'], 13)
         self.assertGreaterEqual(manifest['command_count'], 18)
         self.assertRegex(manifest['fingerprint'], r'^[0-9a-f]{16}$')
         self.assertIn('cheap', manifest['tiers'])
