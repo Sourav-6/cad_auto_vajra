@@ -776,7 +776,14 @@ class SolidWorksDocument:
         an integer. Try both rather than letting one version's convention
         break the adapter.
         """
-        for callout in (None, 0):
+        callouts = (None, 0)
+        try:
+            import win32com.client
+            callouts = (None, 0, win32com.client.VARIANT(
+                win32com.client.pythoncom.VT_DISPATCH, None))
+        except Exception:
+            pass
+        for callout in callouts:
             try:
                 if self.ext.SelectByID2(name, type_name, x, y, z, bool(append),
                                         int(mark), callout, int(option)):
