@@ -156,6 +156,8 @@ def analyze_drawing(query=""):
     workspace_dir = sessions._workspace_dir()
     params = urllib.parse.parse_qs(query)
     filename = params.get('filename', [''])[0]
+    job_id = str(params.get('job_id', [''])[0] or '').strip()
+    job_dir = sessions._resolve_session_dir(job_id) if job_id else None
     if not filename:
         recent_files = sorted(uploads_dir.glob('*.*'), key=lambda p: p.stat().st_mtime, reverse=True)
         recent_files = [f for f in recent_files if f.suffix.lower() in ['.pdf', '.png', '.jpg', '.jpeg', '.dxf'] and not f.name.endswith('.pdf.png')]
@@ -163,6 +165,10 @@ def analyze_drawing(query=""):
             filename = recent_files[0].name
 
     target = uploads_dir / filename
+    if not target.exists() and job_dir is not None:
+        resolved = sessions._resolve_drawing_path(filename, job_dir=job_dir)
+        if resolved is not None:
+            target = resolved
     if not target.exists():
         target = workspace_dir / filename
     if not target.exists():
@@ -173,6 +179,8 @@ def analyze_drawing(query=""):
         importlib.reload(blueprint_analyzer)
         _, text, target_vol, problem_id, callout_numbers = blueprint_analyzer.extract_drawing_data(target)
         steps, title, meta = blueprint_analyzer.analyze_and_synthesize(target)
+        if job_dir is not None and target_vol is not None:
+            sessions._write_session_meta(job_dir, target_volume_mm3=target_vol)
 
         intent = []
         for line in text.splitlines():

@@ -413,7 +413,7 @@ def _session_outputs(job_dir):
         if not path.is_file():
             continue
         lower = path.name.lower()
-        if lower == 'session.json':
+        if lower in ('session.json', 'interactions.json'):
             continue
         kind = next((ext for ext in config.SESSION_FILE_EXTS if lower.endswith(ext)), '')
         if not kind:
@@ -597,6 +597,44 @@ def _session_summary(job_dir, active_ids=frozenset()):
         if f.get('name') and f.get('size_bytes'):
             drawing_sizes[f['name']] = int(f['size_bytes'])
 
+    step_out = next((o for o in outputs if o.get('kind') in ('step', 'stp')), None)
+    sc_out = next((o for o in outputs if o.get('kind') in ('sc', 'sldprt')), None)
+    val_req = validation.get('requirements') if isinstance(validation.get('requirements'), dict) else {}
+    val_snapshot = {
+        'ok': validation.get('ok'),
+        'closed': validation.get('closed'),
+        'body_count': validation.get('body_count'),
+        'volume_mm3': validation.get('volume_mm3', meta.get('volume_mm3', checkpoint.get('volume_mm3'))),
+        'verification_skipped': bool(validation.get('verification_skipped')),
+        'review_required': bool(validation.get('review_required')),
+        'needs_input': bool(validation.get('needs_input')),
+        'findings': findings[:8],
+        'checks': [c for c in (validation.get('checks') or []) if isinstance(c, dict)][:16],
+        'requirements': {
+            'total': val_req.get('total', 0),
+            'passed': val_req.get('passed', 0),
+            'failed': val_req.get('failed', 0),
+            'unchecked': val_req.get('unchecked', 0),
+            'items': [it for it in (val_req.get('items') or []) if isinstance(it, dict)][:20],
+        },
+        'plan': [p for p in (validation.get('plan') or []) if isinstance(p, (dict, str))][:12],
+        'artifacts': {
+            **(validation.get('artifacts') if isinstance(validation.get('artifacts'), dict) else {}),
+            'sc_path': sc_out['url'] if sc_out else '',
+            'step_path': step_out['url'] if step_out else '',
+        },
+    }
+
+    target_vol = meta.get('target_volume_mm3')
+    if target_vol is None:
+        for chk in val_snapshot['checks']:
+            if chk.get('expected_mm3') is not None:
+                target_vol = chk.get('expected_mm3')
+                break
+
+    from . import history as _history_mod
+    interaction_count = len(_history_mod.load_interactions(job_dir))
+
     return {
         'id': job_dir.name,
         'name': _session_name(job_dir, checkpoint, meta),
@@ -609,13 +647,19 @@ def _session_summary(job_dir, active_ids=frozenset()):
         'reasoning': str(checkpoint.get('reasoning') or ''),
         'part_name': str(meta.get('part_name') or checkpoint.get('part_name') or ''),
         'volume_mm3': meta.get('volume_mm3', checkpoint.get('volume_mm3')),
+        'target_volume_mm3': target_vol,
         'features': meta.get('features', checkpoint.get('features')),
+        'closed': val_snapshot['closed'],
+        'body_count': val_snapshot['body_count'],
         'resumable': bool(checkpoint) and status in ('stopped', 'failed', 'timed_out', 'review_required'),
         'needs_input': needs_input,
         'clarification': clarification,
         'review_summary': review_summary[:1000],
         'review_items': review_items[:10],
         'findings': findings[:6],
+        'validation': val_snapshot,
+        'sc_url': sc_out['url'] if sc_out else '',
+        'step_url': step_out['url'] if step_out else '',
         'partial': bool(checkpoint.get('partial_sc_path') and Path(checkpoint['partial_sc_path']).is_file()),
         'failure_reason': str(checkpoint.get('failure_reason') or ''),
         'updated_at': updated_at,
@@ -627,6 +671,7 @@ def _session_summary(job_dir, active_ids=frozenset()):
         'completed_outputs': checkpoint.get('completed_outputs') or [],
         'preview_url': preview_url,
         'has_checkpoint': bool(checkpoint),
+        'interaction_count': interaction_count,
     }
 
 
@@ -717,7 +762,29 @@ def approve_session(job_id):
             cp_path.write_text(json.dumps(cp, indent=2, ensure_ascii=False), encoding='utf-8')
         except Exception:
             pass
-    return 200, {'ok': True, 'job_id': job_id, 'status': 'completed', 'session': _session_summary(target)}
+    from . import history as _history_mod
+    summary = _session_summary(target)
+    _history_mod.append_interaction(
+        target,
+        'review_approved',
+        engine=summary.get('engine', ''),
+        model=summary.get('model', ''),
+        status='completed',
+        title='Approved model review & marked Completed',
+        metrics={
+            k: v
+            for k, v in (
+                ('volume_mm3', summary.get('volume_mm3')),
+                ('target_volume_mm3', summary.get('target_volume_mm3')),
+                ('closed', summary.get('closed')),
+                ('body_count', summary.get('body_count')),
+                ('features', summary.get('features')),
+            )
+            if v is not None
+        } or None,
+    )
+    summary['interaction_count'] = len(_history_mod.load_interactions(target))
+    return 200, {'ok': True, 'job_id': job_id, 'status': 'completed', 'session': summary}
 
 
 def resumable_jobs_payload():
