@@ -513,11 +513,8 @@ volume within 2% of the reference; review-required path exercised (freeform).
 Acceptance: a benchmark surface part knits to a closed solid and measures within 2% of the
 reference; a surface-only body reports area, not volume, and validation passes with it flagged.
 
-Checkpoint 2026-12-18.02 (this round): M3.5 was handled by scope clarification only. No new
-usable surface command was added. All surface commands still return `review_required` because
-they are gated by D11/D12 and need live SolidWorks COM signatures; `list_commands` /
-`describe_command` and the SolidWorks skill still do not list surface commands as usable.
-Suite is 216 tests, OK.
+Checkpoint 2026-12-18.03 (this round): M3.5 still scope clarified only. No usable surface
+command was added. Surface commands still return `review_required`. Suite is 216 tests, OK.
 ### M4 — Assemblies and editing
 
 Gate: D3 (assemblies are needed) and D2 (`.sldasm` artifact) confirmed.
@@ -541,6 +538,11 @@ Checkpoint 2026-12-18.02 (this round): M4 was handled by scope clarification onl
 assembly/mate/editing/screenshot command was added. COM-gated M4 items still need a live
 SolidWorks desktop session from here; `list_commands`/`describe_command` and the skill text
 still do not list them as usable. Suite is 216 tests, OK.
+
+Checkpoint 2026-12-18.01 (previous round): M4 scope clarified to non-COM only; COM-gated
+assembly/mate/editing/screenshot work remains open until a live SolidWorks desktop is usable from
+here; registry and `list_commands`/`describe_command` surfaces were reviewed so those paths do
+not become usable. Suite is 216 tests, OK.
 ### M5 — Hardening and docs
 
 - [x] Version detection, crash/hang recovery, `ExitApp()` cleanup, log capture. (status/connect version detection, STA per-call timeouts, ExitApp on adapter-launched sessions, optional `SOLIDWORKS_MCP_LOG` lifecycle logging; real-SW probe and smoke verified 2026-12-18)
