@@ -513,6 +513,8 @@ volume within 2% of the reference; review-required path exercised (freeform).
 - [ ] `surface.stitch` + `surface.thicken` first: a knit-and-thicken path that ends in a closed
       solid with a measurable volume.
 - [x] `surface.extrude` (FeatureExtruRefSurface) and `surface.revolve` (InsertRevolvedRefSurface) implemented and verified (surface body reported separately, D11).
+- [ ] `surface.stitch` (InsertSewRefSurface): needs body selection plumbing; blocked on this build.
+- [ ] `surface.thicken` (FeatureBossThicken): returns None on this build; blocked.
 - [ ] planar (`surface.patch`), offset, extend, trim, fillet, delete/replace face.
 - [ ] `surface.sweep` / `surface.loft` / `surface.boundary`, `surface.untrim` / `surface.ruled`
       last.
