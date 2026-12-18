@@ -30,7 +30,7 @@ from solidworks_api import (
 KERNEL = "solidworks"
 
 #: Bumped whenever a command's parameters, tiers or semantics change.
-MANIFEST_VERSION = 14
+MANIFEST_VERSION = 15
 
 
 class CommandError(SolidWorksError):
@@ -321,7 +321,6 @@ _UNSUPPORTED: Dict[str, str] = {
     "sketch.arc.tangent": "tangent and multi-tangent arcs are scheduled for W2",
     "sketch.circle.two_tangent": "tangent circles are scheduled for W2",
     "sketch.circle.three_tangent": "tangent circles are scheduled for W2",
-    "surface.sweep": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.loft": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.boundary": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.offset": "surfaces are gated on D11/D12 and scheduled for M3.5",
@@ -2280,5 +2279,23 @@ def _surface_ruled(context: CommandContext, params: Dict[str, Any]) -> Dict[str,
         trim_and_sew=bool(params.get("trim_and_sew", False)),
         angle_deg=context.angle(params.get("angle", 0.0), "angle"),
         name=context.feature_name(params.get("name"), "Surface-Ruled"),
+    )
+    return result
+
+
+# --- M3.5 surface sweep (best-effort: COM call; needs a SolidWorks machine) ---
+
+@command("surface.sweep", "medium",
+         "Sweep a profile sketch into a surface (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"profile": "finished sketch name", "path": "sketch name or edge reference",
+                 "name": "str (optional)"},
+         required=("profile", "path"),
+         needs=("body",))
+def _surface_sweep(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    profile = _required(params, "profile")
+    path = _required(params, "path")
+    result = context.modeller.surface_sweep(
+        profile_sketch=str(profile), path=path,
+        name=context.feature_name(params.get("name"), "Surface-Sweep"),
     )
     return result

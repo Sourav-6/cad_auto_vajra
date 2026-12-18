@@ -3725,6 +3725,45 @@ class SolidWorksDocument:
         self._features.append(str(name))
         return {"feature": str(name), "length_mm": float(length_mm)}
 
+    def surface_sweep(self, profile_sketch: str, path: Any, name: str = "Surface-Sweep") -> Dict[str, Any]:
+        """Sweep a profile sketch into a surface (best-effort COM call)."""
+        self.clear_selection()
+        try:
+            self._select_feature_by_name(str(profile_sketch), False, 0, "SKETCH")
+        except Exception:
+            raise SolidWorksError(f"cannot select profile sketch {profile_sketch!r}")
+        try:
+            if isinstance(path, str):
+                self.ext.SelectByID2(str(path), "SKETCH", 0, 0, 0, True, 2, None, 0)
+            else:
+                raise SolidWorksError(f"unsupported sweep path type: {type(path).__name__}")
+        except Exception as exc:
+            raise SolidWorksError(f"cannot select sweep path: {exc}") from exc
+        fn = getattr(self.fm, "InsertSweepSurface", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks sweep surface is not available on this build "
+                "(InsertSweepSurface missing)"
+            )
+        feat = None
+        try:
+            feat = fn(False, 0, False, False, 0, 0, False)
+        except Exception:
+            feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError("SolidWorks could not create the sweep surface")
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "profile": str(profile_sketch)}
+
     def hole(self, plane: str, offset_mm: float, points: Sequence[Sequence[float]],
              diameter_mm: float, hole_type: str = "simple",
              depth_mm: Optional[float] = None, through_all: bool = False,
