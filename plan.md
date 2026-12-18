@@ -497,11 +497,20 @@ equire_fully_constrained to fail when the sketch is not dof 0.
 Acceptance: benchmark parts from `PracticeSolids` (section 8.6) build with labeled dimensions;
 volume within 2% of the reference; review-required path exercised (freeform).
 
-### M3.5 — Surface wave (gated)
-
-- [x] Resolve D11 (surface verification) and D12 (surfacing intent): surfaces reported
-      separately and never counted closed; the agent models surfaces from drawings.
-- [ ] `surface.stitch` + `surface.thicken` first: a knit-and-thicken path that ends in a closed
+### M3.5 — Surface wave (gated)
+
+- [x] Resolve D11 (surface verification) and D12 (surfacing intent): surfaces reported
+      separately and never counted closed; the agent models surfaces from drawings.
+- [x] COM probe: surface methods available on FeatureManager: FeatureBossThicken,
+      FeatureCutThicken, InsertFillSurface, InsertSweepSurface, InsertRevolvedRefSurface,
+      InsertCutSurface, InsertFlattenSurface, InsertSewRefSurface, InsertUntrimSurface,
+      InsertRuledSurfaceFromEdge, InsertMultiFaceDraft, PreTrimSurface, PostTrimSurface,
+      SolidForTrim, InsertRib. Basic methods (InsertSurface, InsertThicken, InsertShell,
+      InsertDraft, InsertExtrudedSurface, InsertPlanarSurface, InsertOffsetSurface,
+      InsertExtendSurface, InsertTrimSurface, InsertRuledSurface, InsertKnitSurface,
+      InsertThickenSurface, InsertBoundaryFill, InsertLoftFeatures, InsertSweepFeature)
+      are NOT available on this build's FeatureManager.
+- [ ] `surface.stitch` + `surface.thicken` first: a knit-and-thicken path that ends in a closed
       solid with a measurable volume.
 - [ ] `surface.extrude` / `surface.revolve`, planar (`surface.patch`), offset, extend, trim,
       fillet, delete/replace face.
