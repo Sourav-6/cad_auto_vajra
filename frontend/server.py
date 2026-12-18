@@ -35,8 +35,6 @@ from studio.config import (  # noqa: E402
     WORKSPACE_DIR,
     _load_dotenv_file,
     api_agent_bridge,
-    
-    build_full_model,
     cad_synthesizer,
     codex_acp_bridge,
     pdf_cad,
