@@ -1,6 +1,6 @@
 # Plan — SolidWorks CAD backend for CAD Studio (Approach B)
 
-Status: Design approved; M2 adapter core scaffolded (fake-COM green, real COM smoke pending a SolidWorks machine)
+Status: Design approved; M2 adapter core real-COM smoke verified on SolidWorks 2026; M3 waves in progress; M3.5/M4 not started; M5 hardening/docs in progress
 Created: 2026-12-08
 Branch: `feat/solidworks` (from `feat/api` at `eec1584`)
 Baseline commit: `381e4e2` (merge of `sfeatures` into `feat/api`)
@@ -391,7 +391,9 @@ real-COM run. `B4` is the M2 plate-equivalent gate; the others join at their wav
 - [ ] Frequency weighting: which listed tools are needed per drawing vs manual repair.
 - [x] Record baseline: `eec1584` (M1 kernel plumbing), 45 tests passing; API + SolidCraft E2E
       baseline = 40×30×20 box, 24,000 mm3, 1 closed body (`381e4e2` evidence).
-- [ ] Confirm SolidWorks 2026 version string and template paths (MMGS part template).
+- [x] Confirm SolidWorks 2026 version string and template paths (MMGS part template).
+  Probe 2026-12-18: SolidWorks 34.4.1 (2026), default template
+  `C:\ProgramData\SolidWorks\SOLIDWORKS 2026\templates\Part.prtdot`.
 - [x] Probe this machine (2026-12-10): `python` 3.14.7; `pywin32`/`win32com` now importable;
       no SolidWorks install/registry detected. COM attach and real-SW smoke must run on a
       SolidWorks desktop machine.
@@ -430,7 +432,8 @@ Acceptance: default requests are unchanged; all existing tests pass; selecting
   1 closed body, `.sldprt` and `.step` paths returned.
 - [x] `scripts/solidworks/smoke_solidworks.py`: box round-trip plus the drilled/filleted plate, with
   explicit volume, hole-radius and artifact checks (CLI wiring covered by tests; run pending).
-- [ ] Real COM smoke on a SolidWorks machine (blocked on hardware).
+- [x] Real COM smoke on a SolidWorks machine (2026-12-18: SolidWorks 34.4.1; `--case all`,
+  wave-a and wave-b pass; artifacts under `output/smoke_sw_verify_*`).
 
 Scaffolding note (2026-12-09): start with contract/registry/fake-COM layer so tests run
 without SolidWorks or `pywin32`. Real COM attach/smoke is blocked on a SolidWorks desktop
@@ -522,9 +525,9 @@ without losing features.
 
 ### M5 — Hardening and docs
 
-- [x] Version detection, crash/hang recovery, `ExitApp()` cleanup, log capture. (implemented without SW: status/connect version detection, STA per-call timeouts, ExitApp on adapter-launched sessions, optional `SOLIDWORKS_MCP_LOG` lifecycle logging; real-SW validation still pending)
+- [x] Version detection, crash/hang recovery, `ExitApp()` cleanup, log capture. (status/connect version detection, STA per-call timeouts, ExitApp on adapter-launched sessions, optional `SOLIDWORKS_MCP_LOG` lifecycle logging; real-SW probe and smoke verified 2026-12-18)
 - [x] README: kernel table, prerequisites, env vars, runbook, known limits. (runbook includes smoke commands/exit codes; real-SW E2E still pending)
-- [~] `scripts/solidworks/smoke_solidworks.py` + full E2E demo recorded. (smoke script exists; full real-SW E2E demo still blocked on a SolidWorks machine)
+- [~] `scripts/solidworks/smoke_solidworks.py` + full E2E demo recorded. (smoke verified on SolidWorks 2026 2026-12-18: `--case all`, wave-a, wave-b pass; full studio E2E demo still pending)
 - [ ] Plan file closed out with results.
 
 Acceptance: docs complete; smoke and E2E reproduce on a clean machine with SolidWorks.
@@ -537,11 +540,11 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 |---|---|---|---|
 | M0 Baseline | Done | 2026-12-10 | D1–D6/D11/D12 decided; 8 benchmarks selected with volumes; pywin32 present, SolidWorks not installed here |
 | M1 Kernel plumbing | Done | 2026-12-09 | `376cf64`; 45 tests pass; solidworks-without-adapter verified clear error |
-| M2 Adapter core | In progress | 2026-12-10 | `ea57918`, `495ca51`, `cfb4bb8`, `2bed3ef`, `fd243d1`: adapter, translator, MCP server, backend-aware bridge/UI, SelectByRay picks, smoke script, fake-COM tests (96 pass); real COM smoke pending SolidWorks machine |
-| M3 Waves + Codex | In progress | 2026-12-17 | Registry + capability manifest done; Codex ACP + SolidWorks wired; W1a/W1b/W1c1/W1c2/W1c4 done; W1c3 best-effort; W3 sweep/loft/rib best-effort; W2 partial (revolve/combine/mirror/patterns/refs/hole/shell/draft best-effort). Unsupported-command -> review_required guardrail verified (freeform always refused) via adapter/MCP tests; full suite green (215 tests). Real SW 2026 probe passed; wave-a/wave-b smoke pass; full `--case all` blocked by dimension COM hang. Real-SW signature verification + emboss/offset-replace-split face/curves/splines remain gated. |
+| M2 Adapter core | Done | 2026-12-18 | Adapter, translator, MCP server, backend-aware bridge/UI, SelectByRay/SelectByID2 fallbacks and smoke script; real COM smoke verified on SolidWorks 34.4.1 (2026): `--case all` 23,309.8 mm3, wave-a 23,485.0 mm3, wave-b 38,038.2 mm3 under `output/smoke_sw_verify_*`; 216 tests pass |
+| M3 Waves + Codex | In progress | 2026-12-18 | Registry + capability manifest done; Codex ACP + SolidWorks wired; W1a/W1b/W1c1/W1c2/W1c4 done; W1c3 best-effort; W3 sweep/loft/rib best-effort; W2 partial (revolve/combine/mirror/patterns/refs/hole/shell/draft best-effort). Unsupported-command -> review_required guardrail verified; full suite green (216 tests); real SW 2026 COM hardening; `--case all`, wave-a, wave-b smoke pass (`output/smoke_sw_verify_*`). Real-SW signature verification + emboss/offset-replace-split face/curves/splines remain gated. |
 | M3.5 Surface wave | Not started | — | Gated by D11/D12 |
 | M4 Assemblies / editing | Not started | — | Gated by D3 |
-| M5 Hardening / docs | In progress | 2026-12-17 | README updated (kernel table/prereqs/env vars/runbook/known limits). Hardening (no-SW): `ExitApp()` cleanup on adapter-launched sessions, per-call STA timeouts/crash recovery hooks, version detection in status/connect, and optional MCP lifecycle log capture via `SOLIDWORKS_MCP_LOG`. Smoke script ready. Full E2E demo still blocked on a SolidWorks machine. |
+| M5 Hardening / docs | In progress | 2026-12-18 | README updated (kernel table/prereqs/env vars/runbook/known limits); ExitApp cleanup, STA timeouts/crash hooks, version detection, SOLIDWORKS_MCP_LOG capture; smoke verified on real SolidWorks 2026 (`--case all`, wave-a, wave-b). Full studio E2E demo and plan closeout still pending. |
 
 State values: `Not started`, `In progress`, `Blocked`, `Done`.
 Evidence: commit hash, test output, E2E artifact path.
@@ -550,7 +553,7 @@ Evidence: commit hash, test output, E2E artifact path.
 
 | Tier | Planned commands | State | Evidence |
 |---|---|---|---|
-| Cheap (W1-W2) | sketch suite, cut/join extrude variants, revolve, chamfer, shell, patterns, mirror, draft, combine intersect, reference geometry, sketch relations | In progress | W1 done except W1c3 (best-effort offset/project/trim/fillet/chamfer implemented, real-SW signatures gated). W2 partial: revolve/combine/feature-mirror/rectangular+circular patterns/plane-offset+axis+point refs translated with fake-COM tests (166 tests). Hole/shell/draft and real-SW signature verification pending. |
+| Cheap (W1-W2) | sketch suite, cut/join extrude variants, revolve, chamfer, shell, patterns, mirror, draft, combine intersect, reference geometry, sketch relations | In progress | W1 done except W1c3 (best-effort offset/project/trim/fillet/chamfer implemented, real-SW signatures gated). W2 partial: revolve/combine/feature-mirror/rectangular+circular patterns/plane-offset+axis+point refs translated with fake-COM tests (216 tests). Hole/shell/draft and real-SW signature verification pending. |
 | Medium (W3) | sweep, loft, rib | In progress | `solid.sweep`/`solid.loft`/`solid.rib` registered as medium-tier best-effort COM-only commands; raise `UnsupportedCommand` + `review_required` without real COM (fake-COM batch rollback works). Real-SW signature verification + emboss/offset-replace-split face/curves/splines pending. |
 | Medium (W2b) | hole wizard (simple/counterbore/clearance) | In progress | `solid.hole` registered as medium-tier best-effort command; simple/counterbore/clearance via circle + cut extrude; countersink needs real SW Hole Wizard. |
 | Cheap (W2b) | shell | In progress | `solid.shell` registered as cheap-tier best-effort command; COM shell/thicken call only, raises `UnsupportedCommand` without COM. |
@@ -756,3 +759,5 @@ Regression:
   `ADAPTER_VERSION 0.7.0`, 155 tests pass.
 
 - 2026-12-17 - M3 guardrail closed: confirmed unsupported commands (including freeform) return `review_required` with specific findings through the command registry and MCP server; verified by `tests.test_solidworks_adapter` and full `python -m unittest discover -s tests` (215 tests, green).
+
+- 2026-12-18 - Real SolidWorks 2026 verification + cleanup: restored the `tests/` suite removed by the cleanup commit `c0f5b5f` (216 tests pass); probed SolidWorks 34.4.1 (2026) with default template `C:\ProgramData\SolidWorks\SOLIDWORKS 2026\templates\Part.prtdot`; verified `--case all` (box 24,000 mm3, drilled plate 23,321.4 mm3, filleted plate 23,309.8 mm3), wave-a (23,485.0 mm3) and wave-b (38,038.2 mm3) under `output/smoke_sw_verify_*`; synced README known limits and this tracker. M2 real COM smoke is complete; M3 best-effort verification, M3.5 surfaces, M4 assemblies, and the full studio E2E closeout remain open.

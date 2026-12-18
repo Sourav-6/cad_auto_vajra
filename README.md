@@ -134,8 +134,11 @@ Exit codes: `0` pass, `2` SolidWorks/pywin32 unavailable, `1` geometry/assertion
 - Surfaces (when the M3.5 wave lands) are reported in a separate `surfaces` list and are never
   counted as closed solid bodies.
 - Assemblies (`.sldasm`) are scheduled for M4, not v1.
-- The parametric-plate full `--case all` smoke is currently blocked by a dimension COM hang on
-  this machine; wave-a and wave-b smoke pass.
+- Real SolidWorks 2026 smoke verified (34.4.1): `--case all`, wave-a, and wave-b pass
+  (`output/smoke_sw_verify_*`).
+- Best-effort commands (W1c3 sketch offset/project/trim/fillet/chamfer, W2b Hole Wizard
+  countersink/shell/draft, W3 sweep/loft/rib) still need real-SW signature verification;
+  emboss, offset/replace/split face, and curves/splines are not implemented yet.
 - Notebooks, headless CI, and cloud/3DEXPERIENCE/4D PDM integration are out of scope for v1.
 
 ## Verify
