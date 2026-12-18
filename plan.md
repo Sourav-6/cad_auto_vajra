@@ -528,6 +528,8 @@ Gate: D3 (assemblies are needed) and D2 (`.sldasm` artifact) confirmed.
 - [x] Interactive-only paths (add component, mates, screenshot, picture compare, parameter/timeline
       rebuild, Blueprint + SolidWorks) are marked out of reach for this session; the registry and
       `list_commands`/`describe_command` surfaces do not list them as usable commands.
+- [x] M4 was unblocked this round only for non-COM documentation/scope reconciliation. Live COM
+      assembly/mate/editing/screenshot work still needs a live SolidWorks desktop session from here.
 - [ ] Assembly template, `AddComponent5`, mates, `.sldasm` save/export.
 - [ ] `parameters.change` / `timeline.edit` rebuild without topology loss.
 - [ ] `screenshot` / `compare_picture`.
