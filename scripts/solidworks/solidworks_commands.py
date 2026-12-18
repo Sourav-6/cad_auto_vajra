@@ -30,7 +30,7 @@ from solidworks_api import (
 KERNEL = "solidworks"
 
 #: Bumped whenever a command's parameters, tiers or semantics change.
-MANIFEST_VERSION = 15
+MANIFEST_VERSION = 16
 
 
 class CommandError(SolidWorksError):
@@ -325,7 +325,6 @@ _UNSUPPORTED: Dict[str, str] = {
     "surface.boundary": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.offset": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.extend": "surfaces are gated on D11/D12 and scheduled for M3.5",
-    "surface.trim": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.fillet": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.stitch": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.thicken": "surfaces are gated on D11/D12 and scheduled for M3.5",
@@ -2297,5 +2296,26 @@ def _surface_sweep(context: CommandContext, params: Dict[str, Any]) -> Dict[str,
     result = context.modeller.surface_sweep(
         profile_sketch=str(profile), path=path,
         name=context.feature_name(params.get("name"), "Surface-Sweep"),
+    )
+    return result
+
+
+# --- M3.5 surface trim (best-effort: COM call; needs a SolidWorks machine) ---
+
+@command("surface.trim", "medium",
+         "Trim surfaces (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"mutual": "bool (default true)", "split_system": "bool (default true)",
+                 "split_linear": "bool (default false)", "remove_picked": "bool (default false)",
+                 "sew": "bool (default true)", "name": "str (optional)"},
+         required=(),
+         needs=("body",))
+def _surface_trim(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    result = context.modeller.surface_trim(
+        mutual=bool(params.get("mutual", True)),
+        split_system=bool(params.get("split_system", True)),
+        split_linear=bool(params.get("split_linear", False)),
+        remove_picked=bool(params.get("remove_picked", False)),
+        sew=bool(params.get("sew", True)),
+        name=context.feature_name(params.get("name"), "Surface-Trim"),
     )
     return result

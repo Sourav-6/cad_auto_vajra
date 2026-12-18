@@ -3764,6 +3764,66 @@ class SolidWorksDocument:
         self._features.append(str(name))
         return {"feature": str(name), "profile": str(profile_sketch)}
 
+    def surface_flatten(self, accuracy_factor: float = 1.0,
+                        name: str = "Surface-Flatten") -> Dict[str, Any]:
+        """Flatten a surface (best-effort COM call: InsertFlattenSurface)."""
+        fn = getattr(self.fm, "InsertFlattenSurface", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks flatten surface is not available on this build "
+                "(InsertFlattenSurface missing)"
+            )
+        feat = None
+        try:
+            feat = fn(float(accuracy_factor))
+        except Exception:
+            feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError("SolidWorks could not create the flatten surface")
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "accuracy_factor": float(accuracy_factor)}
+
+    def surface_trim(self, mutual: bool = True, split_system: bool = True,
+                     split_linear: bool = False, remove_picked: bool = False,
+                     sew: bool = True, name: str = "Surface-Trim") -> Dict[str, Any]:
+        """Trim surfaces (best-effort COM call: PreTrimSurface + PostTrimSurface)."""
+        pre = getattr(self.fm, "PreTrimSurface", None)
+        post = getattr(self.fm, "PostTrimSurface", None)
+        if pre is None or post is None:
+            raise UnsupportedGeometry(
+                "SolidWorks trim surface is not available on this build "
+                "(PreTrimSurface/PostTrimSurface missing)"
+            )
+        try:
+            pre(bool(mutual), bool(split_system), bool(split_linear), bool(remove_picked))
+        except Exception as exc:
+            raise SolidWorksError(f"PreTrimSurface failed: {exc}") from exc
+        try:
+            post(bool(sew))
+        except Exception as exc:
+            raise SolidWorksError(f"PostTrimSurface failed: {exc}") from exc
+        feat = None
+        try:
+            feat = self.doc.FeatureByPositionReverse(0)
+        except Exception:
+            feat = None
+        if feat is not None:
+            try:
+                feat.Name = name
+            except Exception:
+                pass
+            self._features.append(str(name))
+        return {"feature": str(name)}
+
     def hole(self, plane: str, offset_mm: float, points: Sequence[Sequence[float]],
              diameter_mm: float, hole_type: str = "simple",
              depth_mm: Optional[float] = None, through_all: bool = False,
