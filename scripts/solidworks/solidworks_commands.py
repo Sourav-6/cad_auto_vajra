@@ -30,7 +30,7 @@ from solidworks_api import (
 KERNEL = "solidworks"
 
 #: Bumped whenever a command's parameters, tiers or semantics change.
-MANIFEST_VERSION = 10
+MANIFEST_VERSION = 11
 
 
 class CommandError(SolidWorksError):
@@ -2208,4 +2208,19 @@ def _surface_revolve(context: CommandContext, params: Dict[str, Any]) -> Dict[st
     name = context.feature_name(params.get("name"), "Surface-Revolve")
     result = context.modeller.surface_revolve(angle, name)
     result.setdefault("angle_deg", angle)
+    return result
+
+
+# --- M4 timeline (best-effort: COM roll call; needs a SolidWorks machine) ---
+
+@command("timeline.roll_to", "medium",
+         "Roll the feature tree to a named feature (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"feature": "feature name", "location": "int (default 2)",
+                 "name": "str (optional)"},
+         required=("feature",),
+         needs=("body",))
+def _timeline_roll_to(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    feature = _required(params, "feature")
+    location = int(params.get("location", 2))
+    result = context.modeller.roll_to(feature=str(feature), location=location)
     return result

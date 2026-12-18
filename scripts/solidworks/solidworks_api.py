@@ -4877,5 +4877,31 @@ class SolidWorksDocument:
         if self.feature_count() > max(0, int(count)):
             raise SolidWorksError("rollback did not reach the requested feature count")
 
+    def roll_to(self, feature: Any, location: int = 2) -> Dict[str, Any]:
+        """Roll the feature tree to a named feature (best-effort COM call: EditRollback).
+
+        *feature* is a feature name (str) or a feature object.
+        *location* selects the rollback target (default 2 = roll to feature).
+        """
+        feat_obj = feature
+        if isinstance(feature, str):
+            try:
+                feat_obj = self.doc.FeatureByName(str(feature))
+            except Exception as exc:
+                raise SolidWorksError(f"could not find feature {feature!r}: {exc}") from exc
+        if feat_obj is None:
+            raise SolidWorksError(f"feature {feature!r} not found")
+        fn = getattr(self.fm, "EditRollback", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks timeline roll is not available on this build "
+                "(EditRollback missing)"
+            )
+        try:
+            fn(int(location), feat_obj)
+        except Exception as exc:
+            raise SolidWorksError(f"could not roll to feature: {exc}") from exc
+        return {"feature": str(feature), "location": int(location)}
+
 
 
