@@ -894,6 +894,21 @@
   flex-shrink: 0;
 }
 
+.chat-composer[hidden],
+.chat-locked-bar[hidden] {
+  display: none !important;
+}
+
+.chat-locked-bar {
+  border-top: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--ink-muted);
+  padding: 7px 12px;
+  font-size: 10.5px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
 .chat-composer-head {
   display: flex;
   align-items: center;

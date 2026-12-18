@@ -260,8 +260,11 @@ export function setMeasurementTableSearch(query) {
 }
 
 export function syncChatComposerState() {
+  const composerEl = document.getElementById('railChatComposer');
+  const lockedEl = document.getElementById('chatLockedBanner');
   const ctxEl = document.getElementById('chatComposerContext');
   const sendBtn = document.getElementById('btnChatSend');
+  const copyBtn = document.getElementById('btnChatCopySpecs');
   const popBtn = document.getElementById('btnChatPopoutClarify');
   const sugBtn = document.getElementById('btnChatUseSuggested');
   const hintEl = document.getElementById('chatComposerHint');
@@ -271,31 +274,39 @@ export function syncChatComposerState() {
   const session = getSession(state.historyJobId || state.activeSessionId);
   const canResume = Boolean(session && session.resumable);
 
+  if (composerEl) composerEl.hidden = !activeClarify;
+  if (lockedEl) lockedEl.hidden = activeClarify;
+
+  if (inputEl) {
+    inputEl.disabled = !activeClarify;
+    inputEl.readOnly = !activeClarify;
+    if (!activeClarify) {
+      inputEl.value = '';
+    } else if (!inputEl.value.trim()) {
+      const draft = studioActions.getClarificationDraft?.();
+      if (draft && draft.text && document.activeElement !== inputEl) {
+        inputEl.value = draft.text;
+      }
+    }
+  }
   if (ctxEl) {
-    ctxEl.textContent = activeClarify ? 'Needs Clarification — Confirm to Resume' : 'Prompt & Notes';
+    ctxEl.textContent = 'Needs Clarification — Confirm to Resume';
     ctxEl.classList.toggle('is-warn', activeClarify);
   }
   if (popBtn) popBtn.hidden = !activeClarify;
   if (sugBtn) sugBtn.hidden = !activeClarify;
+  if (copyBtn) copyBtn.disabled = !activeClarify;
   if (sendBtn) {
-    sendBtn.textContent = activeClarify
-      ? (canResume ? 'Apply & Resume' : 'Apply & Build')
-      : 'Send & Build';
+    sendBtn.disabled = !activeClarify;
+    sendBtn.textContent = canResume ? 'Apply & Resume' : 'Apply & Build';
   }
   if (hintEl) {
-    hintEl.textContent = activeClarify
-      ? 'Fill inline table or edit reply below, then Apply & Resume'
-      : 'Ctrl+Enter sends prompt & runs build';
-  }
-  if (inputEl && activeClarify && !inputEl.value.trim()) {
-    const draft = studioActions.getClarificationDraft?.();
-    if (draft && draft.text && document.activeElement !== inputEl) {
-      inputEl.value = draft.text;
-    }
+    hintEl.textContent = 'Fill inline table or edit reply below, then Apply & Resume (Ctrl+Enter)';
   }
 }
 
 export function fillSuggestedChatReply() {
+  if (!isClarificationActiveForRail()) return;
   const inputEl = document.getElementById('railChatInput');
   const draft = studioActions.getClarificationDraft?.();
   const text = (draft && (draft.suggested || draft.text)) || '';
@@ -331,52 +342,19 @@ export async function submitChatComposer(andContinue = true) {
   const text = inputEl ? inputEl.value.trim() : '';
   const activeClarify = isClarificationActiveForRail();
 
-  if (activeClarify && studioActions.applyClarificationFromChat) {
-    const inlineEntries = readInlineChatReviewEntries();
-    studioActions.applyClarificationFromChat({
-      text,
-      tableEntries: inlineEntries,
-      andContinue,
-    });
-    if (inputEl) inputEl.value = '';
-    syncChatComposerState();
+  if (!activeClarify || !studioActions.applyClarificationFromChat) {
+    showToast('Chat reply is only enabled when a clarification doubt appears.', 'info', 2200);
     return;
   }
 
-  if (!text) {
-    showToast('Type a prompt or confirmation message first.', 'warning', 2200);
-    inputEl?.focus();
-    return;
-  }
-
-  const promptEl = document.getElementById('designPrompt');
-  if (promptEl) {
-    const cur = promptEl.value.trim();
-    promptEl.value = cur ? `${cur}\n${text}` : text;
-  }
-
-  const jobId = String(state.activeSessionId || state.pendingSessionId || state.lastResumableJobId || '').trim();
-  if (jobId) {
-    await recordClarificationAction({
-      jobId,
-      action: 'chat',
-      doubtText: '',
-      tableResponses: [],
-      responseText: text,
-      title: 'User prompt message',
-    });
-  }
+  const inlineEntries = readInlineChatReviewEntries();
+  studioActions.applyClarificationFromChat({
+    text,
+    tableEntries: inlineEntries,
+    andContinue,
+  });
   if (inputEl) inputEl.value = '';
-  if (!andContinue) {
-    studioActions.switchInspectorTab?.('specs');
-    showToast('Added note to Specifications & chat timeline', 'success', 2200);
-    return;
-  }
-  if (!state.activeBuildId) {
-    const session = getSession(state.activeSessionId);
-    if (session && session.resumable) studioActions.resumeActiveSession?.();
-    else studioActions.triggerBuild?.();
-  }
+  syncChatComposerState();
 }
 
 function renderVolumeBarSvg(targetVol, measuredVol, errPct) {
@@ -1063,11 +1041,11 @@ export function reuseHistoryResponse(eventId) {
   const text = eventCopyableText(ev);
   if (!text) return;
   const chatInput = document.getElementById('railChatInput');
-  if (state.historyRailOpen && !state.historyAnalyticsOpen && chatInput) {
+  if (state.historyRailOpen && !state.historyAnalyticsOpen && isClarificationActiveForRail() && chatInput) {
     const cur = chatInput.value.trim();
     chatInput.value = cur ? `${cur}\n\n${text}` : text;
     chatInput.focus();
-    showToast('Loaded text into chat composer', 'success', 2200);
+    showToast('Loaded text into clarification reply', 'success', 2200);
     return;
   }
   const promptEl = document.getElementById('designPrompt');
@@ -1226,6 +1204,7 @@ export function initHistoryRail() {
     });
     chatInput.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        if (!isClarificationActiveForRail()) return;
         e.preventDefault();
         submitChatComposer(true);
       }

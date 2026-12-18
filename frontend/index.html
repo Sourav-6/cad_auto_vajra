@@ -17,12 +17,12 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./css/tokens.css?v=20261218d">
-  <link rel="stylesheet" href="./css/buttons.css?v=20261218d">
-  <link rel="stylesheet" href="./css/layout.css?v=20261218d">
-  <link rel="stylesheet" href="./css/viewport.css?v=20261218d">
-  <link rel="stylesheet" href="./css/components.css?v=20261218d">
-  <link rel="stylesheet" href="./css/history_rail.css?v=20261218d">
+  <link rel="stylesheet" href="./css/tokens.css?v=20261218e">
+  <link rel="stylesheet" href="./css/buttons.css?v=20261218e">
+  <link rel="stylesheet" href="./css/layout.css?v=20261218e">
+  <link rel="stylesheet" href="./css/viewport.css?v=20261218e">
+  <link rel="stylesheet" href="./css/components.css?v=20261218e">
+  <link rel="stylesheet" href="./css/history_rail.css?v=20261218e">
 </head>
 <body>
 
@@ -826,20 +826,24 @@
             <button type="button" class="chat-jump-btn" id="btnChatJumpLatest" onclick="scrollChatToLatest()" hidden>↓ Latest</button>
           </div>
 
-          <div class="chat-composer" id="railChatComposer">
+          <div class="chat-locked-bar" id="chatLockedBanner">
+            <span>No active doubt · Reply input unlocks when a clarification doubt appears.</span>
+          </div>
+
+          <div class="chat-composer" id="railChatComposer" hidden>
             <div class="chat-composer-head">
-              <span class="chat-ctx-pill" id="chatComposerContext">Prompt &amp; Clarification</span>
+              <span class="chat-ctx-pill" id="chatComposerContext">Needs Clarification</span>
               <div class="chat-composer-helpers">
                 <button type="button" class="history-action-btn" id="btnChatPopoutClarify" onclick="openClarificationModalFromChat()" hidden>Expand Table</button>
                 <button type="button" class="history-action-btn" id="btnChatUseSuggested" onclick="fillSuggestedChatReply()" hidden>Use Suggested</button>
               </div>
             </div>
-            <textarea id="railChatInput" class="form-control chat-composer-input" rows="2" placeholder="Reply to clarification, confirm dimensions, or add follow-up notes..."></textarea>
+            <textarea id="railChatInput" class="form-control chat-composer-input" rows="2" placeholder="Reply to clarify doubt or confirm dimensions..." disabled readonly></textarea>
             <div class="chat-composer-foot">
               <span class="chat-composer-hint" id="chatComposerHint">Applies confirmation &amp; logs in timeline</span>
               <div class="chat-composer-btns">
-                <button type="button" class="btn btn-sm" onclick="submitChatComposer(false)">Copy to Specs</button>
-                <button type="button" class="btn btn-primary btn-sm" id="btnChatSend" onclick="submitChatComposer(true)">Send &amp; Build</button>
+                <button type="button" class="btn btn-sm" id="btnChatCopySpecs" onclick="submitChatComposer(false)" disabled>Copy to Specs</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btnChatSend" onclick="submitChatComposer(true)" disabled>Apply &amp; Resume</button>
               </div>
             </div>
           </div>
@@ -977,6 +981,6 @@
 
   <div class="toast-deck" id="toastDeck" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="./js/main.js?v=20261218d"></script>
+  <script type="module" src="./js/main.js?v=20261218e"></script>
 </body>
 </html>
