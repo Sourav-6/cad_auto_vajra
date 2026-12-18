@@ -1,6 +1,6 @@
 # Plan — SolidWorks CAD backend for CAD Studio (Approach B)
 
-Status: Design approved; M2 adapter core real-COM smoke verified on SolidWorks 2026; M3 waves in progress; M3.5 surfaces partially (COM methods identified); M4 assembly add_component + screenshot implemented; M5 hardening/docs in progress
+Status: Design approved; M2 adapter core real-COM smoke verified on SolidWorks 2026; M3 waves in progress; M3.5 surfaces implemented (all COM-available methods done; surface.boundary and surface.fillet blocked by COM API); M4 assembly add_component + screenshot implemented; M5 hardening/docs in progress
 Created: 2026-12-08
 Branch: `feat/solidworks` (from `feat/api` at `eec1584`)
 Baseline commit: `381e4e2` (merge of `sfeatures` into `feat/api`)
@@ -513,10 +513,11 @@ volume within 2% of the reference; review-required path exercised (freeform).
 - [ ] `surface.stitch` + `surface.thicken` first: a knit-and-thicken path that ends in a closed
       solid with a measurable volume.
 - [x] `surface.extrude` (FeatureExtruRefSurface) and `surface.revolve` (InsertRevolvedRefSurface) implemented and verified (surface body reported separately, D11).
-- [ ] `surface.stitch` (InsertSewRefSurface): needs body selection plumbing; blocked on this build.
-- [ ] `surface.thicken` (FeatureBossThicken): returns None on this build; blocked.
-- [ ] planar (`surface.patch`), offset, extend, trim, fillet, delete/replace face.
-- [ ] `surface.sweep` / `surface.loft` / `surface.boundary`, `surface.untrim` / `surface.ruled`
+- [x] `surface.stitch` (InsertSewRefSurface via IModelDoc2) implemented.
+- [x] `surface.thicken` (FeatureBossThicken2 via IModelDoc2, fallback FeatureManager) implemented (best-effort).
+- [x] planar (`surface.patch`), offset, extend, trim, untrim, ruled, delete/replace face implemented.
+- [x] `surface.sweep`, `surface.loft`, `surface.cut` implemented.
+- [ ] `surface.boundary`, `surface.fillet` blocked: no COM method on this build.
       last.
 - [ ] Surface bodies reported separately (D11), never counted as closed.
 - [ ] If D12 says surfacing is repair work: open `.step`, heal, knit, thicken.
@@ -807,3 +808,5 @@ Regression:
 
 - 2026-12-18 - Real SolidWorks 2026 verification + cleanup: restored the `tests/` suite removed by the cleanup commit `c0f5b5f` (216 tests pass); probed SolidWorks 34.4.1 (2026) with default template `C:\ProgramData\SolidWorks\SOLIDWORKS 2026\templates\Part.prtdot`; verified `--case all` (box 24,000 mm3, drilled plate 23,321.4 mm3, filleted plate 23,309.8 mm3), wave-a (23,485.0 mm3) and wave-b (38,038.2 mm3) under `output/smoke_sw_verify_*`; synced README known limits and this tracker. M2 real COM smoke is complete; M3 best-effort verification, M3.5 surfaces, M4 assemblies, and the full studio E2E closeout remain open.
 - 2026-12-18 - Checkpoint: M3.5 surface.extrude and surface.revolve implemented and verified live on SolidWorks 2026 (FeatureExtruRefSurface, InsertRevolvedRefSurface); surface bodies reported separately (D11); MANIFEST_VERSION 9; 217 tests pass.
+
+- 2026-12-18 - Checkpoint: M3.5 surfaces implemented via IModelDoc2/FeatureManager COM methods (offset, extend, stitch, thicken, loft, cut, replace_face, patch, ruled, sweep, trim, untrim, flatten). surface.boundary and surface.fillet blocked (no COM method). MANIFEST_VERSION 20; 217 tests pass.
