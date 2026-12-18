@@ -218,6 +218,516 @@ def append_interaction(
     return entry
 
 
+def _file_iso_mtime(path: Path) -> str:
+    try:
+        return time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(path.stat().st_mtime))
+    except OSError:
+        return ''
+
+
+def _unwrap_mcp_json(data):
+    if isinstance(data, dict) and isinstance(data.get('content'), list):
+        for part in data['content']:
+            if isinstance(part, dict) and isinstance(part.get('text'), str):
+                try:
+                    parsed = json.loads(part['text'])
+                    if isinstance(parsed, (dict, list)):
+                        return parsed
+                except Exception:
+                    continue
+    return data
+
+
+def _extract_bodies_stats(bodies_raw):
+    bodies = []
+    if not isinstance(bodies_raw, list):
+        return bodies
+    for idx, b in enumerate(bodies_raw[:20]):
+        if not isinstance(b, dict):
+            continue
+        vol = _float_or_none(b.get('volume_mm3') if b.get('volume_mm3') is not None else b.get('volume'))
+        area = _float_or_none(b.get('area_mm2'))
+        bbox_raw = b.get('bbox')
+        bbox = None
+        if isinstance(bbox_raw, dict) and isinstance(bbox_raw.get('min'), list) and isinstance(bbox_raw.get('max'), list):
+            if len(bbox_raw['min']) == 3 and len(bbox_raw['max']) == 3:
+                try:
+                    bbox = [
+                        round(abs(float(bbox_raw['max'][i]) - float(bbox_raw['min'][i])), 2)
+                        for i in range(3)
+                    ]
+                except (TypeError, ValueError):
+                    bbox = None
+        elif isinstance(bbox_raw, list) and len(bbox_raw) == 3:
+            try:
+                bbox = [round(float(v), 2) for v in bbox_raw]
+            except (TypeError, ValueError):
+                bbox = None
+        bodies.append({
+            'name': _clean_text(b.get('name') or f'Body {idx + 1}', 80),
+            'volume_mm3': round(vol, 2) if vol is not None else None,
+            'area_mm2': round(area, 2) if area is not None else None,
+            'closed': b.get('closed') if b.get('closed') is not None else None,
+            'bbox': bbox,
+        })
+    return bodies
+
+
+def extract_measurement_logs(job_dir: str | Path, events: list[dict] | None = None) -> list[dict]:
+    """Collect normalized per-part, per-body, and checkpoint geometry measurements from disk."""
+    target = Path(job_dir)
+    if not target.is_dir():
+        return []
+
+    records = []
+    seen_keys = set()
+
+    def _add_record(*, source: str, ts: str, label: str, part_number: str = '',
+                    volume_mm3=None, area_mm2=None, closed=None, body_count=None,
+                    bodies=None, features=None):
+        vol_val = _float_or_none(volume_mm3)
+        bodies_list = bodies or []
+        if vol_val is None and bodies_list:
+            vols = [b['volume_mm3'] for b in bodies_list if b.get('volume_mm3') is not None]
+            if vols:
+                vol_val = sum(vols)
+        area_val = _float_or_none(area_mm2)
+        if area_val is None and bodies_list:
+            areas = [b['area_mm2'] for b in bodies_list if b.get('area_mm2') is not None]
+            if areas:
+                area_val = sum(areas)
+        if body_count is None and bodies_list:
+            body_count = len(bodies_list)
+        if closed is None and bodies_list:
+            closed_flags = [b['closed'] for b in bodies_list if b.get('closed') is not None]
+            if closed_flags:
+                closed = all(bool(x) for x in closed_flags)
+        if vol_val is None and not bodies_list:
+            return
+        dedupe_key = (
+            (part_number or label).strip().lower(),
+            round(vol_val, 1) if vol_val is not None else None,
+            int(body_count) if body_count is not None else None,
+            source,
+        )
+        if dedupe_key in seen_keys:
+            return
+        seen_keys.add(dedupe_key)
+        records.append({
+            'id': f"meas_{len(records) + 1}",
+            'ts': ts or '',
+            'source': source,
+            'label': _clean_text(label, 140),
+            'part_number': _clean_text(part_number, 64),
+            'volume_mm3': round(vol_val, 2) if vol_val is not None else None,
+            'area_mm2': round(area_val, 2) if area_val is not None else None,
+            'closed': closed,
+            'body_count': _int_or_none(body_count),
+            'features': _int_or_none(features),
+            'bodies': bodies_list,
+        })
+
+    # 1. Recorded interaction measurements
+    for ev in (events or []):
+        m = ev.get('metrics') or {}
+        if m.get('volume_mm3') is not None:
+            _add_record(
+                source='interactions',
+                ts=ev.get('ts', ''),
+                label=ev.get('title') or ev.get('kind', '').replace('_', ' ').title(),
+                volume_mm3=m.get('volume_mm3'),
+                closed=m.get('closed'),
+                body_count=m.get('body_count'),
+                features=m.get('features'),
+            )
+
+    # 2. Batch measurements.json / measurement.json
+    for fname in ('measurements.json', 'measurement.json'):
+        fpath = target / fname
+        raw = _unwrap_mcp_json(sessions._read_json_file(fpath))
+        ts = _file_iso_mtime(fpath) if fpath.is_file() else ''
+        if isinstance(raw, list):
+            for idx, item in enumerate(raw[:30]):
+                if not isinstance(item, dict):
+                    continue
+                pn = str(item.get('pn') or item.get('part_number') or item.get('name') or f'Config {idx + 1}')
+                bodies = _extract_bodies_stats(
+                    (item.get('bodies_data') or {}).get('bodies') if isinstance(item.get('bodies_data'), dict)
+                    else item.get('bodies')
+                )
+                vol = item.get('volume_mm3') if item.get('volume_mm3') is not None else item.get('volume')
+                _add_record(
+                    source=fname,
+                    ts=ts,
+                    label=pn,
+                    part_number=pn,
+                    volume_mm3=vol,
+                    closed=item.get('closed'),
+                    body_count=item.get('bodies') if isinstance(item.get('bodies'), int) else len(bodies) or None,
+                    bodies=bodies,
+                )
+        elif isinstance(raw, dict):
+            bodies = _extract_bodies_stats(
+                (raw.get('bodies_data') or {}).get('bodies') if isinstance(raw.get('bodies_data'), dict)
+                else raw.get('bodies')
+            )
+            vol = raw.get('volume_mm3') if raw.get('volume_mm3') is not None else raw.get('volume')
+            if vol is not None or bodies:
+                _add_record(
+                    source=fname,
+                    ts=ts,
+                    label=str(raw.get('pn') or raw.get('part_number') or fname),
+                    part_number=str(raw.get('pn') or raw.get('part_number') or ''),
+                    volume_mm3=vol,
+                    closed=raw.get('closed'),
+                    body_count=raw.get('body_count'),
+                    bodies=bodies,
+                )
+
+    # 3. Per-part *_measure.json files (e.g. A1008367005_measure.json, resumed_006_measure.json)
+    measure_files = sorted(
+        list(target.glob('*_measure.json')),
+        key=lambda p: p.stat().st_mtime if p.exists() else 0,
+    )
+    for fpath in measure_files[:30]:
+        raw = _unwrap_mcp_json(sessions._read_json_file(fpath))
+        if not isinstance(raw, dict):
+            continue
+        bodies = _extract_bodies_stats(raw.get('bodies'))
+        vol = raw.get('volume_mm3') if raw.get('volume_mm3') is not None else raw.get('volume')
+        label = fpath.stem.replace('_measure', '')
+        _add_record(
+            source=fpath.name,
+            ts=_file_iso_mtime(fpath),
+            label=label,
+            part_number=label if label.upper().startswith('A') else '',
+            volume_mm3=vol,
+            closed=raw.get('closed'),
+            body_count=raw.get('body_count'),
+            bodies=bodies,
+        )
+
+    # 4. CAD validation configuration measures (e.g. cad_validation.json, *_validation.json)
+    cad_val_files = [target / 'cad_validation.json'] + sorted(target.glob('*_validation.json'))
+    for fpath in cad_val_files[:20]:
+        if not fpath.is_file() or fpath.name == 'validation.json':
+            continue
+        raw = sessions._read_json_file(fpath)
+        if not isinstance(raw, dict):
+            continue
+        ts = _file_iso_mtime(fpath)
+        configs = raw.get('configurations') if isinstance(raw.get('configurations'), list) else [raw]
+        for cfg in configs[:16]:
+            if not isinstance(cfg, dict):
+                continue
+            meas = cfg.get('measure') if isinstance(cfg.get('measure'), dict) else cfg
+            bodies = _extract_bodies_stats(meas.get('bodies'))
+            if not bodies and meas.get('volume_mm3') is None:
+                continue
+            pns = cfg.get('part_numbers') if isinstance(cfg.get('part_numbers'), list) else []
+            pn_label = ' / '.join(str(x) for x in pns[:4]) if pns else fpath.stem
+            _add_record(
+                source=fpath.name,
+                ts=ts,
+                label=pn_label,
+                part_number=str(pns[0]) if pns else '',
+                volume_mm3=meas.get('volume_mm3'),
+                closed=meas.get('closed'),
+                body_count=meas.get('body_count'),
+                bodies=bodies,
+            )
+
+    # 5. Fallback to validation.json / session.json if still empty
+    val = sessions._read_json_file(target / 'validation.json') or {}
+    meta = sessions._read_json_file(target / 'session.json') or {}
+    if not records:
+        v = _float_or_none(val.get('volume_mm3')) or _float_or_none(meta.get('volume_mm3'))
+        if v is not None:
+            _add_record(
+                source='validation.json' if val.get('volume_mm3') is not None else 'session.json',
+                ts=str(meta.get('updated_at') or ''),
+                label=str(meta.get('part_name') or meta.get('name') or target.name),
+                volume_mm3=v,
+                closed=val.get('closed'),
+                body_count=val.get('body_count'),
+                features=meta.get('features'),
+            )
+
+    return records
+
+
+def _extract_checks_from_validation_dict(v: dict) -> list[dict]:
+    out = []
+    if not isinstance(v, dict):
+        return out
+    for chk in (v.get('checks') or []):
+        if isinstance(chk, dict):
+            out.append({
+                'id': _clean_text(chk.get('id') or chk.get('name') or 'check', 80),
+                'status': str(chk.get('status') or ('passed' if chk.get('ok') else 'failed' if chk.get('ok') is False else 'unchecked')).lower(),
+                'detail': _clean_text(chk.get('detail') or chk.get('message') or '', 200),
+                'expected': chk.get('expected') if chk.get('expected') is not None else chk.get('expected_mm3'),
+                'actual': chk.get('actual') if chk.get('actual') is not None else chk.get('actual_mm3'),
+            })
+    art = v.get('artifacts')
+    if isinstance(art, dict):
+        for chk in (art.get('checks') or []):
+            if isinstance(chk, dict):
+                out.append({
+                    'id': _clean_text(chk.get('name') or chk.get('id') or 'artifact', 80),
+                    'status': 'passed' if chk.get('ok') else ('failed' if chk.get('ok') is False else str(chk.get('status') or 'info').lower()),
+                    'detail': _clean_text(chk.get('detail') or chk.get('path') or '', 200),
+                    'expected': None,
+                    'actual': None,
+                })
+    return out
+
+
+def extract_verification_logs(job_dir: str | Path) -> list[dict]:
+    """Collect structured verification, automated-check, and engineering review logs from disk."""
+    target = Path(job_dir)
+    if not target.is_dir():
+        return []
+
+    logs = []
+    candidates = [
+        'validation.json',
+        'final_validation.json',
+        'pre_save_validation.json',
+        'resumed_final_validation.json',
+        'validation_before_final_resume.json',
+        'cad_validation_before_final_resume.json',
+        'validation_report.json',
+        'cad_validation.json',
+        'cad_review_notes.json',
+        'resume_review.json',
+        'modeling_review.json',
+        'resume_primary_verification.json',
+        'resume_primary_interference.json',
+    ]
+    seen_files = set()
+    ordered_paths = []
+    for name in candidates:
+        p = target / name
+        if p.is_file() and p.name not in seen_files:
+            seen_files.add(p.name)
+            ordered_paths.append(p)
+    for pattern in ('*_automated_checks.json', '*_validation.json'):
+        for p in sorted(target.glob(pattern)):
+            if p.is_file() and p.name not in seen_files:
+                seen_files.add(p.name)
+                ordered_paths.append(p)
+
+    for p in ordered_paths[:30]:
+        raw = sessions._read_json_file(p)
+        if raw is None:
+            continue
+        ts = _file_iso_mtime(p)
+        items = raw if isinstance(raw, list) else [raw]
+        for idx, entry in enumerate(items[:10]):
+            if not isinstance(entry, dict):
+                continue
+            checks = _extract_checks_from_validation_dict(entry)
+            findings = [_clean_text(f, 300) for f in (entry.get('findings') or []) if f]
+            assumptions = [_clean_text(a, 240) for a in (entry.get('assumptions') or []) if a]
+            review_items = _normalize_review_items(entry.get('review_items'))
+            vol = _float_or_none(entry.get('volume_mm3') or entry.get('measured_volume_mm3'))
+            closed = entry.get('closed')
+            body_count = _int_or_none(entry.get('body_count'))
+
+            # Skip empty placeholder validation dicts when they carry no useful verification info
+            has_signal = bool(
+                checks
+                or findings
+                or assumptions
+                or review_items
+                or vol is not None
+                or entry.get('configurations')
+                or entry.get('omitted_feature')
+                or entry.get('review_summary')
+                or entry.get('clarification')
+                or entry.get('status')
+            )
+            if not has_signal:
+                continue
+
+            status_raw = str(entry.get('status') or '').strip().lower()
+            if entry.get('ok') is False or 'fail' in status_raw or 'blocked' in status_raw:
+                norm_status = 'review_required' if entry.get('review_required') else ('failed' if entry.get('ok') is False else 'warn')
+            elif entry.get('review_required') or 'review' in status_raw or entry.get('needs_input'):
+                norm_status = 'review_required'
+            elif entry.get('ok') is True or 'complete' in status_raw or 'pass' in status_raw:
+                norm_status = 'passed'
+            else:
+                norm_status = 'info'
+
+            pns = entry.get('part_numbers') if isinstance(entry.get('part_numbers'), list) else []
+            title = str(
+                entry.get('title')
+                or (' / '.join(str(x) for x in pns[:4]) if pns else '')
+                or f"{p.stem}" + (f" #{idx + 1}" if len(items) > 1 else '')
+            ).strip()
+            summary = _clean_text(
+                entry.get('review_summary')
+                or entry.get('clarification')
+                or (f"Omitted: {entry.get('omitted_feature')}" if entry.get('omitted_feature') else '')
+                or '',
+                500,
+            )
+
+            # Expand configurations summary from cad_validation.json if present
+            if isinstance(entry.get('configurations'), list):
+                for cfg in entry['configurations'][:10]:
+                    if not isinstance(cfg, dict):
+                        continue
+                    c_pns = ' / '.join(str(x) for x in (cfg.get('part_numbers') or [])[:3]) or 'Config'
+                    meas = cfg.get('measure') if isinstance(cfg.get('measure'), dict) else {}
+                    c_bodies = meas.get('bodies') if isinstance(meas.get('bodies'), list) else []
+                    all_closed = bool(c_bodies) and all(bool(b.get('closed')) for b in c_bodies if isinstance(b, dict))
+                    tot_v = sum(float(b.get('volume_mm3') or 0) for b in c_bodies if isinstance(b, dict))
+                    checks.append({
+                        'id': c_pns,
+                        'status': 'passed' if all_closed or not c_bodies else 'warn',
+                        'detail': f"{len(c_bodies)} bodies · {tot_v:,.1f} mm³" if c_bodies else str(cfg.get('status') or 'verified'),
+                        'expected': None,
+                        'actual': None,
+                    })
+
+            logs.append({
+                'id': f"ver_{len(logs) + 1}",
+                'ts': ts,
+                'source': p.name,
+                'title': _clean_text(title, 160),
+                'status': norm_status,
+                'summary': summary,
+                'volume_mm3': round(vol, 2) if vol is not None else None,
+                'closed': closed,
+                'body_count': body_count,
+                'checks': checks[:24],
+                'findings': findings[:12],
+                'assumptions': assumptions[:10],
+                'review_items': review_items,
+            })
+
+    return logs
+
+
+def _synthesize_legacy_events(
+    job_dir: Path,
+    meas_logs: list[dict] | None = None,
+    ver_logs: list[dict] | None = None,
+) -> list[dict]:
+    """Build clean chronological events from artifacts on disk when interactions.json is absent."""
+    meta = sessions._read_json_file(job_dir / 'session.json') or {}
+    val = sessions._read_json_file(job_dir / 'validation.json') or {}
+    mod_rev = sessions._read_json_file(job_dir / 'modeling_review.json') or {}
+    res_rev = sessions._read_json_file(job_dir / 'resume_review.json') or {}
+
+    if not meta and not val and not (meas_logs or ver_logs):
+        return []
+
+    events = []
+    engine = str(meta.get('engine') or '').strip().lower()
+    model = str(meta.get('model') or '').strip()
+    created_ts = str(meta.get('created_at') or _file_iso_mtime(job_dir / 'session.json') or '')
+    updated_ts = str(meta.get('updated_at') or _file_iso_mtime(job_dir / 'validation.json') or created_ts)
+
+    events.append({
+        'id': 'syn_start',
+        'ts': created_ts,
+        'kind': 'build_started',
+        'engine': engine,
+        'model': model,
+        'status': 'running',
+        'title': f"Started CAD session: {meta.get('name') or job_dir.name}",
+        'summary': _clean_text(meta.get('prompt') or '', 400),
+        'synthetic': True,
+    })
+
+    rev_text = _clean_text(
+        val.get('clarification')
+        or val.get('review_summary')
+        or res_rev.get('status')
+        or (f"Review status: {mod_rev.get('status')} — {mod_rev.get('title')}" if mod_rev else '')
+        or '',
+        1200,
+    )
+    rev_items = _normalize_review_items(val.get('review_items'))
+    if rev_text or rev_items or meta.get('status') == 'review_required' or val.get('review_required') or val.get('needs_input'):
+        events.append({
+            'id': 'syn_clarify',
+            'ts': updated_ts,
+            'kind': 'clarification_requested',
+            'engine': engine,
+            'model': model,
+            'status': 'needs_input' if val.get('needs_input') else 'review_required',
+            'title': 'Verification / Design Review Note',
+            'summary': rev_text or 'Review required on built geometry.',
+            'review_items': rev_items,
+            'synthetic': True,
+        })
+
+    for idx, ml in enumerate((meas_logs or [])[:6]):
+        events.append({
+            'id': f"syn_meas_{idx + 1}",
+            'ts': ml.get('ts') or updated_ts,
+            'kind': 'measurement_recorded',
+            'engine': engine,
+            'model': model,
+            'title': f"Measured {ml.get('label') or 'model'}: {ml['volume_mm3']:,.1f} mm³" if ml.get('volume_mm3') is not None else f"Measured {ml.get('label') or 'model'}",
+            'summary': f"Source: {ml.get('source', '')}",
+            'metrics': {
+                'volume_mm3': ml.get('volume_mm3'),
+                'closed': ml.get('closed'),
+                'body_count': ml.get('body_count'),
+                'features': ml.get('features'),
+            },
+            'synthetic': True,
+        })
+
+    checkpoint = sessions._read_json_file(job_dir / 'checkpoint.json') or {}
+    status = sessions._session_status(checkpoint, val, meta, job_dir=job_dir)
+    end_kind = 'build_completed' if status == 'completed' else ('build_stopped' if status == 'stopped' else 'build_failed')
+    if status in ('completed', 'review_required', 'failed', 'stopped', 'timed_out'):
+        events.append({
+            'id': 'syn_end',
+            'ts': updated_ts,
+            'kind': end_kind,
+            'engine': engine,
+            'model': model,
+            'status': status,
+            'title': f"{status.replace('_', ' ').title()}: {meta.get('part_name') or meta.get('name') or job_dir.name}",
+            'summary': _clean_text(meta.get('failure_reason') or val.get('review_summary') or '', 400),
+            'metrics': {
+                k: v
+                for k, v in (
+                    ('volume_mm3', _float_or_none(val.get('volume_mm3')) or _float_or_none(meta.get('volume_mm3'))),
+                    ('closed', val.get('closed')),
+                    ('body_count', _int_or_none(val.get('body_count'))),
+                    ('features', _int_or_none(meta.get('features'))),
+                )
+                if v is not None
+            } or None,
+            'synthetic': True,
+        })
+
+    return events
+
+
+def load_effective_interactions(job_dir: str | Path) -> tuple[list[dict], list[dict], list[dict], bool]:
+    """Return (events, verification_logs, measurement_logs, has_synthetic_history)."""
+    target = Path(job_dir)
+    if not target.is_dir():
+        return [], [], [], False
+    real_events = load_interactions(target)
+    meas_logs = extract_measurement_logs(target, real_events)
+    ver_logs = extract_verification_logs(target)
+    if real_events:
+        return real_events, ver_logs, meas_logs, False
+    syn_events = _synthesize_legacy_events(target, meas_logs, ver_logs)
+    return syn_events, ver_logs, meas_logs, bool(syn_events)
+
+
 def _extract_expected_volume_from_validation(validation: dict) -> float | None:
     if not isinstance(validation, dict):
         return None
@@ -229,10 +739,21 @@ def _extract_expected_volume_from_validation(validation: dict) -> float | None:
     return None
 
 
-def compute_session_analytics(job_dir: str | Path) -> dict:
+def compute_session_analytics(
+    job_dir: str | Path,
+    *,
+    events: list[dict] | None = None,
+    ver_logs: list[dict] | None = None,
+    meas_logs: list[dict] | None = None,
+) -> dict:
     """Aggregate target vs measured geometry, requirement pass rates, and interaction stats."""
     target = Path(job_dir)
-    events = load_interactions(target)
+    if events is None or ver_logs is None or meas_logs is None:
+        eff_events, eff_ver, eff_meas, _ = load_effective_interactions(target)
+        events = eff_events if events is None else events
+        ver_logs = eff_ver if ver_logs is None else ver_logs
+        meas_logs = eff_meas if meas_logs is None else meas_logs
+
     validation = sessions._read_json_file(target / 'validation.json') or {}
     evidence = sessions._read_json_file(target / 'evidence.json') or {}
     checkpoint = sessions._read_json_file(target / 'checkpoint.json') or {}
@@ -242,7 +763,8 @@ def compute_session_analytics(job_dir: str | Path) -> dict:
     target_vol = (
         _extract_expected_volume_from_validation(validation)
         or _float_or_none(meta.get('target_volume_mm3'))
-        or _float_or_none(measurement_file.get('expected_volume_mm3'))
+        or _float_or_none(evidence.get('target_volume_mm3') or evidence.get('target_vol'))
+        or _float_or_none(measurement_file.get('expected_volume_mm3') if isinstance(measurement_file, dict) else None)
     )
     if target_vol is None:
         for ev in reversed(events):
@@ -265,6 +787,18 @@ def compute_session_analytics(job_dir: str | Path) -> dict:
                 'closed': m.get('closed'),
                 'features': _int_or_none(m.get('features')),
             })
+    if not volume_history and meas_logs:
+        for m in meas_logs[:20]:
+            if m.get('volume_mm3') is not None:
+                volume_history.append({
+                    'id': m.get('id', ''),
+                    'ts': m.get('ts', ''),
+                    'kind': 'measurement_recorded',
+                    'engine': m.get('source', ''),
+                    'volume_mm3': m['volume_mm3'],
+                    'closed': m.get('closed'),
+                    'features': m.get('features'),
+                })
 
     measured_vol = _float_or_none(validation.get('volume_mm3'))
     if measured_vol is None:
@@ -294,6 +828,20 @@ def compute_session_analytics(job_dir: str | Path) -> dict:
         unchecked = sum(1 for r in req_items if isinstance(r, dict) and r.get('status') not in ('passed', 'failed'))
     if total_req is None:
         total_req = len(req_items) or (passed + failed + unchecked)
+    if total_req == 0 and ver_logs:
+        all_checks = []
+        seen_chk_keys = set()
+        for vl in ver_logs:
+            for c in (vl.get('checks') or []):
+                key = (vl.get('source', ''), c.get('id', ''), c.get('status', ''))
+                if key not in seen_chk_keys:
+                    seen_chk_keys.add(key)
+                    all_checks.append(c)
+        if all_checks:
+            passed = sum(1 for c in all_checks if c.get('status') in ('passed', 'ok'))
+            failed = sum(1 for c in all_checks if c.get('status') in ('failed', 'fail'))
+            unchecked = len(all_checks) - passed - failed
+            total_req = len(all_checks)
 
     artifacts = validation.get('artifacts') if isinstance(validation.get('artifacts'), dict) else {}
     outputs = sessions._session_outputs(target) if target.is_dir() else []
@@ -316,7 +864,8 @@ def compute_session_analytics(job_dir: str | Path) -> dict:
     clar_resps = sum(1 for e in events if e.get('kind') == 'clarification_submitted')
     dismissals = sum(1 for e in events if e.get('kind') == 'clarification_dismissed')
     approvals = sum(1 for e in events if e.get('kind') == 'review_approved')
-    measurements = len(volume_history)
+    measurements = max(len(volume_history), len(meas_logs or []))
+    verifications = len(ver_logs or [])
 
     total_tokens = 0
     input_tokens = 0
@@ -379,6 +928,7 @@ def compute_session_analytics(job_dir: str | Path) -> dict:
             'dismissals': dismissals,
             'approvals': approvals,
             'measurements': measurements,
+            'verifications': verifications,
         },
         'efficiency': {
             'total_tokens': total_tokens,
@@ -399,11 +949,16 @@ def session_history_payload(job_id: str) -> tuple[int, dict]:
     target = sessions._resolve_session_dir(job_id)
     if target is None:
         return 404, {'ok': False, 'error': 'Unknown session'}
+    events, ver_logs, meas_logs, synthetic = load_effective_interactions(target)
+    analytics = compute_session_analytics(target, events=events, ver_logs=ver_logs, meas_logs=meas_logs)
     return 200, {
         'ok': True,
         'job_id': target.name,
-        'events': load_interactions(target),
-        'analytics': compute_session_analytics(target),
+        'events': events,
+        'verification_logs': ver_logs,
+        'measurement_logs': meas_logs,
+        'has_synthetic_history': synthetic,
+        'analytics': analytics,
     }
 
 
@@ -440,12 +995,16 @@ def record_user_clarification(payload: dict) -> tuple[int, dict]:
         table_responses=table_responses,
         response_text=response_text,
     )
+    events, ver_logs, meas_logs, synthetic = load_effective_interactions(target)
     return 200, {
         'ok': True,
         'job_id': target.name,
         'event': event,
-        'events': load_interactions(target),
-        'analytics': compute_session_analytics(target),
+        'events': events,
+        'verification_logs': ver_logs,
+        'measurement_logs': meas_logs,
+        'has_synthetic_history': synthetic,
+        'analytics': compute_session_analytics(target, events=events, ver_logs=ver_logs, meas_logs=meas_logs),
     }
 
 

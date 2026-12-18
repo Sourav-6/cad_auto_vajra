@@ -95,6 +95,8 @@ export const state = {
   _modelPickerState: { open: false, kind: null, anchor: null, hiIndex: -1, filterActive: false },
   historyJobId: null,
   historyEvents: [],
+  historyVerificationLogs: [],
+  historyMeasurementLogs: [],
   historyAnalytics: null,
   historyFilter: 'all',
   historyRailOpen: true,

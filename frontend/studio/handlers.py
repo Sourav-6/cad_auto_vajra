@@ -35,7 +35,22 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
     }
 
     def __init__(self, *args, **kwargs):
+        self._cache_control_sent = False
         super().__init__(*args, directory=str(config.ROOT_DIR), **kwargs)
+
+    def send_header(self, keyword, value):
+        if str(keyword).lower() == 'cache-control':
+            self._cache_control_sent = True
+        super().send_header(keyword, value)
+
+    def end_headers(self):
+        req_path = urllib.parse.urlparse(getattr(self, 'path', '') or '').path.lower()
+        if not getattr(self, '_cache_control_sent', False) and (
+            req_path in ('', '/') or req_path.endswith(('.html', '.js', '.mjs', '.css'))
+        ):
+            super().send_header('Cache-Control', 'no-store, no-cache, must-revalidate')
+        self._cache_control_sent = False
+        super().end_headers()
 
     def do_OPTIONS(self):
         self.send_response(200)

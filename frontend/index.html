@@ -17,12 +17,12 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./css/tokens.css">
-  <link rel="stylesheet" href="./css/buttons.css">
-  <link rel="stylesheet" href="./css/layout.css">
-  <link rel="stylesheet" href="./css/viewport.css">
-  <link rel="stylesheet" href="./css/components.css">
-  <link rel="stylesheet" href="./css/history_rail.css">
+  <link rel="stylesheet" href="./css/tokens.css?v=20261218b">
+  <link rel="stylesheet" href="./css/buttons.css?v=20261218b">
+  <link rel="stylesheet" href="./css/layout.css?v=20261218b">
+  <link rel="stylesheet" href="./css/viewport.css?v=20261218b">
+  <link rel="stylesheet" href="./css/components.css?v=20261218b">
+  <link rel="stylesheet" href="./css/history_rail.css?v=20261218b">
 </head>
 <body>
 
@@ -810,9 +810,30 @@
 
           <div class="rail-divider"></div>
 
+          <div class="rail-section" id="railVerificationSection">
+            <div class="rail-section-head">
+              <span class="rail-section-label">Verification Logs</span>
+              <span class="rail-count-pill" id="railVerCountBadge">0</span>
+            </div>
+            <div class="rail-sublist" id="railVerificationList"></div>
+          </div>
+
+          <div class="rail-divider"></div>
+
+          <div class="rail-section" id="railMeasurementsSection">
+            <div class="rail-section-head">
+              <span class="rail-section-label">Measurements Log</span>
+              <span class="rail-count-pill" id="railMeasCountBadge">0</span>
+            </div>
+            <div class="rail-sublist" id="railMeasurementsList"></div>
+          </div>
+
+          <div class="rail-divider"></div>
+
           <div class="rail-section" id="railTimelineSection">
             <div class="rail-section-head">
               <span class="rail-section-label">Interaction &amp; Clarification Log</span>
+              <span class="rail-count-pill" id="railTimelineCountBadge">0</span>
             </div>
             <div class="history-filter-pills" id="historyFilterPills" role="group" aria-label="Filter history events">
               <button type="button" class="history-filter-btn active" data-hfilter="all" onclick="setHistoryFilter('all', this)">All</button>
@@ -884,6 +905,6 @@
 
   <div class="toast-deck" id="toastDeck" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="./js/main.js"></script>
+  <script type="module" src="./js/main.js?v=20261218b"></script>
 </body>
 </html>

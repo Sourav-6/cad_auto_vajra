@@ -1,4 +1,4 @@
-/* Modular Right-Side Clarification History Log & Measurement Analytics Rail */
+/* Modular Right-Side Clarification History, Verification Logs & Measurements Analytics Rail */
 
 import { state, studioActions, getSession } from './state.js';
 import { appendLog, copyTextToClipboard, showToast, triggerHandoffReveal } from './feedback.js';
@@ -78,15 +78,27 @@ function eventCopyableText(ev) {
   if (tableText) return tableText;
   if (ev.doubt_text) return String(ev.doubt_text).trim();
   if (ev.summary) return String(ev.summary).trim();
+  if (ev.title) return String(ev.title).trim();
   return '';
 }
 
 function updateRailCounts() {
-  const total = Array.isArray(state.historyEvents) ? state.historyEvents.length : 0;
+  const evCount = Array.isArray(state.historyEvents) ? state.historyEvents.length : 0;
+  const verCount = Array.isArray(state.historyVerificationLogs) ? state.historyVerificationLogs.length : 0;
+  const measCount = Array.isArray(state.historyMeasurementLogs) ? state.historyMeasurementLogs.length : 0;
+  const headerTotal = evCount > 0 ? evCount : (verCount + measCount);
+
   const headerBadge = document.getElementById('historyRailHeaderBadge');
   const railBadge = document.getElementById('historyRailCountBadge');
-  if (headerBadge) headerBadge.textContent = String(total);
-  if (railBadge) railBadge.textContent = String(total);
+  const verBadge = document.getElementById('railVerCountBadge');
+  const measBadge = document.getElementById('railMeasCountBadge');
+  const tlBadge = document.getElementById('railTimelineCountBadge');
+
+  if (headerBadge) headerBadge.textContent = String(headerTotal);
+  if (railBadge) railBadge.textContent = String(headerTotal);
+  if (verBadge) verBadge.textContent = String(verCount);
+  if (measBadge) measBadge.textContent = String(measCount);
+  if (tlBadge) tlBadge.textContent = String(evCount);
 }
 
 export function applyHistoryRailState() {
@@ -102,7 +114,7 @@ export function toggleHistoryRail(force) {
   state.historyRailOpen = next;
   try { localStorage.setItem(RAIL_OPEN_KEY, next ? '1' : '0'); } catch (e) {}
   applyHistoryRailState();
-  if (next && !state.historyEvents.length) {
+  if (next && !state.historyEvents.length && !state.historyVerificationLogs.length && !state.historyMeasurementLogs.length) {
     const targetId = state.activeSessionId || state.pendingSessionId || state.lastResumableJobId;
     if (targetId) loadSessionHistory(targetId, { quiet: true });
   }
@@ -112,6 +124,8 @@ export function clearHistoryRail() {
   ++state._historySeq;
   state.historyJobId = null;
   state.historyEvents = [];
+  state.historyVerificationLogs = [];
+  state.historyMeasurementLogs = [];
   state.historyAnalytics = null;
   const titleEl = document.getElementById('historyRailSessionTitle');
   if (titleEl) titleEl.textContent = 'No active session selected';
@@ -119,6 +133,8 @@ export function clearHistoryRail() {
   if (statusEl) statusEl.textContent = '—';
   updateRailCounts();
   renderMeasurementsAnalytics(null, null);
+  renderVerificationLogs([]);
+  renderMeasurementLogs([]);
   renderHistoryTimeline([], state.historyFilter);
 }
 
@@ -190,7 +206,7 @@ function renderVolumeTrendSvg(history, targetVol) {
   return `
     <div class="rail-svg-box">
       <div class="rail-svg-caption">
-        <span>Volume Progression (${pts.length} builds)</span>
+        <span>Volume Progression (${pts.length} pts)</span>
         <span style="font-family:'JetBrains Mono',monospace;">Latest: ${escapeHtml(fmtVol(values[values.length - 1]))}</span>
       </div>
       <svg viewBox="0 0 ${w} ${h}" aria-label="Volume progression trend">
@@ -240,7 +256,7 @@ export function renderMeasurementsAnalytics(analytics, session = null) {
   }
 
   if (!analytics && !session) {
-    container.innerHTML = '<div class="history-empty">Select or start a session to track measured volumes, checks, and build metrics.</div>';
+    container.innerHTML = '<div class="history-empty">Select or start a session to track measured volumes, verification checks, and build metrics.</div>';
     return;
   }
 
@@ -316,6 +332,170 @@ export function renderMeasurementsAnalytics(analytics, session = null) {
   `;
 }
 
+export function renderVerificationLogs(logs) {
+  const listEl = document.getElementById('railVerificationList');
+  if (!listEl) return;
+  const items = Array.isArray(logs) ? logs : [];
+  if (!items.length) {
+    const msg = !state.historyJobId && !state.activeSessionId
+      ? 'Select a session to inspect verification checks, automated QA, and review notes.'
+      : 'No verification reports or automated checks recorded for this session yet.';
+    listEl.innerHTML = `<div class="history-empty">${escapeHtml(msg)}</div>`;
+    return;
+  }
+
+  listEl.innerHTML = '';
+  items.forEach(item => {
+    const card = document.createElement('div');
+    card.className = 'rail-log-card';
+    const st = String(item.status || 'info').toLowerCase();
+    const stCls = st === 'passed' ? 'is-ok' : (st === 'failed' || st === 'err' ? 'is-err' : (st === 'review_required' || st === 'warn' ? 'is-warn' : ''));
+    const stLabel = st.replace(/_/g, ' ').toUpperCase();
+
+    const head = document.createElement('div');
+    head.className = 'rail-log-head';
+    const title = document.createElement('span');
+    title.className = 'rail-log-title';
+    title.textContent = item.title || item.source || 'Verification';
+    title.title = `${item.title || ''} (${item.source || ''})`;
+    const pill = document.createElement('span');
+    pill.className = `rail-status-pill ${stCls}`.trim();
+    pill.textContent = stLabel;
+    head.append(title, pill);
+    card.appendChild(head);
+
+    const metaBits = [];
+    if (item.source) metaBits.push(item.source);
+    if (item.volume_mm3 != null) metaBits.push(fmtVol(item.volume_mm3));
+    if (item.body_count != null) metaBits.push(`${item.body_count} bodies`);
+    if (item.ts) metaBits.push(fmtTimeShort(item.ts));
+    if (metaBits.length) {
+      const mRow = document.createElement('div');
+      mRow.className = 'history-entry-meta';
+      metaBits.forEach(b => {
+        const sp = document.createElement('span');
+        sp.className = 'history-entry-pill';
+        sp.textContent = b;
+        mRow.appendChild(sp);
+      });
+      card.appendChild(mRow);
+    }
+
+    if (item.summary) {
+      const sumEl = document.createElement('div');
+      sumEl.className = 'history-entry-body';
+      sumEl.textContent = item.summary;
+      card.appendChild(sumEl);
+    }
+
+    const checks = Array.isArray(item.checks) ? item.checks : [];
+    checks.slice(0, 6).forEach(chk => {
+      const cStatus = String(chk.status || 'unchecked').toLowerCase();
+      const isPass = cStatus === 'passed' || cStatus === 'ok';
+      const isFail = cStatus === 'failed' || cStatus === 'fail';
+      const line = document.createElement('div');
+      line.className = 'rail-check-line';
+      const mark = document.createElement('span');
+      mark.className = `rail-check-badge ${isPass ? 'is-ok' : (isFail ? 'is-err' : 'is-warn')}`;
+      mark.textContent = isPass ? '[PASS]' : (isFail ? '[FAIL]' : '[WARN]');
+      const txt = document.createElement('span');
+      const expAct = [chk.expected != null ? `exp ${chk.expected}` : '', chk.actual != null ? `act ${chk.actual}` : ''].filter(Boolean).join(', ');
+      txt.textContent = [chk.id || 'check', expAct, chk.detail].filter(Boolean).join(' · ');
+      line.append(mark, txt);
+      card.appendChild(line);
+    });
+
+    const findings = Array.isArray(item.findings) ? item.findings : [];
+    const assumptions = Array.isArray(item.assumptions) ? item.assumptions : [];
+    findings.slice(0, 4).forEach(f => {
+      const line = document.createElement('div');
+      line.className = 'rail-check-line';
+      line.innerHTML = `<span class="rail-check-badge is-warn">!</span><span>${escapeHtml(f)}</span>`;
+      card.appendChild(line);
+    });
+    assumptions.slice(0, 3).forEach(a => {
+      const line = document.createElement('div');
+      line.className = 'rail-check-line';
+      line.innerHTML = `<span class="rail-check-badge">•</span><span>${escapeHtml(a)}</span>`;
+      card.appendChild(line);
+    });
+
+    listEl.appendChild(card);
+  });
+}
+
+export function renderMeasurementLogs(logs) {
+  const listEl = document.getElementById('railMeasurementsList');
+  if (!listEl) return;
+  const items = Array.isArray(logs) ? logs : [];
+  if (!items.length) {
+    const msg = !state.historyJobId && !state.activeSessionId
+      ? 'Select a session to inspect part/body solid volumes, areas, and bounding boxes.'
+      : 'No solid measurements recorded for this session yet.';
+    listEl.innerHTML = `<div class="history-empty">${escapeHtml(msg)}</div>`;
+    return;
+  }
+
+  listEl.innerHTML = '';
+  [...items].reverse().forEach(m => {
+    const card = document.createElement('div');
+    card.className = 'rail-log-card';
+
+    const head = document.createElement('div');
+    head.className = 'rail-log-head';
+    const title = document.createElement('span');
+    title.className = 'rail-log-title';
+    title.textContent = m.part_number || m.label || m.source || 'Measurement';
+    const pill = document.createElement('span');
+    if (m.closed === true) {
+      pill.className = 'rail-status-pill is-ok';
+      pill.textContent = 'WATERTIGHT';
+    } else if (m.closed === false) {
+      pill.className = 'rail-status-pill is-warn';
+      pill.textContent = 'OPEN';
+    } else {
+      pill.className = 'rail-status-pill';
+      pill.textContent = m.volume_mm3 != null ? 'MEASURED' : 'LOG';
+    }
+    head.append(title, pill);
+    card.appendChild(head);
+
+    const pills = [];
+    if (m.volume_mm3 != null) pills.push(`Vol: ${fmtVol(m.volume_mm3)}`);
+    if (m.area_mm2 != null) pills.push(`Area: ${Number(m.area_mm2).toLocaleString(undefined, { maximumFractionDigits: 0 })} mm²`);
+    if (m.body_count != null) pills.push(`${m.body_count} ${m.body_count === 1 ? 'body' : 'bodies'}`);
+    if (m.source) pills.push(m.source);
+    if (m.ts) pills.push(fmtTimeShort(m.ts));
+    if (pills.length) {
+      const mRow = document.createElement('div');
+      mRow.className = 'history-entry-meta';
+      pills.forEach(p => {
+        const sp = document.createElement('span');
+        sp.className = 'history-entry-pill';
+        sp.textContent = p;
+        mRow.appendChild(sp);
+      });
+      card.appendChild(mRow);
+    }
+
+    const bodies = Array.isArray(m.bodies) ? m.bodies : [];
+    bodies.slice(0, 6).forEach(b => {
+      const bRow = document.createElement('div');
+      bRow.className = 'rail-body-row';
+      const left = document.createElement('span');
+      left.textContent = b.name || 'Body';
+      const right = document.createElement('span');
+      right.style.fontFamily = "'JetBrains Mono', monospace";
+      const dimTxt = Array.isArray(b.bbox) && b.bbox.length === 3 ? ` · ${b.bbox.map(v => Number(v).toFixed(1)).join('×')}` : '';
+      right.textContent = `${fmtVol(b.volume_mm3)}${dimTxt}`;
+      bRow.append(left, right);
+      card.appendChild(bRow);
+    });
+
+    listEl.appendChild(card);
+  });
+}
+
 export function renderHistoryTimeline(events, filter = state.historyFilter) {
   const listEl = document.getElementById('historyTimelineList');
   if (!listEl) return;
@@ -330,7 +510,7 @@ export function renderHistoryTimeline(events, filter = state.historyFilter) {
 
   if (!filtered.length) {
     const emptyMsg = !state.historyJobId && !state.activeSessionId
-      ? 'Open or create a session to inspect clarification doubts, user decisions, and build measurements.'
+      ? 'Open or create a session to inspect clarification doubts, user decisions, and build history.'
       : (all.length
           ? `No events match filter "${f}".`
           : 'No interactions recorded for this session yet. Clarifications, approvals, and build checkpoints appear here automatically.');
@@ -362,12 +542,21 @@ export function renderHistoryTimeline(events, filter = state.historyFilter) {
     head.append(typeEl, timeEl);
     card.appendChild(head);
 
+    const m = ev.metrics || {};
+    const u = ev.usage || ev.tokens || {};
+    const volVal = m.volume_mm3 != null ? m.volume_mm3 : ev.volume_mm3;
+    const featVal = m.features != null ? m.features : ev.features;
+    const bodyVal = m.body_count != null ? m.body_count : ev.body_count;
+    const tokVal = u.total_tokens;
+
     const pills = [];
     if (ev.engine) pills.push(ev.model ? `${ev.engine} · ${ev.model}` : ev.engine);
-    if (ev.volume_mm3 != null && Number.isFinite(Number(ev.volume_mm3))) pills.push(fmtVol(ev.volume_mm3));
-    if (ev.features != null) pills.push(`${ev.features} ops`);
+    if (volVal != null && Number.isFinite(Number(volVal))) pills.push(fmtVol(volVal));
+    if (bodyVal != null) pills.push(`${bodyVal} bodies`);
+    if (featVal != null) pills.push(`${featVal} ops`);
     if (ev.duration_s != null) pills.push(`${Number(ev.duration_s).toFixed(1)}s`);
-    if (ev.tokens && ev.tokens.total_tokens) pills.push(`${fmtTokens(ev.tokens.total_tokens)} tok`);
+    if (tokVal) pills.push(`${fmtTokens(tokVal)} tok`);
+    if (ev.synthetic) pills.push('from artifacts');
     if (pills.length) {
       const metaRow = document.createElement('div');
       metaRow.className = 'history-entry-meta';
@@ -380,12 +569,30 @@ export function renderHistoryTimeline(events, filter = state.historyFilter) {
       card.appendChild(metaRow);
     }
 
-    const bodyText = ev.response_text || ev.doubt_text || ev.summary || '';
+    const bodyText = (ev.response_text || ev.doubt_text || ev.summary || '').trim();
+    if (ev.title && ev.title.trim() && ev.title.trim() !== bodyText) {
+      const titleEl = document.createElement('div');
+      titleEl.className = 'history-entry-title';
+      titleEl.textContent = ev.title.trim();
+      card.appendChild(titleEl);
+    }
     if (bodyText) {
       const bodyEl = document.createElement('div');
       bodyEl.className = 'history-entry-body';
       bodyEl.textContent = bodyText;
       card.appendChild(bodyEl);
+    }
+
+    const revItems = Array.isArray(ev.review_items) ? ev.review_items.filter(Boolean) : [];
+    if (revItems.length) {
+      const rWrap = document.createElement('div');
+      rWrap.className = 'history-entry-table-list';
+      revItems.slice(0, 6).forEach(r => {
+        const line = document.createElement('div');
+        line.textContent = [r.item || 'Review', r.issue || r.evidence].filter(Boolean).join(': ');
+        rWrap.appendChild(line);
+      });
+      card.appendChild(rWrap);
     }
 
     const tableRows = Array.isArray(ev.table_responses)
@@ -485,14 +692,20 @@ export async function loadSessionHistory(jobId = null, options = {}) {
     state.historyLoading = false;
     if (!res.ok || !data || !data.ok) {
       renderMeasurementsAnalytics(null, session);
+      renderVerificationLogs([]);
+      renderMeasurementLogs([]);
       renderHistoryTimeline([], state.historyFilter);
       updateRailCounts();
       return null;
     }
     state.historyEvents = Array.isArray(data.events) ? data.events : [];
+    state.historyVerificationLogs = Array.isArray(data.verification_logs) ? data.verification_logs : [];
+    state.historyMeasurementLogs = Array.isArray(data.measurement_logs) ? data.measurement_logs : [];
     state.historyAnalytics = data.analytics || null;
     updateRailCounts();
     renderMeasurementsAnalytics(state.historyAnalytics, session || { id: targetId });
+    renderVerificationLogs(state.historyVerificationLogs);
+    renderMeasurementLogs(state.historyMeasurementLogs);
     renderHistoryTimeline(state.historyEvents, state.historyFilter);
     if (!options.quiet) {
       triggerHandoffReveal(document.getElementById('historyRail'));
@@ -502,6 +715,8 @@ export async function loadSessionHistory(jobId = null, options = {}) {
     if (seq === state._historySeq) {
       state.historyLoading = false;
       renderMeasurementsAnalytics(null, session);
+      renderVerificationLogs([]);
+      renderMeasurementLogs([]);
       renderHistoryTimeline([], state.historyFilter);
       updateRailCounts();
       if (!options.quiet) appendLog(`[HISTORY] Could not load session history: ${err.message}`, 'warning');
@@ -539,9 +754,13 @@ export async function recordClarificationAction(payload) {
       if (state.historyJobId === payload.jobId || state.activeSessionId === payload.jobId) {
         state.historyJobId = payload.jobId;
         state.historyEvents = Array.isArray(data.events) ? data.events : [];
+        state.historyVerificationLogs = Array.isArray(data.verification_logs) ? data.verification_logs : state.historyVerificationLogs;
+        state.historyMeasurementLogs = Array.isArray(data.measurement_logs) ? data.measurement_logs : state.historyMeasurementLogs;
         state.historyAnalytics = data.analytics || state.historyAnalytics;
         updateRailCounts();
         renderMeasurementsAnalytics(state.historyAnalytics, session || { id: payload.jobId });
+        renderVerificationLogs(state.historyVerificationLogs);
+        renderMeasurementLogs(state.historyMeasurementLogs);
         renderHistoryTimeline(state.historyEvents, state.historyFilter);
       }
       return data;
@@ -575,5 +794,7 @@ export function initHistoryRail() {
   applyHistoryRailState();
   updateRailCounts();
   renderMeasurementsAnalytics(null, null);
+  renderVerificationLogs([]);
+  renderMeasurementLogs([]);
   renderHistoryTimeline([], state.historyFilter);
 }
