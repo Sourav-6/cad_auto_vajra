@@ -30,7 +30,7 @@ from solidworks_api import (
 KERNEL = "solidworks"
 
 #: Bumped whenever a command's parameters, tiers or semantics change.
-MANIFEST_VERSION = 16
+MANIFEST_VERSION = 17
 
 
 class CommandError(SolidWorksError):
@@ -303,7 +303,6 @@ _UNSUPPORTED: Dict[str, str] = {
     # solid.draft implemented in W2b (best-effort: COM draft call; needs a SolidWorks machine)
     # solid.sweep / solid.loft / solid.rib implemented in W3 (remote-gated: COM signatures need real-SW verification)
     "solid.boundary_fill": "boundary features are scheduled for W3",
-    "solid.replace_face": "replace-face is scheduled for W3",
     "solid.box": "primitive boxes are not translated yet; draw a rectangle and extrude",
     "solid.cylinder": "primitive cylinders are not translated yet; draw a circle and extrude",
     "form.surface": "freeform is not supported by the SolidWorks backend",
@@ -323,10 +322,7 @@ _UNSUPPORTED: Dict[str, str] = {
     "sketch.circle.three_tangent": "tangent circles are scheduled for W2",
     "surface.loft": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.boundary": "surfaces are gated on D11/D12 and scheduled for M3.5",
-    "surface.offset": "surfaces are gated on D11/D12 and scheduled for M3.5",
-    "surface.extend": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.fillet": "surfaces are gated on D11/D12 and scheduled for M3.5",
-    "surface.stitch": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.thicken": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "form.prototype.*": "freeform is not supported by the SolidWorks backend",
 }
@@ -2317,5 +2313,64 @@ def _surface_trim(context: CommandContext, params: Dict[str, Any]) -> Dict[str, 
         remove_picked=bool(params.get("remove_picked", False)),
         sew=bool(params.get("sew", True)),
         name=context.feature_name(params.get("name"), "Surface-Trim"),
+    )
+    return result
+
+
+# --- M3.5 surface offset/extend + replace face + stitch (IModelDoc2 methods) ---
+
+@command("surface.offset", "medium",
+         "Offset a surface (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"thickness": "mm|expression", "reverse": "bool (default false)",
+                 "name": "str (optional)"},
+         required=("thickness",),
+         needs=("body",))
+def _surface_offset(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    thickness = context.length(_required(params, "thickness"), "thickness")
+    result = context.modeller.surface_offset(
+        thickness_mm=thickness,
+        reverse=bool(params.get("reverse", False)),
+        name=context.feature_name(params.get("name"), "Surface-Offset"),
+    )
+    return result
+
+
+@command("surface.extend", "medium",
+         "Extend a surface (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"extend_linear": "bool (default true)", "end_condition": "int (default 0)",
+                 "distance": "mm|expression (default 0)", "name": "str (optional)"},
+         required=(),
+         needs=("body",))
+def _surface_extend(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    distance = context.length(params.get("distance", 0.0), "distance") if params.get("distance") is not None else 0.0
+    result = context.modeller.surface_extend(
+        extend_linear=bool(params.get("extend_linear", True)),
+        end_condition=int(params.get("end_condition", 0)),
+        distance_mm=distance,
+        name=context.feature_name(params.get("name"), "Surface-Extend"),
+    )
+    return result
+
+
+@command("solid.replace_face", "medium",
+         "Replace a face (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"name": "str (optional)"},
+         required=(),
+         needs=("body",))
+def _solid_replace_face(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    result = context.modeller.replace_face(
+        name=context.feature_name(params.get("name"), "ReplaceFace"),
+    )
+    return result
+
+
+@command("surface.stitch", "medium",
+         "Stitch/knit surfaces into a solid (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"name": "str (optional)"},
+         required=(),
+         needs=("body",))
+def _surface_stitch(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    result = context.modeller.surface_stitch(
+        name=context.feature_name(params.get("name"), "Surface-Stitch"),
     )
     return result

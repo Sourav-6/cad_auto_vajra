@@ -3824,6 +3824,117 @@ class SolidWorksDocument:
             self._features.append(str(name))
         return {"feature": str(name)}
 
+    def surface_offset(self, thickness_mm: float, reverse: bool = False,
+                       name: str = "Surface-Offset") -> Dict[str, Any]:
+        """Offset a surface (best-effort COM call: IModelDoc2.InsertOffsetSurface)."""
+        fn = getattr(self.doc, "InsertOffsetSurface", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks offset surface is not available on this build "
+                "(InsertOffsetSurface missing)"
+            )
+        feat = None
+        try:
+            feat = fn(mm_to_m(float(thickness_mm)), bool(reverse))
+        except Exception:
+            feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError("SolidWorks could not create the offset surface")
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "thickness_mm": float(thickness_mm)}
+
+    def surface_extend(self, extend_linear: bool = True, end_condition: int = 0,
+                       distance_mm: float = 0.0,
+                       name: str = "Surface-Extend") -> Dict[str, Any]:
+        """Extend a surface (best-effort COM call: IModelDoc2.InsertExtendSurface)."""
+        fn = getattr(self.doc, "InsertExtendSurface", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks extend surface is not available on this build "
+                "(InsertExtendSurface missing)"
+            )
+        feat = None
+        try:
+            feat = fn(bool(extend_linear), int(end_condition), mm_to_m(float(distance_mm)))
+        except Exception:
+            feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError("SolidWorks could not create the extend surface")
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name)}
+
+    def replace_face(self, name: str = "ReplaceFace") -> Dict[str, Any]:
+        """Replace a face (best-effort COM call: IModelDoc2.InsertFeatureReplaceFace)."""
+        fn = getattr(self.doc, "InsertFeatureReplaceFace", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks replace face is not available on this build "
+                "(InsertFeatureReplaceFace missing)"
+            )
+        feat = None
+        try:
+            feat = fn()
+        except Exception:
+            feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError("SolidWorks could not replace the face")
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name)}
+
+    def surface_stitch(self, name: str = "Surface-Stitch") -> Dict[str, Any]:
+        """Stitch/knit surfaces into a solid (best-effort COM call: IModelDoc2.InsertSewRefSurface)."""
+        fn = getattr(self.doc, "InsertSewRefSurface", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks stitch surface is not available on this build "
+                "(InsertSewRefSurface missing)"
+            )
+        feat = None
+        try:
+            feat = fn()
+        except Exception:
+            feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError("SolidWorks could not stitch the surfaces")
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name)}
+
     def hole(self, plane: str, offset_mm: float, points: Sequence[Sequence[float]],
              diameter_mm: float, hole_type: str = "simple",
              depth_mm: Optional[float] = None, through_all: bool = False,
