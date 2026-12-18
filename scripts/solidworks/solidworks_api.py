@@ -814,6 +814,18 @@ class SolidWorksDocument:
                 raise SolidWorksError(f"SolidWorks could not export {target!r}: {result!r}")
         return target
 
+    def save_as_png(self, path: os.PathLike[str] | str) -> str:
+        """Save the current view as a PNG image via SaveAs."""
+        target = str(Path(path))
+        Path(target).parent.mkdir(parents=True, exist_ok=True)
+        try:
+            result = self.doc.SaveAs(target)
+        except Exception as exc:
+            raise SolidWorksError(f"SolidWorks could not save screenshot {target!r}: {exc}") from exc
+        if not Path(target).exists() or Path(target).stat().st_size == 0:
+            raise SolidWorksError(f"SolidWorks did not produce a screenshot at {target!r}")
+        return target
+
     # -- reference planes and sketches ------------------------------------
     def _base_plane_feature(self, plane: str) -> Any:
         names = SKETCH_PLANE_NAMES.get(plane, (plane,))

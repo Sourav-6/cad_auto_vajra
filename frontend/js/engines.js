@@ -14,7 +14,7 @@ export function applyKernelUiState() {
   if (codexBtn) {
     codexBtn.disabled = false;
     codexBtn.title = solidworks
-      ? 'Codex ACP + SolidWorks (labeling/measures via the COM adapter; no screenshots)'
+      ? 'Codex ACP + SolidWorks (labeling/measures/screenshots via the COM adapter)'
       : '';
   }
   const swBtn = document.getElementById('kernelSolidworksBtn');

@@ -46,7 +46,6 @@ PROTOCOL_VERSION = "2024-11-05"
 
 #: SolidCraft tools the bridges may still call that have no SolidWorks analogue.
 _SOLIDCRAFT_ONLY_TOOLS = {
-    "screenshot": "rendered viewport captures are a SolidCraft-only tool in this scaffold",
     "compare_picture": "image comparison is a SolidCraft-only tool in this scaffold",
 }
 
@@ -85,6 +84,8 @@ Supported commands (W1/W2 subset)
 Anything else (loft, sweep, hole wizard, shell, patterns, surfaces, freeform)
 fails with `not supported by the SolidWorks backend` and is marked
 `review_required`.  Do not replace an unsupported feature with a rough box.
+
+Screenshots are supported via `screenshot` (saves the current view as PNG).
 
 Workflow
 1. `new_design` or `open`, then `inspect_design`.
@@ -207,6 +208,10 @@ class SolidWorksServer:
              "inputSchema": schema({"skill": {"type": "string"}})},
             {"name": "validate", "description": "Check that a closed solid exists.",
              "inputSchema": schema()},
+            {"name": "screenshot", "description": "Capture the current view as a PNG image.",
+             "inputSchema": schema({"view": {"type": "string"},
+                                    "width": {"type": "integer"},
+                                    "height": {"type": "integer"}})},
         ]
 
     def call_tool(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -299,6 +304,40 @@ class SolidWorksServer:
         self._context = None
         _log("close_design")
         return {"ok": True, "closed": True}
+
+    def _tool_screenshot(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        self._require_document()
+        import base64
+        import os
+        import tempfile
+        view = str(arguments.get("view") or "iso").strip().lower()
+        # Try to set the named view before capturing.
+        try:
+            named = {"iso": "Isometric", "top": "Top", "front": "Front",
+                     "right": "Right", "back": "Back", "left": "Left",
+                     "bottom": "Bottom"}.get(view, view.title())
+            self._doc.call(lambda: self._doc.doc.ShowNamedView2(named, -1))
+        except Exception:
+            pass
+        try:
+            self._doc.call(lambda: self._doc.doc.ViewZoomToFit())
+        except Exception:
+            pass
+        fd, tmp_path = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        try:
+            saved = self._doc.call(lambda: self._doc.save_as_png(tmp_path))
+            if not os.path.exists(tmp_path) or os.path.getsize(tmp_path) == 0:
+                raise SolidWorksError("SolidWorks did not produce a screenshot")
+            with open(tmp_path, "rb") as fh:
+                data = base64.b64encode(fh.read()).decode("ascii")
+        finally:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        return {"content": [{"type": "image", "data": data,
+                            "mimeType": "image/png"}]}
 
     # -- modeling tools ----------------------------------------------------
     def _tool_batch(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
