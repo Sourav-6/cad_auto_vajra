@@ -30,7 +30,7 @@ from solidworks_api import (
 KERNEL = "solidworks"
 
 #: Bumped whenever a command's parameters, tiers or semantics change.
-MANIFEST_VERSION = 18
+MANIFEST_VERSION = 19
 
 
 class CommandError(SolidWorksError):
@@ -320,7 +320,6 @@ _UNSUPPORTED: Dict[str, str] = {
     "sketch.arc.tangent": "tangent and multi-tangent arcs are scheduled for W2",
     "sketch.circle.two_tangent": "tangent circles are scheduled for W2",
     "sketch.circle.three_tangent": "tangent circles are scheduled for W2",
-    "surface.loft": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.boundary": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.fillet": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "form.prototype.*": "freeform is not supported by the SolidWorks backend",
@@ -2392,5 +2391,23 @@ def _surface_thicken(context: CommandContext, params: Dict[str, Any]) -> Dict[st
         face_index=int(params.get("face_index", 0)),
         fill_volume=bool(params.get("fill_volume", False)),
         name=context.feature_name(params.get("name"), "Thicken"),
+    )
+    return result
+
+
+# --- M3.5 surface loft (best-effort: IModelDoc2.InsertLoftRefSurface) ---
+
+@command("surface.loft", "medium",
+         "Loft profiles into a surface (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"closed": "bool (default false)", "keep_tangency": "bool (default true)",
+                 "force_non_rational": "bool (default false)", "name": "str (optional)"},
+         required=(),
+         needs=("body",))
+def _surface_loft(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    result = context.modeller.surface_loft(
+        closed=bool(params.get("closed", False)),
+        keep_tangency=bool(params.get("keep_tangency", True)),
+        force_non_rational=bool(params.get("force_non_rational", False)),
+        name=context.feature_name(params.get("name"), "Surface-Loft"),
     )
     return result

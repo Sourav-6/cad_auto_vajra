@@ -3972,6 +3972,39 @@ class SolidWorksDocument:
         self._features.append(str(name))
         return {"feature": str(name), "thickness_mm": float(thickness_mm)}
 
+    def surface_loft(self, closed: bool = False, keep_tangency: bool = True,
+                     force_non_rational: bool = False,
+                     name: str = "Surface-Loft") -> Dict[str, Any]:
+        """Loft selected profiles into a surface (best-effort: IModelDoc2.InsertLoftRefSurface)."""
+        fn = getattr(self.doc, "InsertLoftRefSurface2", None) or getattr(self.doc, "InsertLoftRefSurface", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks loft surface is not available on this build "
+                "(InsertLoftRefSurface missing)"
+            )
+        feat = None
+        try:
+            if "2" in getattr(fn, "__name__", ""):
+                feat = fn(bool(closed), bool(keep_tangency), bool(force_non_rational),
+                          1.0, 0, 0)
+            else:
+                feat = fn(bool(closed), bool(keep_tangency), bool(force_non_rational))
+        except Exception:
+            feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError("SolidWorks could not create the loft surface")
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name)}
+
     def hole(self, plane: str, offset_mm: float, points: Sequence[Sequence[float]],
              diameter_mm: float, hole_type: str = "simple",
              depth_mm: Optional[float] = None, through_all: bool = False,
