@@ -530,6 +530,8 @@ Gate: D3 (assemblies are needed) and D2 (`.sldasm` artifact) confirmed.
       `list_commands`/`describe_command` surfaces do not list them as usable commands.
 - [x] M4 was unblocked this round only for non-COM documentation/scope reconciliation. Live COM
       assembly/mate/editing/screenshot work still needs a live SolidWorks desktop session from here.
+- [x] This round confirmed M4 stays blocked for its COM-gated work: a live SolidWorks desktop
+      session is still not usable from this session for assembly/mate/editing/screenshot.
 - [ ] Assembly template, `AddComponent5`, mates, `.sldasm` save/export.
 - [ ] `parameters.change` / `timeline.edit` rebuild without topology loss.
 - [ ] `screenshot` / `compare_picture`.
