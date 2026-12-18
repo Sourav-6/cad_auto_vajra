@@ -346,14 +346,26 @@ def _variant_array(values: Sequence[Any]) -> Any:
 
 
 def _safe_get(obj: Any, name: str, default: Any = None) -> Any:
+    """Read a COM attribute, calling it if it is a method.
+
+    Late-bound SolidWorks dispatch exposes some members (``GetFaces`` on a body,
+    for example) as methods and others (``Name``) as properties.  A plain
+    ``getattr`` returns the method object for the former, which then fails when
+    iterated.  Call method-valued attributes but keep the original value when a
+    dispatch object only looks callable (some COM properties reject ``()``).
+    """
     try:
-        return getattr(obj, name)
+        value = getattr(obj, name)
     except Exception:
+        return default
+    if callable(value):
         try:
-            method = getattr(obj, name)
-            return method() if callable(method) else method
+            called = value()
+            if called is not None:
+                return called
         except Exception:
-            return default
+            pass
+    return value
 
 
 def _first(result: Any) -> Any:
@@ -715,6 +727,25 @@ class SolidWorksDocument:
 
     def clear_selection(self) -> None:
         self.doc.ClearSelection2(True)
+
+    def _select_by_id2(self, name: Any, type_name: str, x: float = 0.0, y: float = 0.0,
+                       z: float = 0.0, append: bool = False, mark: int = 0,
+                       option: int = 0) -> bool:
+        """Select an entity across SolidWorks COM versions.
+
+        The ``Callout`` parameter is typed as a dispatch object. SolidWorks
+        2026 rejects ``None`` with a type mismatch, while older builds reject
+        an integer. Try both rather than letting one version's convention
+        break the adapter.
+        """
+        for callout in (None, 0):
+            try:
+                if self.ext.SelectByID2(name, type_name, x, y, z, bool(append),
+                                        int(mark), callout, int(option)):
+                    return True
+            except Exception:
+                continue
+        return False
 
     def _whats_wrong(self) -> int:
         try:
@@ -1105,11 +1136,19 @@ class SolidWorksDocument:
         center_point = None
         for getter in ("GetCenterPoint2", "GetCenterPoint"):
             try:
-                center_point = getattr(arc, getter)()
-                if center_point is not None:
-                    break
+                value = getattr(arc, getter, None)
+                candidate = value() if callable(value) else value
             except Exception:
-                center_point = None
+                continue
+            # Some SolidWorks builds return the center as a raw coordinate tuple;
+            # it has no Select4/Select and cannot drive a dimension. Prefer a
+            # real SketchPoint from the sketch below in that case.
+            if candidate is None or isinstance(candidate, (tuple, list)):
+                continue
+            center_point = candidate
+            break
+        if center_point is None:
+            center_point = self._point_obj_at_uv(uc, vc)
         center_id = self._register(
             _SketchEntity(f"{circle_id}.center", "point", center_point, uc, vc)
         )
@@ -3536,14 +3575,20 @@ class SolidWorksDocument:
             return False
         offset = 0.01  # 10 mm outside the pick along each axis
         radius = 0.0005  # 0.5 mm ray radius
+        # IModelDocExtension.SelectByRay takes 11 scalar arguments, not the
+        # two arrays used by IModelDoc.SelectByRay. The extension method is what
+        # SolidWorks 2026 exposes on ModelDoc2.Extension.
         for axis in ((1.0, 0.0, 0.0), (-1.0, 0.0, 0.0),
                      (0.0, 1.0, 0.0), (0.0, -1.0, 0.0),
                      (0.0, 0.0, 1.0), (0.0, 0.0, -1.0)):
             start = [x + axis[0] * offset, y + axis[1] * offset, z + axis[2] * offset]
             direction = [-axis[0], -axis[1], -axis[2]]
             try:
-                hit = select(_variant_array(start), _variant_array(direction),
-                             radius, SW_SEL_EDGES, append, 0, None)
+                hit = select(
+                    start[0], start[1], start[2],
+                    direction[0], direction[1], direction[2],
+                    radius, SW_SEL_EDGES, bool(append), 0, 0,
+                )
             except Exception:
                 hit = False
             if hit:
@@ -3560,7 +3605,7 @@ class SolidWorksDocument:
             append = index > 0
             ok = self._select_edge_by_ray(x, y, z, append)
             if not ok:
-                ok = self.ext.SelectByID2("", "EDGE", x, y, z, append, 0, None, 0)
+                ok = self._select_by_id2("", "EDGE", x, y, z, append=append)
             if not ok:
                 raise SolidWorksError(
                     f"no edge was found at [{point[0]:g}, {point[1]:g}, {point[2]:g}] mm"
@@ -3669,11 +3714,7 @@ class SolidWorksDocument:
     def _select_feature_by_name(self, name: str, append: bool = False,
                                 mark: int = 0, type_name: str = "BODYFEATURE") -> str:
         name = str(name)
-        ok = False
-        try:
-            ok = bool(self.ext.SelectByID2(name, type_name, 0, 0, 0, append, mark, None, 0))
-        except Exception:
-            ok = False
+        ok = self._select_by_id2(name, type_name, append=append, mark=mark)
         if not ok:
             try:
                 feats = self.fm.GetFeatures(True)
@@ -3703,12 +3744,9 @@ class SolidWorksDocument:
             ok = False
             for cand in candidates:
                 for type_name in ("AXIS", "REFAXIS", "SKETCHSEGMENT", "BODYFEATURE", "EXTSKETCHSEGMENT"):
-                    try:
-                        if self.ext.SelectByID2(cand, type_name, 0, 0, 0, False, 0, None, 0):
-                            ok = True
-                            break
-                    except Exception:
-                        continue
+                    if self._select_by_id2(cand, type_name):
+                        ok = True
+                        break
                 if ok:
                     break
             if not ok:
@@ -3735,7 +3773,7 @@ class SolidWorksDocument:
                 x, y, z = (mm_to_m(v) for v in pt)
                 ok = self._select_edge_by_ray(x, y, z, False)
                 if not ok:
-                    ok = bool(self.ext.SelectByID2("", "EDGE", x, y, z, False, 0, None, 0))
+                    ok = self._select_by_id2("", "EDGE", x, y, z)
                 if not ok:
                     raise SolidWorksError("could not select axis edge")
                 return
@@ -3750,7 +3788,7 @@ class SolidWorksDocument:
             name = _resolve_base_plane(str(plane))
             for type_name in ("PLANE", "DATUMPLANE"):
                 try:
-                    if self.ext.SelectByID2(name, type_name, 0, 0, 0, False, 0, None, 0):
+                    if self._select_by_id2(name, type_name):
                         return
                 except Exception:
                     pass
@@ -3773,7 +3811,7 @@ class SolidWorksDocument:
     def _select_body_by_name(self, name: str, append: bool = False, mark: int = 0) -> None:
         name = str(name)
         try:
-            if self.ext.SelectByID2(name, "SOLIDBODY", 0, 0, 0, append, mark, None, 0):
+            if self._select_by_id2(name, "SOLIDBODY", append=append, mark=mark):
                 return
         except Exception:
             pass
@@ -3963,7 +4001,7 @@ class SolidWorksDocument:
         if features:
             for fname in features:
                 try:
-                    self.ext.SelectByID2(str(fname), "BODYFEATURE", 0, 0, 0, True, 2, None, 0)
+                    self._select_by_id2(str(fname), "BODYFEATURE", append=True, mark=2)
                 except Exception:
                     self._select_feature_by_name(str(fname), True, 2, "BODYFEATURE")
         if bodies:
@@ -3972,7 +4010,7 @@ class SolidWorksDocument:
                     self._select_body_by_name(str(bname), True, 256)
                 except SolidWorksError as exc:
                     try:
-                        if not self.ext.SelectByID2(str(bname), "SOLIDBODY", 0, 0, 0, True, 256, None, 0):
+                        if not self._select_by_id2(str(bname), "SOLIDBODY", append=True, mark=256):
                             raise exc
                     except SolidWorksError:
                         raise
@@ -4011,7 +4049,7 @@ class SolidWorksDocument:
         self._select_axis(direction)
         for fname in features:
             try:
-                if not self.ext.SelectByID2(str(fname), "BODYFEATURE", 0, 0, 0, True, 4, None, 0):
+                if not self._select_by_id2(str(fname), "BODYFEATURE", append=True, mark=4):
                     self._select_feature_by_name(str(fname), True, 4, "BODYFEATURE")
             except SolidWorksError:
                 raise
@@ -4056,7 +4094,7 @@ class SolidWorksDocument:
         self._select_axis(axis)
         for fname in features:
             try:
-                if not self.ext.SelectByID2(str(fname), "BODYFEATURE", 0, 0, 0, True, 4, None, 0):
+                if not self._select_by_id2(str(fname), "BODYFEATURE", append=True, mark=4):
                     self._select_feature_by_name(str(fname), True, 4, "BODYFEATURE")
             except SolidWorksError:
                 raise
@@ -4485,30 +4523,29 @@ class SolidWorksDocument:
             if faces_filter == "cylinders":
                 pass
             for face_index, face in enumerate(_safe_get(body, "GetFaces", []) or ()):
-                surface = None
-                try:
-                    surface = face.GetSurface()
-                except Exception:
-                    surface = None
+                # GetSurface is a method on some SolidWorks builds and a property
+                # on others; _safe_get handles both without calling a dispatch
+                # object that rejects ``()``.
+                surface = _safe_get(face, "GetSurface", None)
                 face_type = "other"
                 extra: Dict[str, Any] = {}
                 if surface is not None:
                     try:
-                        if surface.IsPlane():
+                        if _safe_get(surface, "IsPlane", False):
                             face_type = "plane"
-                        elif surface.IsCylinder():
+                        elif _safe_get(surface, "IsCylinder", False):
                             face_type = "cylinder"
-                            params = list(surface.CylinderParams())
+                            params = list(_safe_get(surface, "CylinderParams", ()))
                             extra = {
                                 "origin": [m_to_mm(value) for value in params[0:3]],
                                 "axis": list(params[3:6]),
                                 "radius": m_to_mm(params[6]),
                             }
-                        elif surface.IsCone():
+                        elif _safe_get(surface, "IsCone", False):
                             face_type = "cone"
-                        elif surface.IsSphere():
+                        elif _safe_get(surface, "IsSphere", False):
                             face_type = "sphere"
-                        elif surface.IsTorus():
+                        elif _safe_get(surface, "IsTorus", False):
                             face_type = "torus"
                     except Exception:
                         pass

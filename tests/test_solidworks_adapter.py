@@ -288,15 +288,16 @@ class FakeExtension:
         values = getattr(value, 'value', value)
         return [float(item) for item in values]
 
-    def SelectByRay(self, start, direction, radius, kind, append, mark, callout):
-        self.log.add('SelectByRay', self._floats(start), self._floats(direction),
-                     radius, kind, append)
+    def SelectByRay(self, wx, wy, wz, dx, dy, dz, radius, kind, append, mark, option):
+        start = [wx, wy, wz]
+        direction = [dx, dy, dz]
+        self.log.add('SelectByRay', start, direction, radius, kind, append)
         if not self.ray_ok:
             return False
         if append:
-            self.selected.append((kind, tuple(self._floats(start))))
+            self.selected.append((kind, tuple(start)))
         else:
-            self.selected = [(kind, tuple(self._floats(start)))]
+            self.selected = [(kind, tuple(start))]
         return True
 
     def SelectByID2(self, name, kind, x, y, z, append, mark, callout, option):
