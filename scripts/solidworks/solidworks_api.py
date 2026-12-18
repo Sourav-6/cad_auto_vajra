@@ -4005,6 +4005,34 @@ class SolidWorksDocument:
         self._features.append(str(name))
         return {"feature": str(name)}
 
+    def surface_cut(self, flip: bool = False, keep_piece_index: int = 0,
+                    name: str = "Surface-Cut") -> Dict[str, Any]:
+        """Cut a surface with another surface (best-effort: IModelDoc2.InsertCutSurface)."""
+        fn = getattr(self.doc, "InsertCutSurface", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks cut surface is not available on this build "
+                "(InsertCutSurface missing)"
+            )
+        feat = None
+        try:
+            feat = fn(bool(flip), int(keep_piece_index))
+        except Exception:
+            feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError("SolidWorks could not cut the surface")
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name)}
+
     def hole(self, plane: str, offset_mm: float, points: Sequence[Sequence[float]],
              diameter_mm: float, hole_type: str = "simple",
              depth_mm: Optional[float] = None, through_all: bool = False,

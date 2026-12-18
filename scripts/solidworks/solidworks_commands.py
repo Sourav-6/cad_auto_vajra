@@ -30,7 +30,7 @@ from solidworks_api import (
 KERNEL = "solidworks"
 
 #: Bumped whenever a command's parameters, tiers or semantics change.
-MANIFEST_VERSION = 19
+MANIFEST_VERSION = 20
 
 
 class CommandError(SolidWorksError):
@@ -2409,5 +2409,22 @@ def _surface_loft(context: CommandContext, params: Dict[str, Any]) -> Dict[str, 
         keep_tangency=bool(params.get("keep_tangency", True)),
         force_non_rational=bool(params.get("force_non_rational", False)),
         name=context.feature_name(params.get("name"), "Surface-Loft"),
+    )
+    return result
+
+
+# --- M3.5 surface cut (best-effort: IModelDoc2.InsertCutSurface) ---
+
+@command("surface.cut", "medium",
+         "Cut a surface with another surface (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"flip": "bool (default false)", "keep_piece_index": "int (default 0)",
+                 "name": "str (optional)"},
+         required=(),
+         needs=("body",))
+def _surface_cut(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    result = context.modeller.surface_cut(
+        flip=bool(params.get("flip", False)),
+        keep_piece_index=int(params.get("keep_piece_index", 0)),
+        name=context.feature_name(params.get("name"), "Surface-Cut"),
     )
     return result
