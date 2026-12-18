@@ -179,8 +179,21 @@ def analyze_drawing(query=""):
         importlib.reload(blueprint_analyzer)
         _, text, target_vol, problem_id, callout_numbers = blueprint_analyzer.extract_drawing_data(target)
         steps, title, meta = blueprint_analyzer.analyze_and_synthesize(target)
-        if job_dir is not None and target_vol is not None:
-            sessions._write_session_meta(job_dir, target_volume_mm3=target_vol)
+        bp_units = 'IPS' if 'inch' in text.lower() or 'ips' in text.lower() else 'MMGS'
+        if job_dir is not None:
+            bp_meta = {
+                'filename': filename,
+                'title': title,
+                'units': bp_units,
+                'target_volume_mm3': target_vol,
+                'callouts': list(callout_numbers or [])[:24],
+                'features': [str(s[0]) for s in (steps or [])][:12],
+                'analyzed_at': time.strftime('%Y-%m-%dT%H:%M:%S'),
+            }
+            meta_kwargs = {'blueprint_analysis': bp_meta}
+            if target_vol is not None:
+                meta_kwargs['target_volume_mm3'] = target_vol
+            sessions._write_session_meta(job_dir, **meta_kwargs)
 
         intent = []
         for line in text.splitlines():

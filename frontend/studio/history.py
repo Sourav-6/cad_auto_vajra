@@ -612,6 +612,264 @@ def extract_verification_logs(job_dir: str | Path) -> list[dict]:
     return logs
 
 
+def extract_identified_measurements(
+    job_dir: str | Path,
+    *,
+    ver_logs: list[dict] | None = None,
+    meas_logs: list[dict] | None = None,
+) -> list[dict]:
+    """Build unified Identified Measurements rows from evidence, validation, review, bodies & blueprint callouts."""
+    target = Path(job_dir)
+    if not target.is_dir():
+        return []
+
+    evidence = sessions._read_json_file(target / 'evidence.json') or {}
+    validation = sessions._read_json_file(target / 'validation.json') or {}
+    mod_rev = sessions._read_json_file(target / 'modeling_review.json') or {}
+    meta = sessions._read_json_file(target / 'session.json') or {}
+
+    if ver_logs is None:
+        ver_logs = extract_verification_logs(target)
+    if meas_logs is None:
+        meas_logs = extract_measurement_logs(target)
+
+    rows = []
+    seen_sigs = set()
+
+    def _push(row):
+        sig = (
+            row.get('category', ''),
+            row.get('name', '').lower(),
+            row.get('nominal', ''),
+            row.get('actual', ''),
+            row.get('source', ''),
+        )
+        if sig in seen_sigs:
+            return
+        seen_sigs.add(sig)
+        rows.append(row)
+
+    # 1. Target vs Measured Total Volume summary row
+    target_vol = (
+        _extract_expected_volume_from_validation(validation)
+        or _float_or_none(meta.get('target_volume_mm3'))
+        or _float_or_none(evidence.get('target_volume_mm3') or evidence.get('target_vol'))
+    )
+    measured_vol = _float_or_none(validation.get('volume_mm3')) or _float_or_none(meta.get('volume_mm3'))
+    if measured_vol is None and meas_logs:
+        measured_vol = meas_logs[-1].get('volume_mm3')
+    if target_vol is not None or measured_vol is not None:
+        delta_txt = '—'
+        vol_status = 'identified'
+        if target_vol is not None and target_vol > 0 and measured_vol is not None:
+            dv = measured_vol - target_vol
+            ep = (dv / target_vol) * 100.0
+            delta_txt = f"{'+' if dv > 0 else ''}{dv:,.1f} mm³ ({'+' if ep > 0 else ''}{ep:.2f}%)"
+            vol_status = 'passed' if abs(ep) <= 2.0 else ('unchecked' if abs(ep) <= 8.0 else 'failed')
+        elif measured_vol is not None and validation.get('ok') is True:
+            vol_status = 'passed'
+        _push({
+            'id': 'VOL-TOTAL',
+            'name': 'Total Part Volume',
+            'source': 'validation.json' if validation.get('volume_mm3') is not None else ('session.json' if meta.get('volume_mm3') is not None else 'measurements'),
+            'category': 'volume',
+            'kind': 'volume',
+            'nominal': f"{target_vol:,.1f} mm³" if target_vol is not None else '—',
+            'nominal_mm': round(target_vol, 2) if target_vol is not None else None,
+            'actual': f"{measured_vol:,.1f} mm³" if measured_vol is not None else '—',
+            'actual_mm': round(measured_vol, 2) if measured_vol is not None else None,
+            'delta': delta_txt,
+            'status': vol_status,
+            'detail': 'Target blueprint volume vs measured solid CAD volume',
+        })
+
+    # 2. Index validation requirement items for status cross-linking
+    req_raw = validation.get('requirements') if isinstance(validation.get('requirements'), dict) else {}
+    req_items = req_raw.get('items') if isinstance(req_raw.get('items'), list) else []
+    req_by_text = {}
+    req_by_nom = []
+    for idx, r in enumerate(req_items):
+        if not isinstance(r, dict):
+            continue
+        rid = str(r.get('id') or f'REQ-{idx + 1}').strip()
+        src_txt = _clean_text(r.get('source_text') or '', 120)
+        nom_mm = _float_or_none(r.get('nominal_mm'))
+        tol_mm = _float_or_none(r.get('tolerance_mm'))
+        act_mm = _float_or_none(r.get('actual_mm'))
+        st = str(r.get('status') or 'unchecked').strip().lower()
+        row = {
+            'id': rid,
+            'name': src_txt or rid,
+            'source': _clean_text(r.get('source_document') or 'validation.json', 80),
+            'category': 'requirement',
+            'kind': str(r.get('kind') or 'linear').lower(),
+            'nominal': f"{nom_mm:.3f}".rstrip('0').rstrip('.') + ' mm' if nom_mm is not None else (src_txt or '—'),
+            'nominal_mm': nom_mm,
+            'actual': f"{act_mm:.3f} mm" if act_mm is not None else '—',
+            'actual_mm': act_mm,
+            'delta': f"±{tol_mm:g} mm" if tol_mm is not None else (f"×{r.get('count')}" if r.get('count') else '—'),
+            'status': st,
+            'detail': _clean_text(r.get('detail') or '', 180),
+        }
+        _push(row)
+        if src_txt:
+            req_by_text[src_txt.lower()] = row
+        if nom_mm is not None:
+            req_by_nom.append((nom_mm, row))
+
+    # 3. Validation checks across validation files
+    for vl in ver_logs:
+        for chk in (vl.get('checks') or []):
+            cid = str(chk.get('id') or 'check').strip()
+            exp_v = chk.get('expected')
+            act_v = chk.get('actual')
+            _push({
+                'id': cid,
+                'name': cid.replace('_', ' ').title(),
+                'source': vl.get('source') or 'validation.json',
+                'category': 'check',
+                'kind': 'check',
+                'nominal': str(exp_v) if exp_v is not None else '—',
+                'nominal_mm': _float_or_none(exp_v),
+                'actual': str(act_v) if act_v is not None else '—',
+                'actual_mm': _float_or_none(act_v),
+                'delta': '—',
+                'status': str(chk.get('status') or 'unchecked').lower(),
+                'detail': _clean_text(chk.get('detail') or '', 180),
+            })
+
+    # 4. Evidence extracted dimensions (documents[].dimensions[])
+    ev_idx = 0
+    for doc in (evidence.get('documents') or []):
+        if not isinstance(doc, dict):
+            continue
+        doc_name = _clean_text(doc.get('name') or evidence.get('root_document') or 'evidence.json', 80)
+        for dim in (doc.get('dimensions') or []):
+            if not isinstance(dim, dict):
+                continue
+            ev_idx += 1
+            text_raw = _clean_text(dim.get('text') or '', 80)
+            nom_orig = _float_or_none(dim.get('nominal'))
+            unit = str(dim.get('unit') or '').strip()
+            nom_mm = _float_or_none(dim.get('nominal_mm'))
+            tol_mm = _float_or_none(dim.get('tolerance_mm'))
+            tol_raw = dim.get('tolerance')
+            cnt = _int_or_none(dim.get('count')) or 1
+            pg = _int_or_none(dim.get('page')) or 1
+            # Cross-link validation status if present
+            matched = req_by_text.get(text_raw.lower()) if text_raw else None
+            if matched is None and nom_mm is not None:
+                for cand_mm, cand_row in req_by_nom:
+                    if abs(cand_mm - nom_mm) < 0.05:
+                        matched = cand_row
+                        break
+            nom_str = text_raw or (f"{nom_orig:g} {unit}".strip() if nom_orig is not None else '—')
+            if nom_mm is not None and unit.lower() in ('inch', 'in'):
+                nom_str = f"{nom_str} ({nom_mm:g} mm)"
+            elif nom_mm is not None and text_raw and '°' not in text_raw and str(nom_mm) not in nom_str:
+                nom_str = f"{nom_str} ({nom_mm:g} mm)"
+            tol_str = f"±{tol_mm:g} mm" if tol_mm is not None else (str(tol_raw) if tol_raw else (f"×{cnt}" if cnt > 1 else '—'))
+            _push({
+                'id': f"DIM-{ev_idx}",
+                'name': text_raw or f"Dim {ev_idx}",
+                'source': f"{doc_name} (p.{pg})",
+                'category': 'evidence',
+                'kind': str(dim.get('kind') or 'linear').lower(),
+                'nominal': nom_str,
+                'nominal_mm': nom_mm,
+                'actual': matched.get('actual', '—') if matched else '—',
+                'actual_mm': matched.get('actual_mm') if matched else None,
+                'delta': tol_str,
+                'status': matched.get('status', 'identified') if matched else 'identified',
+                'detail': f"Count: {cnt} · Kind: {dim.get('kind') or 'linear'}",
+            })
+
+    # 5. Modeling review engineering dimensions (modeling_review.json)
+    dims_map = mod_rev.get('drawing_dimensions_mm')
+    if isinstance(dims_map, dict):
+        for k, v in list(dims_map.items())[:40]:
+            val_num = _float_or_none(v)
+            _push({
+                'id': f"REV-{len(rows) + 1}",
+                'name': str(k).replace('_', ' ').title(),
+                'source': 'modeling_review.json',
+                'category': 'evidence',
+                'kind': 'linear',
+                'nominal': f"{val_num:g} mm" if val_num is not None else str(v),
+                'nominal_mm': val_num,
+                'actual': '—',
+                'actual_mm': None,
+                'delta': '—',
+                'status': 'identified',
+                'detail': 'Extracted review dimension',
+            })
+
+    # 6. Solid Body & Part Measurement Logs (measurements.json / *_measure.json / cad_validation.json)
+    for m_idx, ml in enumerate(meas_logs[:30]):
+        pn = ml.get('part_number') or ml.get('label') or f"Meas {m_idx + 1}"
+        bodies = ml.get('bodies') or []
+        if bodies:
+            for b_idx, b in enumerate(bodies):
+                bname = b.get('name') or f"Body {b_idx + 1}"
+                bvol = b.get('volume_mm3')
+                barea = b.get('area_mm2')
+                bb = b.get('bbox')
+                bb_txt = ' × '.join(f"{x:g}" for x in bb) + ' mm' if isinstance(bb, list) and len(bb) == 3 else '—'
+                _push({
+                    'id': f"BODY-{m_idx + 1}.{b_idx + 1}",
+                    'name': f"{pn}: {bname}" if pn != bname else bname,
+                    'source': ml.get('source') or 'measure',
+                    'category': 'body',
+                    'kind': 'solid_body',
+                    'nominal': bb_txt,
+                    'nominal_mm': None,
+                    'actual': f"{bvol:,.1f} mm³" if bvol is not None else '—',
+                    'actual_mm': bvol,
+                    'delta': f"{barea:,.0f} mm²" if barea is not None else '—',
+                    'status': 'passed' if b.get('closed') is True else ('failed' if b.get('closed') is False else 'identified'),
+                    'detail': f"BBox: {bb_txt}" if bb_txt != '—' else '',
+                })
+        elif ml.get('volume_mm3') is not None:
+            _push({
+                'id': f"MEAS-{m_idx + 1}",
+                'name': str(pn),
+                'source': ml.get('source') or 'measure',
+                'category': 'body',
+                'kind': 'volume',
+                'nominal': '—',
+                'nominal_mm': None,
+                'actual': f"{ml['volume_mm3']:,.1f} mm³",
+                'actual_mm': ml['volume_mm3'],
+                'delta': f"{ml['area_mm2']:,.0f} mm²" if ml.get('area_mm2') is not None else '—',
+                'status': 'passed' if ml.get('closed') is True else ('failed' if ml.get('closed') is False else 'identified'),
+                'detail': f"{ml['body_count']} bodies" if ml.get('body_count') is not None else '',
+            })
+
+    # 7. Blueprint analyzer callouts before full evidence exists
+    bp = meta.get('blueprint_analysis') if isinstance(meta.get('blueprint_analysis'), dict) else {}
+    bp_callouts = bp.get('callouts') if isinstance(bp.get('callouts'), list) else []
+    if bp_callouts and ev_idx == 0:
+        u = 'in' if str(bp.get('units') or '').upper() == 'IPS' else 'mm'
+        for idx, c in enumerate(bp_callouts[:24]):
+            c_num = _float_or_none(c)
+            _push({
+                'id': f"BP-{idx + 1}",
+                'name': f"Callout #{idx + 1}",
+                'source': _clean_text(bp.get('filename') or 'blueprint', 80),
+                'category': 'blueprint',
+                'kind': 'callout',
+                'nominal': f"{c} {u}",
+                'nominal_mm': round(c_num * 25.4, 3) if (c_num is not None and u == 'in') else c_num,
+                'actual': '—',
+                'actual_mm': None,
+                'delta': '—',
+                'status': 'identified',
+                'detail': 'Detected 2D blueprint dimension callout',
+            })
+
+    return rows
+
+
 def _synthesize_legacy_events(
     job_dir: Path,
     meas_logs: list[dict] | None = None,
@@ -640,9 +898,26 @@ def _synthesize_legacy_events(
         'model': model,
         'status': 'running',
         'title': f"Started CAD session: {meta.get('name') or job_dir.name}",
-        'summary': _clean_text(meta.get('prompt') or '', 400),
+        'summary': _clean_text(meta.get('prompt') or '', 2000),
         'synthetic': True,
     })
+
+    checkpoint = sessions._read_json_file(job_dir / 'checkpoint.json') or {}
+    comp_outs = checkpoint.get('completed_outputs') if isinstance(checkpoint.get('completed_outputs'), list) else []
+    if checkpoint and (comp_outs or checkpoint.get('sc_path') or checkpoint.get('partial_sc_path') or checkpoint.get('status')):
+        cp_names = [Path(str(co.get('path') or co.get('name') or '')).name for co in comp_outs if isinstance(co, (dict, str))]
+        cp_names = [n for n in cp_names if n]
+        events.append({
+            'id': 'syn_checkpoint',
+            'ts': str(checkpoint.get('updated_at') or updated_ts),
+            'kind': 'checkpoint_saved',
+            'engine': engine,
+            'model': model,
+            'status': str(checkpoint.get('status') or 'checkpoint'),
+            'title': f"Checkpoint saved ({len(cp_names) or 1} artifact(s))",
+            'summary': ', '.join(cp_names[:6]) if cp_names else (Path(str(checkpoint.get('sc_path') or '')).name or 'Checkpoint state persisted'),
+            'synthetic': True,
+        })
 
     rev_text = _clean_text(
         val.get('clarification')
@@ -685,7 +960,22 @@ def _synthesize_legacy_events(
             'synthetic': True,
         })
 
-    checkpoint = sessions._read_json_file(job_dir / 'checkpoint.json') or {}
+    if ver_logs:
+        primary_ver = ver_logs[0]
+        checks = primary_ver.get('checks') or []
+        p_cnt = sum(1 for c in checks if c.get('status') in ('passed', 'ok'))
+        events.append({
+            'id': 'syn_verify',
+            'ts': primary_ver.get('ts') or updated_ts,
+            'kind': 'verification_completed',
+            'engine': engine,
+            'model': model,
+            'status': primary_ver.get('status') or 'info',
+            'title': f"Verification: {primary_ver.get('title') or primary_ver.get('source')} ({primary_ver.get('status', 'info').replace('_', ' ').title()})",
+            'summary': (f"{p_cnt}/{len(checks)} checks passed" if checks else primary_ver.get('summary') or ''),
+            'synthetic': True,
+        })
+
     status = sessions._session_status(checkpoint, val, meta, job_dir=job_dir)
     end_kind = 'build_completed' if status == 'completed' else ('build_stopped' if status == 'stopped' else 'build_failed')
     if status in ('completed', 'review_required', 'failed', 'stopped', 'timed_out'):
@@ -950,20 +1240,24 @@ def session_history_payload(job_id: str) -> tuple[int, dict]:
     if target is None:
         return 404, {'ok': False, 'error': 'Unknown session'}
     events, ver_logs, meas_logs, synthetic = load_effective_interactions(target)
+    ident_meas = extract_identified_measurements(target, ver_logs=ver_logs, meas_logs=meas_logs)
     analytics = compute_session_analytics(target, events=events, ver_logs=ver_logs, meas_logs=meas_logs)
+    meta = sessions._read_json_file(target / 'session.json') or {}
     return 200, {
         'ok': True,
         'job_id': target.name,
+        'prompt': _clean_text(meta.get('prompt') or '', 4000),
         'events': events,
         'verification_logs': ver_logs,
         'measurement_logs': meas_logs,
+        'identified_measurements': ident_meas,
         'has_synthetic_history': synthetic,
         'analytics': analytics,
     }
 
 
 def record_user_clarification(payload: dict) -> tuple[int, dict]:
-    """Persist user clarification answers, table edits, or dismissals into the job folder."""
+    """Persist user clarification answers, chat messages, table edits, or dismissals into the job folder."""
     req = payload if isinstance(payload, dict) else {}
     job_id = str(req.get('job_id') or '').strip()
     target = sessions._resolve_session_dir(job_id)
@@ -977,6 +1271,9 @@ def record_user_clarification(payload: dict) -> tuple[int, dict]:
     elif action == 'copied':
         kind = 'clarification_copied'
         default_title = 'Copied clarification notes to Specifications'
+    elif action == 'chat':
+        kind = 'chat_message'
+        default_title = 'User specification note'
     else:
         kind = 'clarification_submitted'
         default_title = 'Applied clarification response & resumed build'
@@ -996,20 +1293,24 @@ def record_user_clarification(payload: dict) -> tuple[int, dict]:
         response_text=response_text,
     )
     events, ver_logs, meas_logs, synthetic = load_effective_interactions(target)
+    ident_meas = extract_identified_measurements(target, ver_logs=ver_logs, meas_logs=meas_logs)
+    meta = sessions._read_json_file(target / 'session.json') or {}
     return 200, {
         'ok': True,
         'job_id': target.name,
+        'prompt': _clean_text(meta.get('prompt') or '', 4000),
         'event': event,
         'events': events,
         'verification_logs': ver_logs,
         'measurement_logs': meas_logs,
+        'identified_measurements': ident_meas,
         'has_synthetic_history': synthetic,
         'analytics': compute_session_analytics(target, events=events, ver_logs=ver_logs, meas_logs=meas_logs),
     }
 
 
 class BuildHistoryTracker:
-    """Tracks one build attempt cleanly and writes lifecycle/measurement events per job."""
+    """Tracks one build attempt cleanly and writes lifecycle/measurement/checkpoint events per job."""
 
     def __init__(self, *, engine='', model='', kernel='', prompt='', resumed=False):
         self.engine = str(engine or '').strip().lower()
@@ -1025,6 +1326,9 @@ class BuildHistoryTracker:
         self.last_volume: float | None = None
         self.last_features: int | None = None
         self.last_closed = None
+        self._seen_stages: set[tuple] = set()
+        self._last_cp_sig = None
+        self._last_val_sig = None
 
     def set_job_dir(self, job_dir: str | Path | None) -> None:
         if job_dir is None:
@@ -1041,7 +1345,7 @@ class BuildHistoryTracker:
                 engine=self.engine,
                 model=self.model,
                 title=('Resumed build checkpoint' if self.resumed else 'Started CAD build'),
-                summary=self.prompt[:400] if self.prompt else '',
+                summary=self.prompt[:2000] if self.prompt else '',
                 status='running',
             )
 
@@ -1061,6 +1365,74 @@ class BuildHistoryTracker:
                 self.last_usage = norm
                 if norm.get('model') and not self.model:
                     self.model = norm['model']
+        elif event_type == 'stage':
+            label = _clean_text(data.get('label') or '', 160)
+            st = str(data.get('status') or '').strip().lower()
+            st_num = _int_or_none(data.get('stage'))
+            sig = (st_num, st, label)
+            if label and sig not in self._seen_stages and st in ('completed', 'warning', 'in-progress'):
+                self._seen_stages.add(sig)
+                append_interaction(
+                    self.job_dir,
+                    'stage_reached',
+                    engine=self.engine,
+                    model=self.model,
+                    status=st,
+                    title=f"Stage {st_num or '•'}: {label}" if st_num else label,
+                    dedupe_same_request=True,
+                )
+        elif event_type == 'checkpoint':
+            comp = data.get('completed_outputs') if isinstance(data.get('completed_outputs'), list) else []
+            names = [Path(str(co.get('path') or co.get('name') or '')).name for co in comp if isinstance(co, (dict, str))]
+            names = [n for n in names if n]
+            sig = (len(names), tuple(names[:5]))
+            if sig != self._last_cp_sig:
+                self._last_cp_sig = sig
+                append_interaction(
+                    self.job_dir,
+                    'checkpoint_saved',
+                    engine=self.engine,
+                    model=self.model,
+                    status='checkpoint',
+                    title=f"Checkpoint saved ({len(names)} artifact(s))",
+                    summary=', '.join(names[:8]) if names else 'Checkpoint snapshot saved',
+                    dedupe_same_request=True,
+                )
+        elif event_type == 'validation':
+            ok_val = data.get('ok')
+            req_rev = bool(data.get('review_required') or data.get('needs_input'))
+            v_vol = _float_or_none(data.get('volume_mm3'))
+            chks = data.get('checks') if isinstance(data.get('checks'), list) else []
+            findings = [str(f) for f in (data.get('findings') or []) if f]
+            sig = (ok_val, req_rev, round(v_vol, 2) if v_vol is not None else None, len(chks), len(findings))
+            if sig != self._last_val_sig:
+                self._last_val_sig = sig
+                p_cnt = sum(1 for c in chks if isinstance(c, dict) and c.get('status') in ('passed', 'ok'))
+                summary_bits = []
+                if chks:
+                    summary_bits.append(f"{p_cnt}/{len(chks)} checks passed")
+                if findings:
+                    summary_bits.append('; '.join(findings[:2]))
+                v_status = 'passed' if ok_val is True and not req_rev else ('review_required' if req_rev else 'failed')
+                append_interaction(
+                    self.job_dir,
+                    'verification_completed',
+                    engine=self.engine,
+                    model=self.model,
+                    status=v_status,
+                    title='Verification passed' if v_status == 'passed' else ('Verification review required' if v_status == 'review_required' else 'Verification issues detected'),
+                    summary=' · '.join(summary_bits),
+                    metrics={
+                        k: v
+                        for k, v in (
+                            ('volume_mm3', v_vol),
+                            ('closed', data.get('closed')),
+                            ('body_count', _int_or_none(data.get('body_count'))),
+                        )
+                        if v is not None
+                    } or None,
+                    dedupe_same_request=True,
+                )
         elif event_type == 'metrics':
             vol = _float_or_none(data.get('volume_mm3'))
             feat = _int_or_none(data.get('features'))
@@ -1132,6 +1504,11 @@ class BuildHistoryTracker:
                 title=f"Final measurement: {vol:,.1f} mm³",
                 metrics=metrics_snap,
             )
+
+        if not cancelled and self._last_val_sig is None and validation and (
+            validation.get('ok') is not None or validation.get('checks') or validation.get('findings')
+        ):
+            self.observe_event('validation', validation)
 
         if (needs_input or review_required) and not cancelled:
             review_fields = sessions._complete_review_fields(data)
