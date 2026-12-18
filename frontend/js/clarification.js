@@ -117,17 +117,50 @@ export function renderClarificationReview(items, summary) {
     wrap.style.display = 'none';
     return [];
   }
-  normalized.forEach((it) => {
+  normalized.forEach((it, idx) => {
     const tr = document.createElement('tr');
-    [it.item, it.evidence, it.issue, it.action].forEach((val) => {
+    tr.dataset.reviewItem = it.item || `Item ${idx + 1}`;
+
+    const makeCell = () => {
       const td = document.createElement('td');
       td.style.padding = '8px';
       td.style.borderBottom = '1px solid rgba(255,255,255,0.06)';
       td.style.verticalAlign = 'top';
       td.style.whiteSpace = 'pre-wrap';
-      td.textContent = val || '-';
-      tr.appendChild(td);
-    });
+      return td;
+    };
+    const makeInput = (value = '', placeholder = '', cls = '') => {
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.className = `form-control clarify-review-input ${cls}`.trim();
+      input.value = value || '';
+      input.placeholder = placeholder;
+      input.style.minWidth = '120px';
+      input.style.width = '100%';
+      input.style.padding = '6px 8px';
+      input.style.fontSize = '12px';
+      return input;
+    };
+
+    const itemTd = makeCell();
+    itemTd.textContent = it.item || `Item ${idx + 1}`;
+    itemTd.style.color = 'var(--ink-primary)';
+    tr.appendChild(itemTd);
+
+    const evidenceTd = makeCell();
+    const evidenceText = [it.evidence, it.issue, it.action ? `Suggested: ${it.action}` : ''].filter(Boolean).join('\n');
+    evidenceTd.textContent = evidenceText || '-';
+    evidenceTd.style.color = 'var(--ink-secondary)';
+    tr.appendChild(evidenceTd);
+
+    const reviewTd = makeCell();
+    reviewTd.appendChild(makeInput('', 'Write review...', 'clarify-review-note'));
+    tr.appendChild(reviewTd);
+
+    const correctionTd = makeCell();
+    correctionTd.appendChild(makeInput('', 'Write correction / decision...', 'clarify-review-correction'));
+    tr.appendChild(correctionTd);
+
     body.appendChild(tr);
   });
   wrap.style.display = 'block';
@@ -480,18 +513,41 @@ export function deduplicatePromptLines(text) {
   return out.join('\n');
 }
 
+function collectClarificationTableResponse() {
+  const body = document.getElementById('clarifyReviewTableBody');
+  if (!body) return '';
+  const rows = Array.from(body.querySelectorAll('tr'));
+  const lines = [];
+  rows.forEach((tr, idx) => {
+    const cells = Array.from(tr.children);
+    const item = (tr.dataset.reviewItem || cells[0]?.textContent || `Item ${idx + 1}`).trim();
+    const review = tr.querySelector('.clarify-review-note')?.value?.trim() || '';
+    const correction = tr.querySelector('.clarify-review-correction')?.value?.trim() || '';
+    if (!review && !correction) return;
+    lines.push(`${idx + 1}. ${item}`);
+    if (review) lines.push(`   - Review: ${review}`);
+    if (correction) lines.push(`   - Correction/decision: ${correction}`);
+  });
+  return lines.join('\n').trim();
+}
+
 export function applyClarification(andContinue) {
   if (andContinue && state.activeBuildId) return;
   const inputEl = document.getElementById('clarificationInput');
   const promptEl = document.getElementById('designPrompt');
-  const answer = inputEl ? inputEl.value.trim() : '';
+  const tableAnswer = collectClarificationTableResponse();
+  const freeText = inputEl ? inputEl.value.trim() : '';
+  const answerParts = [];
+  if (tableAnswer) answerParts.push('Review table corrections:\n' + tableAnswer);
+  if (freeText) answerParts.push(freeText);
+  const answer = answerParts.join('\n\n').trim();
   if (answer && promptEl) {
     const cleanedExisting = deduplicatePromptLines(promptEl.value);
     const canonicalAnswer = answer.replace(/^\[Confirmation\]\s*/i, '').trim().toLowerCase();
     const existingLines = cleanedExisting ? cleanedExisting.split('\n') : [];
     const alreadyIncluded = existingLines.some(line => line.replace(/^\[Confirmation\]\s*/i, '').trim().toLowerCase() === canonicalAnswer);
     if (!alreadyIncluded) {
-      promptEl.value = cleanedExisting ? `${cleanedExisting}\n[Confirmation] ${answer}` : answer;
+      promptEl.value = cleanedExisting ? `${cleanedExisting}\n[Confirmation] ${answer}` : `[Confirmation] ${answer}`;
     } else {
       promptEl.value = cleanedExisting;
     }
