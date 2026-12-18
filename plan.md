@@ -537,6 +537,10 @@ Gate: D3 (assemblies are needed) and D2 (`.sldasm` artifact) confirmed.
 Acceptance: assembly body count and face contact validated; parameter change rebuilds
 without losing features.
 
+Checkpoint 2026-12-18.02 (this round): M4 was handled by scope clarification only. No usable
+assembly/mate/editing/screenshot command was added. COM-gated M4 items still need a live
+SolidWorks desktop session from here; `list_commands`/`describe_command` and the skill text
+still do not list them as usable. Suite is 216 tests, OK.
 ### M5 — Hardening and docs
 
 - [x] Version detection, crash/hang recovery, `ExitApp()` cleanup, log capture. (status/connect version detection, STA per-call timeouts, ExitApp on adapter-launched sessions, optional `SOLIDWORKS_MCP_LOG` lifecycle logging; real-SW probe and smoke verified 2026-12-18)
