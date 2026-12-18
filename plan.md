@@ -513,11 +513,14 @@ volume within 2% of the reference; review-required path exercised (freeform).
 Acceptance: a benchmark surface part knits to a closed solid and measures within 2% of the
 reference; a surface-only body reports area, not volume, and validation passes with it flagged.
 
-Checkpoint 2026-12-18.19 (this round): M3.5 stays blocked here after one more full suite pass
-and one more attempt to advance it. Surface handlers still need live SolidWorks COM from this
-session, so they still cannot be made usable here. No usable surface command was added; surface
-commands still return `review_required`. Suite is 216 tests, OK. Latest pass included wave-a
-23,485.0 mm³, box 23,166.9 mm³ and wave-b 38,038.2 mm³.
+Checkpoint 2026-12-18.21 (this round): M3.5 is still blocked here even though SolidWorks 2026 is
+installed and running (PID 8488, `C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe`). I
+confirmed `pywin32`/`win32com` are present and the adapter’s smoke still completes against that
+live session (`exit.json` = 0; box 24,000 mm3, plate drilled 23,321.4 mm3, plate filleted 23,309.8
+mm3 under `output/smoke_sw_verify_008488`). Surfacing is still gated by D11/D12, so no usable
+surface command was completed this round; surface commands still return `review_required`. Suite
+is 216 tests, OK.
+
 ### M4 — Assemblies and editing
 
 Gate: D3 (assemblies are needed) and D2 (`.sldasm` artifact) confirmed.
