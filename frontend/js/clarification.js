@@ -73,17 +73,35 @@ export function showClarificationModal(doubtText, options = {}) {
     inputEl.dataset.manualEdit = 'false';
   }
   if (modal.dataset) modal.dataset.jobId = state.clarificationJobId || '';
-  if (!modal.classList.contains('open')) modal.classList.add('open');
-  if (!sameRequest && !inputFocused) {
-    modal.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    if (inputEl) setTimeout(() => {
-      if (document.getElementById('clarificationModal')?.classList.contains('open')
-        && document.activeElement !== inputEl
-        && !inputEl.value.trim()) {
-        inputEl.focus({ preventScroll: true });
-      }
-    }, 120);
+  const handleViaChat = Boolean(
+    !options.forceDialog
+    && typeof studioActions.onClarificationOpened === 'function'
+    && (options.fromBuild || state.historyRailOpen)
+  );
+  if (handleViaChat) {
+    if (modal.classList.contains('open') && !inputFocused) modal.classList.remove('open');
+  } else {
+    if (!modal.classList.contains('open')) modal.classList.add('open');
+    if (!sameRequest && !inputFocused) {
+      modal.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      if (inputEl) setTimeout(() => {
+        if (document.getElementById('clarificationModal')?.classList.contains('open')
+          && document.activeElement !== inputEl
+          && !inputEl.value.trim()) {
+          inputEl.focus({ preventScroll: true });
+        }
+      }, 120);
+    }
   }
+  studioActions.onClarificationOpened?.({
+    jobId: state.clarificationJobId,
+    doubtText: text,
+    reviewItems: renderedItems,
+    data: verifyPayload,
+    template: inputEl ? inputEl.value : '',
+    fromBuild: Boolean(options.fromBuild),
+    forceDialog: Boolean(options.forceDialog),
+  });
 }
 
 export function clearClarificationState() {
@@ -101,6 +119,7 @@ export function closeClarificationModal() {
   // Treat explicit dismiss as "don't auto-pop this same blocker again" for this session.
   if (state.clarificationJobId) state.dismissedClarifications.add(state.clarificationJobId);
   clearClarificationState();
+  studioActions.onClarificationCleared?.();
   if (dismissedJobId) {
     studioActions.onClarificationAction?.({
       action: 'dismissed',
@@ -116,6 +135,7 @@ export function resetClarification() {
   const modal = document.getElementById('clarificationModal');
   if (modal) modal.classList.remove('open');
   clearClarificationState();
+  studioActions.onClarificationCleared?.();
 }
 
 export function normalizeReviewItems(data) {
@@ -641,3 +661,60 @@ export function applyClarification(andContinue) {
     }
   }
 }
+
+studioActions.getClarificationDraft = () => ({
+  jobId: state.clarificationJobId,
+  doubtText: state.clarificationDoubtText,
+  items: _activeReviewItems,
+  tableEntries: readClarificationTableEntries(),
+  text: document.getElementById('clarificationInput')?.value || '',
+  suggested: suggestClarificationPrompt(state.clarificationDoubtText),
+});
+
+studioActions.openFullClarificationModal = () => {
+  showClarificationModal(state.clarificationDoubtText || '', {
+    jobId: state.clarificationJobId || state.activeSessionId,
+    reviewItems: _activeReviewItems,
+    data: getSession(state.clarificationJobId || state.activeSessionId),
+    forceDialog: true,
+  });
+};
+
+studioActions.syncReviewEntryFromChat = (rowIdx, field, val) => {
+  const body = document.getElementById('clarifyReviewTableBody');
+  const row = body ? body.querySelectorAll('tr')[rowIdx] : null;
+  if (row) {
+    const sel = field === 'review' ? '.clarify-review-note' : '.clarify-review-correction';
+    const inp = row.querySelector(sel);
+    if (inp) {
+      inp.value = val || '';
+      syncClarificationTableToTemplate();
+      const modalIn = document.getElementById('clarificationInput');
+      const chatIn = document.getElementById('railChatInput');
+      if (modalIn && chatIn && modalIn.dataset.manualEdit !== 'true') {
+        chatIn.value = modalIn.value;
+      }
+    }
+  }
+};
+
+studioActions.applyClarificationFromChat = ({ text = '', tableEntries = null, andContinue = false } = {}) => {
+  const body = document.getElementById('clarifyReviewTableBody');
+  if (body && Array.isArray(tableEntries)) {
+    const rows = Array.from(body.querySelectorAll('tr'));
+    tableEntries.forEach((entry, idx) => {
+      const tr = rows[idx];
+      if (!tr || !entry) return;
+      const rIn = tr.querySelector('.clarify-review-note');
+      const cIn = tr.querySelector('.clarify-review-correction');
+      if (rIn) rIn.value = entry.review || '';
+      if (cIn) cIn.value = entry.correction || '';
+    });
+  }
+  const modalIn = document.getElementById('clarificationInput');
+  if (modalIn && text) {
+    modalIn.value = text;
+    modalIn.dataset.manualEdit = 'true';
+  }
+  applyClarification(andContinue);
+};

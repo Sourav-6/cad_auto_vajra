@@ -206,11 +206,13 @@ export function triggerBuild(resumeJobId = null) {
           if (cnt > 0) {
             appendLog(`[CHECKPOINT] Saved ${cnt} artifact(s) to checkpoint.`, 'muted');
           }
+          studioActions.refreshHistoryRail?.(data.job_id || state.lastResumableJobId, { quiet: true });
         } else if (data.type === 'log') {
           appendLog(data.text, data.level || 'muted');
         } else if (data.type === 'stage') {
           setSessionStage(state.lastResumableJobId, data.label || '');
           syncPipelineFromStageLabel(data.label || '', data.status || '');
+          studioActions.refreshHistoryRail?.(state.lastResumableJobId || state.activeSessionId, { quiet: true });
         } else if (data.type === 'feature') {
           bar.style.width = data.pct + '%';
           setPipelineStage(1, 'is-done');

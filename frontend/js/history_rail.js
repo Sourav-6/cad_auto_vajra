@@ -1,23 +1,37 @@
-/* Modular Right-Side Clarification History, Verification Logs & Measurements Analytics Rail */
+/* Modular Session Chat Timeline, Checkpoint Stream & Toggleable Verification/Measurements Dashboard */
 
 import { state, studioActions, getSession } from './state.js';
 import { appendLog, copyTextToClipboard, showToast, triggerHandoffReveal } from './feedback.js';
 
 const RAIL_OPEN_KEY = 'solidflow.layout.history_open';
+const RAIL_ANALYTICS_KEY = 'solidflow.layout.analytics_open';
+const RAIL_WIDE_KEY = 'solidflow.layout.history_wide';
 const RAIL_WIDTH_KEY = 'solidflow.layout.history_w';
 
-const EVENT_META = {
-  clarification_requested: { label: 'Clarification Needed', cls: 'kind-doubt', group: 'doubts' },
-  build_review_required: { label: 'Review Required', cls: 'kind-doubt', group: 'doubts' },
-  clarification_submitted: { label: 'Applied & Continued', cls: 'kind-response', group: 'responses' },
-  clarification_copied: { label: 'Copied to Specs', cls: 'kind-response', group: 'responses' },
-  clarification_dismissed: { label: 'Dismissed Doubt', cls: 'kind-muted', group: 'responses' },
-  review_approved: { label: 'Review Approved', cls: 'kind-ok', group: 'responses' },
-  build_started: { label: 'Build Started', cls: 'kind-muted', group: 'builds' },
-  build_completed: { label: 'Build Completed', cls: 'kind-ok', group: 'builds' },
-  build_failed: { label: 'Build Failed', cls: 'kind-err', group: 'builds' },
-  build_stopped: { label: 'Build Stopped', cls: 'kind-muted', group: 'builds' },
-  measurement_recorded: { label: 'Measurement Recorded', cls: 'kind-ok', group: 'builds' },
+const CHAT_META = {
+  build_started: { role: 'user', label: 'Specification Prompt', cls: 'is-prompt' },
+  chat_message: { role: 'user', label: 'User Prompt', cls: 'is-prompt' },
+  clarification_submitted: { role: 'user', label: 'Confirmation Sent', cls: 'is-reply' },
+  clarification_copied: { role: 'user', label: 'Saved to Specs', cls: 'is-reply' },
+  review_approved: { role: 'user', label: 'Approved Design', cls: 'is-ok' },
+  stage_reached: { role: 'milestone', label: 'Stage', cls: 'is-milestone' },
+  checkpoint_saved: { role: 'milestone', label: 'Checkpoint', cls: 'is-ok' },
+  measurement_recorded: { role: 'milestone', label: 'Measured', cls: 'is-milestone' },
+  clarification_requested: { role: 'ai', label: 'Clarification Needed', cls: 'is-doubt' },
+  build_review_required: { role: 'ai', label: 'Review Required', cls: 'is-doubt' },
+  clarification_dismissed: { role: 'ai', label: 'Dismissed Notice', cls: 'is-muted' },
+  verification_completed: { role: 'ai', label: 'Verification Report', cls: 'is-ok' },
+  build_completed: { role: 'ai', label: 'Build Completed', cls: 'is-ok' },
+  build_failed: { role: 'ai', label: 'Build Needs Attention', cls: 'is-err' },
+  build_stopped: { role: 'ai', label: 'Build Stopped', cls: 'is-warn' },
+};
+
+const FILTER_GROUPS = {
+  all: null,
+  doubts: new Set(['clarification_requested', 'build_review_required']),
+  checkpoints: new Set(['stage_reached', 'checkpoint_saved', 'measurement_recorded', 'build_started']),
+  verified: new Set(['verification_completed', 'build_completed', 'review_approved', 'build_failed']),
+  responses: new Set(['clarification_submitted', 'clarification_copied', 'clarification_dismissed', 'chat_message', 'review_approved']),
 };
 
 function escapeHtml(raw) {
@@ -82,23 +96,58 @@ function eventCopyableText(ev) {
   return '';
 }
 
+function isClarificationActiveForRail() {
+  const cId = String(state.clarificationJobId || '');
+  const tId = String(state.historyJobId || state.activeSessionId || '');
+  return Boolean(cId && (!tId || cId === tId));
+}
+
 function updateRailCounts() {
   const evCount = Array.isArray(state.historyEvents) ? state.historyEvents.length : 0;
   const verCount = Array.isArray(state.historyVerificationLogs) ? state.historyVerificationLogs.length : 0;
   const measCount = Array.isArray(state.historyMeasurementLogs) ? state.historyMeasurementLogs.length : 0;
-  const headerTotal = evCount > 0 ? evCount : (verCount + measCount);
+  const identCount = Array.isArray(state.historyIdentifiedMeasurements) ? state.historyIdentifiedMeasurements.length : 0;
+  const headerTotal = evCount > 0 ? evCount : (verCount + measCount + identCount);
 
   const headerBadge = document.getElementById('historyRailHeaderBadge');
   const railBadge = document.getElementById('historyRailCountBadge');
   const verBadge = document.getElementById('railVerCountBadge');
   const measBadge = document.getElementById('railMeasCountBadge');
   const tlBadge = document.getElementById('railTimelineCountBadge');
+  const identBadge = document.getElementById('railIdentMeasCountBadge');
+  const analyticsToggleBadge = document.getElementById('railAnalyticsToggleBadge');
 
   if (headerBadge) headerBadge.textContent = String(headerTotal);
   if (railBadge) railBadge.textContent = String(headerTotal);
   if (verBadge) verBadge.textContent = String(verCount);
   if (measBadge) measBadge.textContent = String(measCount);
   if (tlBadge) tlBadge.textContent = String(evCount);
+  if (identBadge) identBadge.textContent = String(identCount);
+  if (analyticsToggleBadge) analyticsToggleBadge.textContent = String(identCount || (verCount + measCount));
+}
+
+export function applyAnalyticsPanelState() {
+  const chatPane = document.getElementById('railChatPane');
+  const analyticsPane = document.getElementById('railAnalyticsPane');
+  const analyticsBtn = document.getElementById('btnAnalyticsToggle');
+  const titleText = document.getElementById('historyRailTitleText');
+  const on = Boolean(state.historyAnalyticsOpen);
+
+  if (chatPane) chatPane.hidden = on;
+  if (analyticsPane) analyticsPane.hidden = !on;
+  if (analyticsBtn) analyticsBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  if (titleText) titleText.textContent = on ? 'Verification & Analytics' : 'Session Chat';
+}
+
+export function applyRailWidthState() {
+  const rail = document.getElementById('historyRail');
+  const widthBtn = document.getElementById('btnRailWidthToggle');
+  const wide = Boolean(state.historyRailWide);
+  if (rail) rail.classList.toggle('is-rail-wide', wide);
+  if (widthBtn) {
+    widthBtn.setAttribute('aria-pressed', wide ? 'true' : 'false');
+    widthBtn.textContent = wide ? '><' : '↔';
+  }
 }
 
 export function applyHistoryRailState() {
@@ -107,6 +156,8 @@ export function applyHistoryRailState() {
   const open = Boolean(state.historyRailOpen);
   if (main) main.classList.toggle('is-history-collapsed', !open);
   if (toggleBtn) toggleBtn.setAttribute('aria-pressed', open ? 'true' : 'false');
+  applyAnalyticsPanelState();
+  applyRailWidthState();
 }
 
 export function toggleHistoryRail(force) {
@@ -114,18 +165,65 @@ export function toggleHistoryRail(force) {
   state.historyRailOpen = next;
   try { localStorage.setItem(RAIL_OPEN_KEY, next ? '1' : '0'); } catch (e) {}
   applyHistoryRailState();
-  if (next && !state.historyEvents.length && !state.historyVerificationLogs.length && !state.historyMeasurementLogs.length) {
+  if (next) {
     const targetId = state.activeSessionId || state.pendingSessionId || state.lastResumableJobId;
-    if (targetId) loadSessionHistory(targetId, { quiet: true });
+    if (targetId && !state.historyEvents.length && !state.historyIdentifiedMeasurements.length) {
+      loadSessionHistory(targetId, { quiet: true });
+    } else if (!state.historyAnalyticsOpen) {
+      requestAnimationFrame(() => scrollChatToLatest());
+    }
   }
+}
+
+export function toggleAnalyticsPanel(force) {
+  const next = typeof force === 'boolean' ? force : !state.historyAnalyticsOpen;
+  state.historyAnalyticsOpen = next;
+  try { localStorage.setItem(RAIL_ANALYTICS_KEY, next ? '1' : '0'); } catch (e) {}
+  if (!state.historyRailOpen && next) {
+    state.historyRailOpen = true;
+    try { localStorage.setItem(RAIL_OPEN_KEY, '1'); } catch (e) {}
+  }
+  applyHistoryRailState();
+  if (next) {
+    const session = getSession(state.historyJobId || state.activeSessionId);
+    renderMeasurementsAnalytics(state.historyAnalytics, session);
+    renderIdentifiedMeasurementsTable(state.historyIdentifiedMeasurements);
+    renderVerificationLogs(state.historyVerificationLogs);
+    renderMeasurementLogs(state.historyMeasurementLogs);
+  } else {
+    requestAnimationFrame(() => scrollChatToLatest());
+  }
+}
+
+export function toggleRailWidthPreset(force) {
+  const next = typeof force === 'boolean' ? force : !state.historyRailWide;
+  state.historyRailWide = next;
+  const targetPx = next ? 580 : 350;
+  document.documentElement.style.setProperty('--history-rail-w', `${targetPx}px`);
+  try {
+    localStorage.setItem(RAIL_WIDE_KEY, next ? '1' : '0');
+    localStorage.setItem(RAIL_WIDTH_KEY, String(targetPx));
+  } catch (e) {}
+  applyRailWidthState();
+}
+
+export function scrollChatToLatest() {
+  const feed = document.getElementById('historyTimelineList');
+  const jumpBtn = document.getElementById('btnChatJumpLatest');
+  if (!feed) return;
+  feed.scrollTop = feed.scrollHeight;
+  if (jumpBtn) jumpBtn.hidden = true;
 }
 
 export function clearHistoryRail() {
   ++state._historySeq;
   state.historyJobId = null;
+  state.historySessionPrompt = '';
   state.historyEvents = [];
   state.historyVerificationLogs = [];
   state.historyMeasurementLogs = [];
+  state.historyIdentifiedMeasurements = [];
+  state.historySynthetic = false;
   state.historyAnalytics = null;
   const titleEl = document.getElementById('historyRailSessionTitle');
   if (titleEl) titleEl.textContent = 'No active session selected';
@@ -133,17 +231,152 @@ export function clearHistoryRail() {
   if (statusEl) statusEl.textContent = '—';
   updateRailCounts();
   renderMeasurementsAnalytics(null, null);
+  renderIdentifiedMeasurementsTable([]);
   renderVerificationLogs([]);
   renderMeasurementLogs([]);
   renderHistoryTimeline([], state.historyFilter);
+  syncChatComposerState();
 }
 
 export function setHistoryFilter(filter, btn) {
   state.historyFilter = filter || 'all';
-  document.querySelectorAll('.history-filter-btn').forEach(b => {
+  document.querySelectorAll('#historyFilterPills .history-filter-btn').forEach(b => {
     b.classList.toggle('active', b.dataset.hfilter === state.historyFilter);
   });
   renderHistoryTimeline(state.historyEvents, state.historyFilter);
+}
+
+export function setMeasurementTableCategory(category, btn) {
+  state.historyTableCategory = category || 'all';
+  document.querySelectorAll('#measTableFilterPills .history-filter-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.mcat === state.historyTableCategory);
+  });
+  renderIdentifiedMeasurementsTable(state.historyIdentifiedMeasurements);
+}
+
+export function setMeasurementTableSearch(query) {
+  state.historyTableSearch = String(query || '').trim();
+  renderIdentifiedMeasurementsTable(state.historyIdentifiedMeasurements);
+}
+
+export function syncChatComposerState() {
+  const ctxEl = document.getElementById('chatComposerContext');
+  const sendBtn = document.getElementById('btnChatSend');
+  const popBtn = document.getElementById('btnChatPopoutClarify');
+  const sugBtn = document.getElementById('btnChatUseSuggested');
+  const hintEl = document.getElementById('chatComposerHint');
+  const inputEl = document.getElementById('railChatInput');
+
+  const activeClarify = isClarificationActiveForRail();
+  const session = getSession(state.historyJobId || state.activeSessionId);
+  const canResume = Boolean(session && session.resumable);
+
+  if (ctxEl) {
+    ctxEl.textContent = activeClarify ? 'Needs Clarification — Confirm to Resume' : 'Prompt & Notes';
+    ctxEl.classList.toggle('is-warn', activeClarify);
+  }
+  if (popBtn) popBtn.hidden = !activeClarify;
+  if (sugBtn) sugBtn.hidden = !activeClarify;
+  if (sendBtn) {
+    sendBtn.textContent = activeClarify
+      ? (canResume ? 'Apply & Resume' : 'Apply & Build')
+      : 'Send & Build';
+  }
+  if (hintEl) {
+    hintEl.textContent = activeClarify
+      ? 'Fill inline table or edit reply below, then Apply & Resume'
+      : 'Ctrl+Enter sends prompt & runs build';
+  }
+  if (inputEl && activeClarify && !inputEl.value.trim()) {
+    const draft = studioActions.getClarificationDraft?.();
+    if (draft && draft.text && document.activeElement !== inputEl) {
+      inputEl.value = draft.text;
+    }
+  }
+}
+
+export function fillSuggestedChatReply() {
+  const inputEl = document.getElementById('railChatInput');
+  const draft = studioActions.getClarificationDraft?.();
+  const text = (draft && (draft.suggested || draft.text)) || '';
+  if (inputEl && text) {
+    inputEl.value = text;
+    const modalIn = document.getElementById('clarificationInput');
+    if (modalIn) {
+      modalIn.value = text;
+      modalIn.dataset.manualEdit = 'true';
+    }
+    inputEl.focus();
+  }
+}
+
+export function openClarificationModalFromChat() {
+  studioActions.openFullClarificationModal?.();
+}
+
+function readInlineChatReviewEntries() {
+  const feed = document.getElementById('historyTimelineList');
+  if (!feed) return null;
+  const rows = Array.from(feed.querySelectorAll('.chat-review-row'));
+  if (!rows.length) return null;
+  return rows.map((row, idx) => ({
+    item: row.dataset.reviewItem || `Item ${idx + 1}`,
+    review: row.querySelector('.chat-rev-note')?.value?.trim() || '',
+    correction: row.querySelector('.chat-rev-corr')?.value?.trim() || '',
+  }));
+}
+
+export async function submitChatComposer(andContinue = true) {
+  const inputEl = document.getElementById('railChatInput');
+  const text = inputEl ? inputEl.value.trim() : '';
+  const activeClarify = isClarificationActiveForRail();
+
+  if (activeClarify && studioActions.applyClarificationFromChat) {
+    const inlineEntries = readInlineChatReviewEntries();
+    studioActions.applyClarificationFromChat({
+      text,
+      tableEntries: inlineEntries,
+      andContinue,
+    });
+    if (inputEl) inputEl.value = '';
+    syncChatComposerState();
+    return;
+  }
+
+  if (!text) {
+    showToast('Type a prompt or confirmation message first.', 'warning', 2200);
+    inputEl?.focus();
+    return;
+  }
+
+  const promptEl = document.getElementById('designPrompt');
+  if (promptEl) {
+    const cur = promptEl.value.trim();
+    promptEl.value = cur ? `${cur}\n${text}` : text;
+  }
+
+  const jobId = String(state.activeSessionId || state.pendingSessionId || state.lastResumableJobId || '').trim();
+  if (jobId) {
+    await recordClarificationAction({
+      jobId,
+      action: 'chat',
+      doubtText: '',
+      tableResponses: [],
+      responseText: text,
+      title: 'User prompt message',
+    });
+  }
+  if (inputEl) inputEl.value = '';
+  if (!andContinue) {
+    studioActions.switchInspectorTab?.('specs');
+    showToast('Added note to Specifications & chat timeline', 'success', 2200);
+    return;
+  }
+  if (!state.activeBuildId) {
+    const session = getSession(state.activeSessionId);
+    if (session && session.resumable) studioActions.resumeActiveSession?.();
+    else studioActions.triggerBuild?.();
+  }
 }
 
 function renderVolumeBarSvg(targetVol, measuredVol, errPct) {
@@ -241,7 +474,7 @@ export function renderMeasurementsAnalytics(analytics, session = null) {
   const closed = geo.closed != null ? geo.closed : (val.closed != null ? val.closed : (session ? session.closed : null));
   const bodyCount = geo.body_count != null ? geo.body_count : (val.body_count != null ? val.body_count : null);
   const features = geo.features != null ? geo.features : (session && session.features != null ? session.features : null);
-  const units = geo.units || (val.units) || '';
+  const units = geo.units || val.units || '';
   const scExists = geo.sc_exists != null ? geo.sc_exists : Boolean(session && session.sc_url);
   const stepExists = geo.step_exists != null ? geo.step_exists : Boolean(session && session.step_url);
   const interactions = (analytics && analytics.interactions) || {};
@@ -256,7 +489,7 @@ export function renderMeasurementsAnalytics(analytics, session = null) {
   }
 
   if (!analytics && !session) {
-    container.innerHTML = '<div class="history-empty">Select or start a session to track measured volumes, verification checks, and build metrics.</div>';
+    container.innerHTML = '<div class="history-empty">Select or start a session to inspect analytics, verification logs, and all identified measurements.</div>';
     return;
   }
 
@@ -332,14 +565,104 @@ export function renderMeasurementsAnalytics(analytics, session = null) {
   `;
 }
 
+export function renderIdentifiedMeasurementsTable(rows) {
+  const tbody = document.getElementById('railIdentMeasTableBody');
+  const countBadge = document.getElementById('railIdentMeasCountBadge');
+  if (!tbody) return;
+
+  const all = Array.isArray(rows) ? rows : [];
+  const cat = state.historyTableCategory || 'all';
+  const q = (state.historyTableSearch || '').toLowerCase();
+
+  const filtered = all.filter(r => {
+    if (!r) return false;
+    if (cat === 'evidence') {
+      if (r.category !== 'evidence' && r.category !== 'requirement' && r.category !== 'blueprint') return false;
+    } else if (cat === 'body') {
+      if (r.category !== 'body' && r.category !== 'volume') return false;
+    } else if (cat === 'check') {
+      if (r.category !== 'check' && r.category !== 'requirement') return false;
+    } else if (cat === 'issues') {
+      if (r.status !== 'failed' && r.status !== 'unchecked' && r.status !== 'review_required' && r.status !== 'warn') return false;
+    }
+    if (q) {
+      const hay = `${r.id} ${r.name} ${r.source} ${r.kind} ${r.nominal} ${r.actual} ${r.delta} ${r.status} ${r.detail}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (countBadge) {
+    countBadge.textContent = filtered.length === all.length ? String(all.length) : `${filtered.length}/${all.length}`;
+  }
+
+  tbody.innerHTML = '';
+  if (!filtered.length) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 7;
+    td.style.cssText = 'text-align:center; padding:14px 10px; color:var(--ink-muted);';
+    td.textContent = all.length ? 'No measurements match your filter.' : 'No identified measurements or dimensions analyzed for this session yet.';
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+    return;
+  }
+
+  filtered.slice(0, 200).forEach(r => {
+    const tr = document.createElement('tr');
+    const st = String(r.status || 'identified').toLowerCase();
+    const stCls = (st === 'passed' || st === 'ok')
+      ? 'is-ok'
+      : ((st === 'failed' || st === 'fail') ? 'is-err' : ((st === 'unchecked' || st === 'review_required' || st === 'warn') ? 'is-warn' : ''));
+
+    const idTd = document.createElement('td');
+    idTd.className = 'meas-mono';
+    idTd.textContent = r.id || '—';
+
+    const itemTd = document.createElement('td');
+    itemTd.className = 'meas-item-cell';
+    itemTd.append(document.createTextNode(r.name || '—'));
+    if (r.detail) {
+      const sub = document.createElement('span');
+      sub.className = 'meas-sub-detail';
+      sub.textContent = r.detail;
+      itemTd.appendChild(sub);
+    }
+
+    const srcTd = document.createElement('td');
+    srcTd.textContent = r.source || '—';
+
+    const nomTd = document.createElement('td');
+    nomTd.className = 'meas-mono';
+    nomTd.textContent = r.nominal || '—';
+
+    const actTd = document.createElement('td');
+    actTd.className = 'meas-mono';
+    actTd.textContent = r.actual || '—';
+
+    const delTd = document.createElement('td');
+    delTd.className = 'meas-mono';
+    delTd.textContent = r.delta || '—';
+
+    const stTd = document.createElement('td');
+    const pill = document.createElement('span');
+    pill.className = `rail-status-pill ${stCls}`.trim();
+    pill.textContent = st.toUpperCase();
+    stTd.appendChild(pill);
+
+    tr.append(idTd, itemTd, srcTd, nomTd, actTd, delTd, stTd);
+    tbody.appendChild(tr);
+  });
+}
+
 export function renderVerificationLogs(logs) {
   const listEl = document.getElementById('railVerificationList');
   if (!listEl) return;
   const items = Array.isArray(logs) ? logs : [];
   if (!items.length) {
     const msg = !state.historyJobId && !state.activeSessionId
-      ? 'Select a session to inspect verification checks, automated QA, and review notes.'
-      : 'No verification reports or automated checks recorded for this session yet.';
+      ? 'Select a session to inspect verification checks and QA reports.'
+      : 'No verification reports or automated checks recorded yet.';
     listEl.innerHTML = `<div class="history-empty">${escapeHtml(msg)}</div>`;
     return;
   }
@@ -357,7 +680,6 @@ export function renderVerificationLogs(logs) {
     const title = document.createElement('span');
     title.className = 'rail-log-title';
     title.textContent = item.title || item.source || 'Verification';
-    title.title = `${item.title || ''} (${item.source || ''})`;
     const pill = document.createElement('span');
     pill.className = `rail-status-pill ${stCls}`.trim();
     pill.textContent = stLabel;
@@ -388,8 +710,7 @@ export function renderVerificationLogs(logs) {
       card.appendChild(sumEl);
     }
 
-    const checks = Array.isArray(item.checks) ? item.checks : [];
-    checks.slice(0, 6).forEach(chk => {
+    (item.checks || []).slice(0, 6).forEach(chk => {
       const cStatus = String(chk.status || 'unchecked').toLowerCase();
       const isPass = cStatus === 'passed' || cStatus === 'ok';
       const isFail = cStatus === 'failed' || cStatus === 'fail';
@@ -405,15 +726,13 @@ export function renderVerificationLogs(logs) {
       card.appendChild(line);
     });
 
-    const findings = Array.isArray(item.findings) ? item.findings : [];
-    const assumptions = Array.isArray(item.assumptions) ? item.assumptions : [];
-    findings.slice(0, 4).forEach(f => {
+    (item.findings || []).slice(0, 4).forEach(f => {
       const line = document.createElement('div');
       line.className = 'rail-check-line';
       line.innerHTML = `<span class="rail-check-badge is-warn">!</span><span>${escapeHtml(f)}</span>`;
       card.appendChild(line);
     });
-    assumptions.slice(0, 3).forEach(a => {
+    (item.assumptions || []).slice(0, 3).forEach(a => {
       const line = document.createElement('div');
       line.className = 'rail-check-line';
       line.innerHTML = `<span class="rail-check-badge">•</span><span>${escapeHtml(a)}</span>`;
@@ -430,8 +749,8 @@ export function renderMeasurementLogs(logs) {
   const items = Array.isArray(logs) ? logs : [];
   if (!items.length) {
     const msg = !state.historyJobId && !state.activeSessionId
-      ? 'Select a session to inspect part/body solid volumes, areas, and bounding boxes.'
-      : 'No solid measurements recorded for this session yet.';
+      ? 'Select a session to inspect part/body solid volumes and bounding boxes.'
+      : 'No solid measurements recorded yet.';
     listEl.innerHTML = `<div class="history-empty">${escapeHtml(msg)}</div>`;
     return;
   }
@@ -478,8 +797,7 @@ export function renderMeasurementLogs(logs) {
       card.appendChild(mRow);
     }
 
-    const bodies = Array.isArray(m.bodies) ? m.bodies : [];
-    bodies.slice(0, 6).forEach(b => {
+    (m.bodies || []).slice(0, 6).forEach(b => {
       const bRow = document.createElement('div');
       bRow.className = 'rail-body-row';
       const left = document.createElement('span');
@@ -496,103 +814,187 @@ export function renderMeasurementLogs(logs) {
   });
 }
 
+function bindChatScrollListener(feedEl) {
+  if (!feedEl || feedEl.dataset.chatScrollBound) return;
+  feedEl.dataset.chatScrollBound = '1';
+  feedEl.addEventListener('scroll', () => {
+    const jumpBtn = document.getElementById('btnChatJumpLatest');
+    if (!jumpBtn) return;
+    const distFromBottom = (feedEl.scrollHeight - feedEl.clientHeight) - feedEl.scrollTop;
+    jumpBtn.hidden = distFromBottom < 48;
+  }, { passive: true });
+}
+
 export function renderHistoryTimeline(events, filter = state.historyFilter) {
   const listEl = document.getElementById('historyTimelineList');
   if (!listEl) return;
+  bindChatScrollListener(listEl);
+
+  const wasNearBottom = ((listEl.scrollHeight - listEl.clientHeight) - listEl.scrollTop) < 60;
   const all = Array.isArray(events) ? events : [];
   const f = filter || 'all';
-  const filtered = all.filter((ev) => {
+  const allowSet = FILTER_GROUPS[f] || null;
+  const filtered = all.filter(ev => {
     if (!ev || !ev.kind) return false;
-    if (f === 'all') return true;
-    const meta = EVENT_META[ev.kind] || { group: 'builds' };
-    return meta.group === f;
+    return allowSet ? allowSet.has(ev.kind) : true;
   });
 
   if (!filtered.length) {
     const emptyMsg = !state.historyJobId && !state.activeSessionId
-      ? 'Open or create a session to inspect clarification doubts, user decisions, and build history.'
+      ? 'Select or create a session to view the chat timeline, build checkpoints, and verification turns.'
       : (all.length
-          ? `No events match filter "${f}".`
-          : 'No interactions recorded for this session yet. Clarifications, approvals, and build checkpoints appear here automatically.');
+          ? `No turns match "${f}".`
+          : 'No timeline messages yet. Upload a drawing, enter your specification, and build to stream checkpoints here.');
     listEl.innerHTML = `<div class="history-empty">${escapeHtml(emptyMsg)}</div>`;
     return;
   }
 
   listEl.innerHTML = '';
-  const ordered = [...filtered].reverse();
-  ordered.forEach((ev, idx) => {
-    const stepNum = filtered.length - idx;
-    const meta = EVENT_META[ev.kind] || { label: String(ev.kind).replace(/_/g, ' '), cls: 'kind-muted', group: 'builds' };
-    const card = document.createElement('article');
-    card.className = `history-entry ${meta.cls}`;
-    card.dataset.eventId = ev.id || '';
+  const activeClarify = isClarificationActiveForRail();
+  const lastClarifyIdx = filtered.reduce((acc, ev, idx) => (ev.kind === 'clarification_requested' ? idx : acc), -1);
 
-    const head = document.createElement('div');
-    head.className = 'history-entry-head';
-    const typeEl = document.createElement('span');
-    typeEl.className = 'history-entry-type';
-    const dot = document.createElement('span');
-    dot.className = 'history-entry-dot';
-    const labelSpan = document.createElement('span');
-    labelSpan.textContent = `#${stepNum} · ${meta.label}`;
-    typeEl.append(dot, labelSpan);
-    const timeEl = document.createElement('span');
-    timeEl.className = 'history-entry-time';
-    timeEl.textContent = fmtTimeShort(ev.ts) || ev.ts || '';
-    head.append(typeEl, timeEl);
-    card.appendChild(head);
-
+  filtered.forEach((ev, idx) => {
+    const chatMeta = CHAT_META[ev.kind] || { role: 'ai', label: String(ev.kind).replace(/_/g, ' '), cls: 'is-muted' };
     const m = ev.metrics || {};
     const u = ev.usage || ev.tokens || {};
     const volVal = m.volume_mm3 != null ? m.volume_mm3 : ev.volume_mm3;
     const featVal = m.features != null ? m.features : ev.features;
     const bodyVal = m.body_count != null ? m.body_count : ev.body_count;
     const tokVal = u.total_tokens;
+    const bodyText = (ev.response_text || ev.doubt_text || ev.summary || '').trim();
+    const isEmptyBuildStart = ev.kind === 'build_started' && !bodyText;
+
+    // 1. Centered Milestone / Checkpoint pills (plus prompt-less build starts)
+    if (chatMeta.role === 'milestone' || isEmptyBuildStart) {
+      const row = document.createElement('div');
+      row.className = 'chat-row chat-row-milestone';
+      row.dataset.eventId = ev.id || '';
+      const pill = document.createElement('div');
+      const mCls = ev.kind === 'checkpoint_saved' ? 'is-ok' : (ev.status === 'warning' ? 'is-warn' : '');
+      pill.className = `chat-milestone-pill ${mCls}`.trim();
+      const bits = [ev.title || chatMeta.label];
+      if (volVal != null && Number.isFinite(Number(volVal)) && !String(bits[0]).includes('mm³')) bits.push(fmtVol(volVal));
+      if (featVal != null) bits.push(`${featVal} ops`);
+      if (bodyText && !isEmptyBuildStart && bodyText !== ev.title) bits.push(bodyText);
+      const tStr = fmtTimeShort(ev.ts);
+      const txtSpan = document.createElement('span');
+      txtSpan.textContent = bits.join(' · ');
+      pill.appendChild(txtSpan);
+      if (tStr) {
+        const tmSpan = document.createElement('span');
+        tmSpan.style.cssText = "opacity:0.7;font-family:'JetBrains Mono',monospace;font-size:9.5px;";
+        tmSpan.textContent = tStr;
+        pill.appendChild(tmSpan);
+      }
+      row.appendChild(pill);
+      listEl.appendChild(row);
+      return;
+    }
+
+    // 2. Conversational User or AI / Verification Bubble
+    const row = document.createElement('article');
+    const roleCls = chatMeta.role === 'user' ? 'chat-row-user' : `chat-row-ai ${chatMeta.cls}`;
+    row.className = `chat-row ${roleCls}`;
+    row.dataset.eventId = ev.id || '';
+
+    const bubble = document.createElement('div');
+    bubble.className = 'chat-bubble';
+
+    const sHead = document.createElement('div');
+    sHead.className = 'chat-sender-row';
+    const who = document.createElement('span');
+    who.className = 'chat-sender-name';
+    who.textContent = chatMeta.role === 'user'
+      ? `You · ${chatMeta.label}`
+      : `${ev.engine ? ev.engine.toUpperCase() : 'CAD Agent'} · ${chatMeta.label}`;
+    const when = document.createElement('span');
+    when.className = 'history-entry-time';
+    when.textContent = fmtTimeShort(ev.ts) || ev.ts || '';
+    sHead.append(who, when);
+    bubble.appendChild(sHead);
 
     const pills = [];
-    if (ev.engine) pills.push(ev.model ? `${ev.engine} · ${ev.model}` : ev.engine);
+    if (ev.model) pills.push(ev.model);
     if (volVal != null && Number.isFinite(Number(volVal))) pills.push(fmtVol(volVal));
     if (bodyVal != null) pills.push(`${bodyVal} bodies`);
     if (featVal != null) pills.push(`${featVal} ops`);
     if (ev.duration_s != null) pills.push(`${Number(ev.duration_s).toFixed(1)}s`);
     if (tokVal) pills.push(`${fmtTokens(tokVal)} tok`);
-    if (ev.synthetic) pills.push('from artifacts');
+    if (ev.synthetic) pills.push('session archive');
     if (pills.length) {
-      const metaRow = document.createElement('div');
-      metaRow.className = 'history-entry-meta';
+      const mRow = document.createElement('div');
+      mRow.className = 'history-entry-meta';
       pills.forEach(p => {
-        const pill = document.createElement('span');
-        pill.className = 'history-entry-pill';
-        pill.textContent = p;
-        metaRow.appendChild(pill);
+        const sp = document.createElement('span');
+        sp.className = 'history-entry-pill';
+        sp.textContent = p;
+        mRow.appendChild(sp);
       });
-      card.appendChild(metaRow);
+      bubble.appendChild(mRow);
     }
 
-    const bodyText = (ev.response_text || ev.doubt_text || ev.summary || '').trim();
-    if (ev.title && ev.title.trim() && ev.title.trim() !== bodyText) {
-      const titleEl = document.createElement('div');
-      titleEl.className = 'history-entry-title';
-      titleEl.textContent = ev.title.trim();
-      card.appendChild(titleEl);
+    if (ev.title && ev.title.trim() && ev.title.trim() !== bodyText && ev.kind !== 'build_started') {
+      const tEl = document.createElement('div');
+      tEl.className = 'history-entry-title';
+      tEl.textContent = ev.title.trim();
+      bubble.appendChild(tEl);
     }
     if (bodyText) {
-      const bodyEl = document.createElement('div');
-      bodyEl.className = 'history-entry-body';
-      bodyEl.textContent = bodyText;
-      card.appendChild(bodyEl);
+      const txtEl = document.createElement('div');
+      txtEl.className = 'chat-msg-text';
+      txtEl.textContent = bodyText;
+      bubble.appendChild(txtEl);
     }
 
+    // Inline interactive review table on the active clarification doubt bubble
     const revItems = Array.isArray(ev.review_items) ? ev.review_items.filter(Boolean) : [];
+    const isCurrentBlocker = activeClarify && ev.kind === 'clarification_requested' && idx === lastClarifyIdx;
     if (revItems.length) {
-      const rWrap = document.createElement('div');
-      rWrap.className = 'history-entry-table-list';
-      revItems.slice(0, 6).forEach(r => {
-        const line = document.createElement('div');
-        line.textContent = [r.item || 'Review', r.issue || r.evidence].filter(Boolean).join(': ');
-        rWrap.appendChild(line);
-      });
-      card.appendChild(rWrap);
+      if (isCurrentBlocker) {
+        const rBox = document.createElement('div');
+        rBox.className = 'chat-inline-review';
+        const draft = studioActions.getClarificationDraft?.();
+        const existingEntries = (draft && Array.isArray(draft.tableEntries)) ? draft.tableEntries : [];
+        revItems.forEach((it, rIdx) => {
+          const rRow = document.createElement('div');
+          rRow.className = 'chat-review-row';
+          rRow.dataset.reviewItem = it.item || `Item ${rIdx + 1}`;
+          const info = document.createElement('div');
+          info.className = 'chat-review-issue';
+          info.innerHTML = `<strong>${escapeHtml(it.item || `Item ${rIdx + 1}`)}</strong> — ${escapeHtml([it.evidence, it.issue, it.action ? `Suggested: ${it.action}` : ''].filter(Boolean).join(' · '))}`;
+          const ins = document.createElement('div');
+          ins.className = 'chat-review-inputs';
+          const prev = existingEntries[rIdx] || {};
+
+          const rIn = document.createElement('input');
+          rIn.type = 'text';
+          rIn.className = 'clarify-table-input chat-rev-note';
+          rIn.placeholder = 'Review...';
+          rIn.value = prev.review || '';
+          rIn.addEventListener('input', () => studioActions.syncReviewEntryFromChat?.(rIdx, 'review', rIn.value));
+
+          const cIn = document.createElement('input');
+          cIn.type = 'text';
+          cIn.className = 'clarify-table-input chat-rev-corr';
+          cIn.placeholder = 'Decision / fix...';
+          cIn.value = prev.correction || '';
+          cIn.addEventListener('input', () => studioActions.syncReviewEntryFromChat?.(rIdx, 'correction', cIn.value));
+
+          ins.append(rIn, cIn);
+          rRow.append(info, ins);
+          rBox.appendChild(rRow);
+        });
+        bubble.appendChild(rBox);
+      } else {
+        const rList = document.createElement('div');
+        rList.className = 'history-entry-table-list';
+        revItems.slice(0, 6).forEach(r => {
+          const line = document.createElement('div');
+          line.textContent = [r.item || 'Item', r.issue || r.evidence].filter(Boolean).join(': ');
+          rList.appendChild(line);
+        });
+        bubble.appendChild(rList);
+      }
     }
 
     const tableRows = Array.isArray(ev.table_responses)
@@ -601,22 +1003,29 @@ export function renderHistoryTimeline(events, filter = state.historyFilter) {
     if (tableRows.length) {
       const tWrap = document.createElement('div');
       tWrap.className = 'history-entry-table-list';
-      tableRows.forEach(row => {
+      tableRows.forEach(tr => {
         const line = document.createElement('div');
         const bits = [];
-        if (row.review) bits.push(`Review: ${row.review}`);
-        if (row.correction) bits.push(`Decision: ${row.correction}`);
-        line.textContent = `${row.item || 'Item'} — ${bits.join(' | ')}`;
+        if (tr.review) bits.push(`Review: ${tr.review}`);
+        if (tr.correction) bits.push(`Decision: ${tr.correction}`);
+        line.textContent = `${tr.item || 'Item'} — ${bits.join(' | ')}`;
         tWrap.appendChild(line);
       });
-      card.appendChild(tWrap);
+      bubble.appendChild(tWrap);
     }
 
+    const actRow = document.createElement('div');
+    actRow.className = 'history-entry-actions';
+    if (ev.kind === 'verification_completed' || ev.kind === 'build_completed' || ev.kind === 'build_failed') {
+      const openDashBtn = document.createElement('button');
+      openDashBtn.type = 'button';
+      openDashBtn.className = 'history-action-btn';
+      openDashBtn.textContent = 'Analytics & Table';
+      openDashBtn.onclick = () => toggleAnalyticsPanel(true);
+      actRow.appendChild(openDashBtn);
+    }
     const copyable = eventCopyableText(ev);
     if (copyable) {
-      const actRow = document.createElement('div');
-      actRow.className = 'history-entry-actions';
-
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
       copyBtn.className = 'history-action-btn';
@@ -630,11 +1039,16 @@ export function renderHistoryTimeline(events, filter = state.historyFilter) {
       reuseBtn.onclick = () => reuseHistoryResponse(ev.id);
 
       actRow.append(copyBtn, reuseBtn);
-      card.appendChild(actRow);
     }
+    if (actRow.children.length) bubble.appendChild(actRow);
 
-    listEl.appendChild(card);
+    row.appendChild(bubble);
+    listEl.appendChild(row);
   });
+
+  if (wasNearBottom) {
+    listEl.scrollTop = listEl.scrollHeight;
+  }
 }
 
 export function copyHistoryEventText(eventId, btnEl = null) {
@@ -648,14 +1062,12 @@ export function reuseHistoryResponse(eventId) {
   const ev = (state.historyEvents || []).find(e => e && e.id === eventId);
   const text = eventCopyableText(ev);
   if (!text) return;
-  const modal = document.getElementById('clarificationModal');
-  const clarifyInput = document.getElementById('clarificationInput');
-  if (modal && modal.classList.contains('open') && clarifyInput) {
-    const existing = clarifyInput.value.trim();
-    clarifyInput.value = existing ? `${existing}\n\n${text}` : text;
-    clarifyInput.dataset.manualEdit = 'true';
-    clarifyInput.focus();
-    showToast('Loaded response into Clarification editor', 'success', 2400);
+  const chatInput = document.getElementById('railChatInput');
+  if (state.historyRailOpen && !state.historyAnalyticsOpen && chatInput) {
+    const cur = chatInput.value.trim();
+    chatInput.value = cur ? `${cur}\n\n${text}` : text;
+    chatInput.focus();
+    showToast('Loaded text into chat composer', 'success', 2200);
     return;
   }
   const promptEl = document.getElementById('designPrompt');
@@ -664,7 +1076,7 @@ export function reuseHistoryResponse(eventId) {
     promptEl.value = existing ? `${existing}\n[Confirmation] ${text}` : `[Confirmation] ${text}`;
     studioActions.switchInspectorTab?.('specs');
     promptEl.focus();
-    showToast('Inserted response into Specifications panel', 'success', 2400);
+    showToast('Inserted response into Specifications panel', 'success', 2200);
   }
 }
 
@@ -681,9 +1093,6 @@ export async function loadSessionHistory(jobId = null, options = {}) {
   const seq = ++state._historySeq;
   state.historyJobId = targetId;
   state.historyLoading = true;
-  if (session && !options.quiet && !state.historyEvents.length) {
-    renderMeasurementsAnalytics(null, session);
-  }
 
   try {
     const res = await fetch(`/api/sessions/history?job_id=${encodeURIComponent(targetId)}`);
@@ -691,22 +1100,33 @@ export async function loadSessionHistory(jobId = null, options = {}) {
     if (seq !== state._historySeq) return null;
     state.historyLoading = false;
     if (!res.ok || !data || !data.ok) {
+      state.historyEvents = [];
+      state.historyVerificationLogs = [];
+      state.historyMeasurementLogs = [];
+      state.historyIdentifiedMeasurements = [];
+      updateRailCounts();
       renderMeasurementsAnalytics(null, session);
+      renderIdentifiedMeasurementsTable([]);
       renderVerificationLogs([]);
       renderMeasurementLogs([]);
       renderHistoryTimeline([], state.historyFilter);
-      updateRailCounts();
+      syncChatComposerState();
       return null;
     }
+    state.historySessionPrompt = data.prompt || '';
     state.historyEvents = Array.isArray(data.events) ? data.events : [];
     state.historyVerificationLogs = Array.isArray(data.verification_logs) ? data.verification_logs : [];
     state.historyMeasurementLogs = Array.isArray(data.measurement_logs) ? data.measurement_logs : [];
+    state.historyIdentifiedMeasurements = Array.isArray(data.identified_measurements) ? data.identified_measurements : [];
+    state.historySynthetic = Boolean(data.has_synthetic_history);
     state.historyAnalytics = data.analytics || null;
     updateRailCounts();
     renderMeasurementsAnalytics(state.historyAnalytics, session || { id: targetId });
+    renderIdentifiedMeasurementsTable(state.historyIdentifiedMeasurements);
     renderVerificationLogs(state.historyVerificationLogs);
     renderMeasurementLogs(state.historyMeasurementLogs);
     renderHistoryTimeline(state.historyEvents, state.historyFilter);
+    syncChatComposerState();
     if (!options.quiet) {
       triggerHandoffReveal(document.getElementById('historyRail'));
     }
@@ -714,12 +1134,14 @@ export async function loadSessionHistory(jobId = null, options = {}) {
   } catch (err) {
     if (seq === state._historySeq) {
       state.historyLoading = false;
+      updateRailCounts();
       renderMeasurementsAnalytics(null, session);
+      renderIdentifiedMeasurementsTable([]);
       renderVerificationLogs([]);
       renderMeasurementLogs([]);
       renderHistoryTimeline([], state.historyFilter);
-      updateRailCounts();
-      if (!options.quiet) appendLog(`[HISTORY] Could not load session history: ${err.message}`, 'warning');
+      syncChatComposerState();
+      if (!options.quiet) appendLog(`[HISTORY] Could not load session timeline: ${err.message}`, 'warning');
     }
     return null;
   }
@@ -743,7 +1165,7 @@ export async function recordClarificationAction(payload) {
         action: payload.action || 'submitted',
         engine: (session && session.engine) || state.buildEngine || '',
         model: activeModel || (session && session.model) || '',
-        title: (session && (session.title || session.name)) || payload.jobId,
+        title: payload.title || (session && (session.title || session.name)) || payload.jobId,
         doubt_text: payload.doubtText || '',
         table_responses: Array.isArray(payload.tableResponses) ? payload.tableResponses : [],
         response_text: payload.responseText || '',
@@ -753,15 +1175,19 @@ export async function recordClarificationAction(payload) {
     if (res.ok && data && data.ok) {
       if (state.historyJobId === payload.jobId || state.activeSessionId === payload.jobId) {
         state.historyJobId = payload.jobId;
+        state.historySessionPrompt = data.prompt || state.historySessionPrompt;
         state.historyEvents = Array.isArray(data.events) ? data.events : [];
         state.historyVerificationLogs = Array.isArray(data.verification_logs) ? data.verification_logs : state.historyVerificationLogs;
         state.historyMeasurementLogs = Array.isArray(data.measurement_logs) ? data.measurement_logs : state.historyMeasurementLogs;
+        state.historyIdentifiedMeasurements = Array.isArray(data.identified_measurements) ? data.identified_measurements : state.historyIdentifiedMeasurements;
         state.historyAnalytics = data.analytics || state.historyAnalytics;
         updateRailCounts();
         renderMeasurementsAnalytics(state.historyAnalytics, session || { id: payload.jobId });
+        renderIdentifiedMeasurementsTable(state.historyIdentifiedMeasurements);
         renderVerificationLogs(state.historyVerificationLogs);
         renderMeasurementLogs(state.historyMeasurementLogs);
         renderHistoryTimeline(state.historyEvents, state.historyFilter);
+        syncChatComposerState();
       }
       return data;
     }
@@ -774,27 +1200,79 @@ export async function recordClarificationAction(payload) {
 export function initHistoryRail() {
   try {
     const savedOpen = localStorage.getItem(RAIL_OPEN_KEY);
-    if (savedOpen === '0' || savedOpen === '1') {
-      state.historyRailOpen = savedOpen === '1';
-    }
+    state.historyRailOpen = savedOpen === '1';
+    const savedAnalytics = localStorage.getItem(RAIL_ANALYTICS_KEY);
+    state.historyAnalyticsOpen = savedAnalytics === '1';
+    const savedWide = localStorage.getItem(RAIL_WIDE_KEY);
+    state.historyRailWide = savedWide === '1';
     const savedW = localStorage.getItem(RAIL_WIDTH_KEY);
     if (savedW) {
-      const clamped = Math.min(520, Math.max(260, Number(savedW)));
+      const clamped = Math.min(760, Math.max(280, Number(savedW)));
       if (Number.isFinite(clamped)) {
         document.documentElement.style.setProperty('--history-rail-w', `${clamped}px`);
       }
     }
   } catch (e) {}
 
+  const chatInput = document.getElementById('railChatInput');
+  if (chatInput && !chatInput.dataset.chatBound) {
+    chatInput.dataset.chatBound = '1';
+    chatInput.addEventListener('input', () => {
+      const modalIn = document.getElementById('clarificationInput');
+      if (modalIn && isClarificationActiveForRail()) {
+        modalIn.value = chatInput.value;
+        modalIn.dataset.manualEdit = 'true';
+      }
+    });
+    chatInput.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        submitChatComposer(true);
+      }
+    });
+  }
+
   studioActions.refreshHistoryRail = (jobId, opts) => loadSessionHistory(jobId, opts || {});
   studioActions.clearHistoryRail = () => clearHistoryRail();
   studioActions.onClarificationAction = (payload) => recordClarificationAction(payload);
   studioActions.toggleHistoryRail = (force) => toggleHistoryRail(force);
+  studioActions.toggleAnalyticsPanel = (force) => toggleAnalyticsPanel(force);
+  studioActions.onClarificationCleared = () => {
+    const chatIn = document.getElementById('railChatInput');
+    if (chatIn) chatIn.value = '';
+    syncChatComposerState();
+    renderHistoryTimeline(state.historyEvents, state.historyFilter);
+  };
+  studioActions.onClarificationOpened = (payload) => {
+    if (payload && payload.fromBuild && !payload.forceDialog) {
+      state.historyAnalyticsOpen = false;
+      try { localStorage.setItem(RAIL_ANALYTICS_KEY, '0'); } catch (e) {}
+      if (!state.historyRailOpen) {
+        toggleHistoryRail(true);
+      } else {
+        applyHistoryRailState();
+      }
+    }
+    const chatIn = document.getElementById('railChatInput');
+    if (chatIn && payload && payload.template && document.activeElement !== chatIn) {
+      chatIn.value = payload.template;
+    }
+    syncChatComposerState();
+    if (payload && payload.jobId) {
+      loadSessionHistory(payload.jobId, { quiet: true }).then(() => {
+        if (!state.historyAnalyticsOpen) requestAnimationFrame(() => scrollChatToLatest());
+      });
+    } else {
+      renderHistoryTimeline(state.historyEvents, state.historyFilter);
+    }
+  };
 
   applyHistoryRailState();
   updateRailCounts();
   renderMeasurementsAnalytics(null, null);
+  renderIdentifiedMeasurementsTable([]);
   renderVerificationLogs([]);
   renderMeasurementLogs([]);
   renderHistoryTimeline([], state.historyFilter);
+  syncChatComposerState();
 }

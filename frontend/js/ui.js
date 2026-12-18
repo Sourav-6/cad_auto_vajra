@@ -132,7 +132,8 @@ export function getCommandPaletteItems() {
     { group: 'Console', label: 'Filter Console -> Warnings & Errors', run: () => setConsoleFilter('warn') },
     { group: 'Console', label: 'Filter Console -> All Logs', run: () => setConsoleFilter('all') },
     { group: 'Console', label: 'Toggle Console Collapse', run: () => toggleConsoleCollapse() },
-    { group: 'History', label: 'Toggle Clarification History & Analytics Rail', kbd: 'Alt+H', run: () => studioActions.toggleHistoryRail?.() },
+    { group: 'History', label: 'Toggle Session Chat & Checkpoints Panel', kbd: 'Alt+H', run: () => studioActions.toggleHistoryRail?.() },
+    { group: 'History', label: 'Toggle Verification & Measurements Analytics Dashboard', run: () => studioActions.toggleAnalyticsPanel?.() },
     { group: 'Files', label: 'Open Output Folder', run: () => openOutputDirectory() },
   ];
   const approveBtn = document.getElementById('btnApproveReview');
