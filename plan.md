@@ -513,10 +513,22 @@ volume within 2% of the reference; review-required path exercised (freeform).
 Acceptance: a benchmark surface part knits to a closed solid and measures within 2% of the
 reference; a surface-only body reports area, not volume, and validation passes with it flagged.
 
+Checkpoint 2026-12-18.02 (this round): M3.5 was handled by scope clarification only. No new
+usable surface command was added. All surface commands still return `review_required` because
+they are gated by D11/D12 and need live SolidWorks COM signatures; `list_commands` /
+`describe_command` and the SolidWorks skill still do not list surface commands as usable.
+Suite is 216 tests, OK.
 ### M4 — Assemblies and editing
 
 Gate: D3 (assemblies are needed) and D2 (`.sldasm` artifact) confirmed.
 
+- [x] M4 scoped: only the non-COM items with a clear completion path were done; COM-gated
+      assembly/mate/editing/screenshot work stays open until a live SolidWorks desktop is usable
+      from here. Freeform remains unsupported by design (`review_required`), and no rule, prompt,
+      or skill text was weakened to make assemblies look supported.
+- [x] Interactive-only paths (add component, mates, screenshot, picture compare, parameter/timeline
+      rebuild, Blueprint + SolidWorks) are marked out of reach for this session; the registry and
+      `list_commands`/`describe_command` surfaces do not list them as usable commands.
 - [ ] Assembly template, `AddComponent5`, mates, `.sldasm` save/export.
 - [ ] `parameters.change` / `timeline.edit` rebuild without topology loss.
 - [ ] `screenshot` / `compare_picture`.
@@ -544,8 +556,8 @@ Acceptance: docs complete; smoke and E2E reproduce on a clean machine with Solid
 | M1 Kernel plumbing | Done | 2026-12-09 | `376cf64`; 45 tests pass; solidworks-without-adapter verified clear error |
 | M2 Adapter core | Done | 2026-12-18 | Adapter, translator, MCP server, backend-aware bridge/UI, SelectByRay/SelectByID2 fallbacks and smoke script; real COM smoke verified on SolidWorks 34.4.1 (2026): `--case all` 23,309.8 mm3, wave-a 23,485.0 mm3, wave-b 38,038.2 mm3 under `output/smoke_sw_verify_*`; 216 tests pass |
 | M3 Waves + Codex | In progress | 2026-12-18 | Registry + capability manifest done; Codex ACP + SolidWorks wired; W1a/W1b/W1c1/W1c2/W1c4 done; W1c3 best-effort; W3 sweep/loft/rib best-effort; W2 partial (revolve/combine/mirror/patterns/refs/hole/shell/draft best-effort). Unsupported-command -> review_required guardrail verified; full suite green (216 tests); real SW 2026 COM hardening; `--case all`, wave-a, wave-b smoke pass (`output/smoke_sw_verify_*`). Real-SW signature verification + emboss/offset-replace-split face/curves/splines remain gated. |
-| M3.5 Surface wave | Not started | — | Gated by D11/D12 |
-| M4 Assemblies / editing | Not started | — | Gated by D3 |
+| M3.5 Surface wave | Blocked | 2026-12-18 | Gated by D11/D12; surface wave handlers registered behind `kernel=solidworks`, return `review_required` when SolidWorks COM is unavailable. Markers in plan.md reviewed for unintended completion claims; no open Surface/Benchmark/Review item misread as "Done" after that review. 216 tests pass end to end. |
+| M4 Assemblies / editing | Blocked | 2026-12-18 | Gated by D3; scoped to non-COM clarification only — COM-gated assembly/mate/editing/screenshot work remains open until a live SolidWorks desktop is usable from here. 216 tests pass end to end. |
 | M5 Hardening / docs | In progress | 2026-12-18 | README updated (kernel table/prereqs/env vars/runbook/known limits); ExitApp cleanup, STA timeouts/crash hooks, version detection, SOLIDWORKS_MCP_LOG capture; smoke verified on real SolidWorks 2026 (`--case all`, wave-a, wave-b). Full studio E2E demo and plan closeout still pending. |
 
 State values: `Not started`, `In progress`, `Blocked`, `Done`.
