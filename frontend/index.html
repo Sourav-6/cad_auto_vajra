@@ -4,1377 +4,24 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>SolidFlow CAD — 2D-to-3D Modeling Workbench</title>
+  <script>
+    (function() {
+      try {
+        var saved = localStorage.getItem('solidflow_theme');
+        if (saved === 'dark' || saved === 'light') {
+          document.documentElement.setAttribute('data-theme', saved);
+        }
+      } catch (e) {}
+    })();
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <style>
-    :root {
-      --bg-canvas: #F5F6F8;
-      --bg-surface: #FFFFFF;
-      --bg-subtle: #F9FAFB;
-      --bg-muted: #F1F3F5;
-
-      --border: #E5E7EB;
-      --border-strong: #D1D5DB;
-
-      --ink-primary: #111827;
-      --ink-secondary: #4B5563;
-      --ink-muted: #6B7280;
-      --ink-faint: #9CA3AF;
-
-      --accent: #2563EB;
-      --accent-hover: #1D4ED8;
-      --accent-soft: #EFF6FF;
-      --accent-border: #BFDBFE;
-
-      --ok-text: #15803D;
-      --ok-bg: #F0FDF4;
-      --ok-border: #BBF7D0;
-
-      --warn-text: #B45309;
-      --warn-bg: #FFFBEB;
-      --warn-border: #FDE68A;
-
-      --err-text: #B91C1C;
-      --err-bg: #FEF2F2;
-      --err-border: #FECACA;
-
-      --radius-sm: 6px;
-      --radius-md: 8px;
-      --radius-lg: 12px;
-
-      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
-      --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.04), 0 8px 24px -12px rgba(15, 23, 42, 0.08);
-    }
-
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-
-    @keyframes spin {
-      from { transform: rotate(0deg); }
-      to { transform: rotate(360deg); }
-    }
-
-    body {
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-      background: var(--bg-canvas);
-      color: var(--ink-primary);
-      font-size: 13px;
-      line-height: 1.5;
-      -webkit-font-smoothing: antialiased;
-      min-height: 100vh;
-      display: flex;
-      flex-direction: column;
-    }
-
-    /* Top Bar */
-    header {
-      background: var(--bg-surface);
-      border-bottom: 1px solid var(--border);
-      height: 56px;
-      padding: 0 28px;
-      position: sticky;
-      top: 0;
-      z-index: 40;
-      display: flex;
-      align-items: center;
-    }
-
-    .header-inner {
-      max-width: 1520px;
-      width: 100%;
-      margin: 0 auto;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 20px;
-    }
-
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-    }
-
-    .brand-mark {
-      width: 30px;
-      height: 30px;
-      border-radius: var(--radius-md);
-      background: var(--ink-primary);
-      color: #FFFFFF;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-
-    .brand-text {
-      display: flex;
-      align-items: baseline;
-      gap: 10px;
-    }
-
-    .brand-name {
-      font-size: 15px;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      color: var(--ink-primary);
-    }
-
-    .brand-sub {
-      font-size: 12px;
-      font-weight: 500;
-      color: var(--ink-muted);
-    }
-
-    .header-actions {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
-
-    .conn-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      padding: 5px 12px;
-      border-radius: 999px;
-      border: 1px solid var(--border);
-      background: var(--bg-subtle);
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 11px;
-      font-weight: 500;
-      color: var(--ink-secondary);
-    }
-
-    .conn-pill.online {
-      background: var(--ok-bg);
-      border-color: var(--ok-border);
-      color: var(--ok-text);
-    }
-
-    .conn-pill.standby {
-      background: var(--warn-bg);
-      border-color: var(--warn-border);
-      color: var(--warn-text);
-    }
-
-    .conn-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: currentColor;
-      flex-shrink: 0;
-    }
-
-    /* Buttons */
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 7px;
-      border-radius: var(--radius-sm);
-      font-family: inherit;
-      font-size: 12.5px;
-      font-weight: 500;
-      cursor: pointer;
-      transition: all 0.14s ease;
-      text-decoration: none;
-      border: 1px solid var(--border-strong);
-      background: var(--bg-surface);
-      color: var(--ink-primary);
-      padding: 7px 13px;
-      box-shadow: var(--shadow-sm);
-    }
-
-    .btn:hover:not(:disabled):not(.is-disabled) {
-      background: var(--bg-subtle);
-      border-color: #9CA3AF;
-    }
-
-    .btn:disabled, .btn.is-disabled {
-      opacity: 0.45;
-      cursor: not-allowed;
-      pointer-events: none;
-      box-shadow: none;
-    }
-
-    .btn-sm {
-      padding: 5px 10px;
-      font-size: 11.5px;
-      box-shadow: none;
-    }
-
-    .btn-ghost {
-      background: transparent;
-      border-color: transparent;
-      box-shadow: none;
-      color: var(--ink-secondary);
-    }
-
-    .btn-ghost:hover:not(:disabled) {
-      background: var(--bg-muted);
-      border-color: transparent;
-      color: var(--ink-primary);
-    }
-
-    .btn-primary {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #FFFFFF;
-      font-weight: 600;
-      box-shadow: 0 1px 2px rgba(37, 99, 235, 0.25);
-    }
-
-    .btn-primary:hover:not(:disabled) {
-      background: var(--accent-hover);
-      border-color: var(--accent-hover);
-    }
-
-    .btn-stop {
-      background: #DC2626;
-      border-color: #DC2626;
-      color: #FFFFFF;
-      font-weight: 600;
-      padding: 10px 16px;
-      box-shadow: 0 1px 2px rgba(220, 38, 38, 0.22);
-    }
-
-    .btn-stop:hover:not(:disabled) {
-      background: #B91C1C;
-      border-color: #B91C1C;
-    }
-
-    .btn-stop:disabled {
-      opacity: 0.65;
-      cursor: not-allowed;
-    }
-
-    .btn-resume {
-      background: #0F766E;
-      border-color: #0F766E;
-      color: #FFFFFF;
-      font-weight: 600;
-      padding: 10px 16px;
-      box-shadow: 0 1px 2px rgba(15, 118, 110, 0.22);
-    }
-
-    .btn-resume:hover:not(:disabled) {
-      background: #115E59;
-      border-color: #115E59;
-    }
-
-    .clarify-backdrop {
-      position: fixed;
-      inset: 0;
-      background: rgba(15, 23, 42, 0.45);
-      backdrop-filter: blur(2px);
-      display: none;
-      align-items: center;
-      justify-content: center;
-      z-index: 9999;
-      padding: 20px;
-    }
-
-    .clarify-backdrop.open {
-      display: flex;
-    }
-
-    .clarify-dialog {
-      background: #FFFFFF;
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      width: 100%;
-      max-width: 560px;
-      box-shadow: 0 20px 50px rgba(15, 23, 42, 0.22);
-      overflow: hidden;
-    }
-
-    .clarify-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 14px 18px;
-      border-bottom: 1px solid var(--border);
-      background: #FFFBEB;
-    }
-
-    .clarify-title {
-      font-size: 14px;
-      font-weight: 700;
-      color: #92400E;
-    }
-
-    .clarify-body {
-      padding: 16px 18px;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
-
-    .clarify-doubt {
-      background: #F8FAFC;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 10px 12px;
-      font-size: 12.5px;
-      line-height: 1.5;
-      color: var(--ink-primary);
-      max-height: 180px;
-      overflow-y: auto;
-      white-space: pre-wrap;
-    }
-
-    .clarify-hint {
-      font-size: 11.5px;
-      color: var(--ink-secondary);
-    }
-
-    .clarify-foot {
-      display: flex;
-      justify-content: flex-end;
-      gap: 8px;
-      padding: 12px 18px;
-      border-top: 1px solid var(--border);
-      background: #F8FAFC;
-    }
-
-    /* Workspace Shell */
-    main {
-      max-width: 1520px;
-      width: 100%;
-      margin: 22px auto 36px;
-      padding: 0 28px;
-      flex: 1;
-      display: grid;
-      grid-template-columns: 360px 1fr;
-      gap: 22px;
-      align-items: start;
-    }
-
-    @media (max-width: 1060px) {
-      main {
-        grid-template-columns: 1fr;
-        padding: 0 18px;
-      }
-      header { padding: 0 18px; }
-      .brand-sub { display: none; }
-    }
-
-    .sidebar-stack, .workspace-stack {
-      display: flex;
-      flex-direction: column;
-      gap: 20px;
-      min-width: 0;
-    }
-
-    /* Surface Cards */
-    .surface-card {
-      background: var(--bg-surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-lg);
-      box-shadow: var(--shadow-card);
-      overflow: hidden;
-    }
-
-    .surface-head {
-      padding: 14px 18px;
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-    }
-
-    .surface-title {
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--ink-primary);
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .surface-badge {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 11px;
-      font-weight: 500;
-      color: var(--ink-muted);
-      background: var(--bg-muted);
-      padding: 2px 8px;
-      border-radius: 999px;
-    }
-
-    .surface-body {
-      padding: 16px 18px;
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-    }
-
-    /* Upload Area */
-    .dropzone {
-      border: 1.5px dashed var(--border-strong);
-      border-radius: var(--radius-md);
-      padding: 16px 14px;
-      text-align: center;
-      background: var(--bg-subtle);
-      cursor: pointer;
-      transition: all 0.15s ease;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 12px;
-    }
-
-    .dropzone:hover, .dropzone.dragover {
-      border-color: var(--accent);
-      background: var(--accent-soft);
-    }
-
-    .dropzone-icon {
-      width: 34px;
-      height: 34px;
-      border-radius: var(--radius-sm);
-      background: var(--bg-surface);
-      border: 1px solid var(--border);
-      color: var(--accent);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-    }
-
-    .dropzone-copy {
-      text-align: left;
-    }
-
-    .dropzone-title {
-      font-size: 12.5px;
-      font-weight: 600;
-      color: var(--ink-primary);
-    }
-
-    .dropzone-sub {
-      font-size: 11.5px;
-      color: var(--ink-muted);
-    }
-
-    /* File List */
-    .attachments-tray {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      max-height: 256px;
-      overflow-y: auto;
-      padding-right: 2px;
-    }
-
-    .attachment-card {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 8px 10px;
-      background: var(--bg-surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-md);
-      cursor: pointer;
-      transition: all 0.12s ease;
-    }
-
-    .attachment-card:hover {
-      background: var(--bg-subtle);
-      border-color: var(--border-strong);
-    }
-
-    .attachment-card.active {
-      background: var(--accent-soft);
-      border-color: var(--accent);
-    }
-
-    .attachment-card.selected:not(.active) {
-      border-color: var(--accent-border);
-      background: #F8FAFF;
-    }
-
-    .att-check {
-      width: 15px;
-      height: 15px;
-      accent-color: var(--accent);
-      cursor: pointer;
-      flex-shrink: 0;
-    }
-
-    .att-left {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      min-width: 0;
-      flex: 1;
-    }
-
-    .att-thumb {
-      width: 36px;
-      height: 36px;
-      border-radius: 5px;
-      background: #FFFFFF;
-      border: 1px solid var(--border);
-      flex-shrink: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 10px;
-      font-weight: 600;
-      color: var(--ink-muted);
-      overflow: hidden;
-    }
-
-    .att-info {
-      display: flex;
-      flex-direction: column;
-      min-width: 0;
-    }
-
-    .att-name {
-      font-size: 12.5px;
-      font-weight: 500;
-      color: var(--ink-primary);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    .att-meta {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 10.5px;
-      color: var(--ink-muted);
-    }
-
-    .att-remove {
-      background: transparent;
-      border: none;
-      color: var(--ink-faint);
-      font-size: 16px;
-      line-height: 1;
-      padding: 4px 6px;
-      cursor: pointer;
-      border-radius: 4px;
-    }
-
-    .att-remove:hover {
-      color: var(--err-text);
-      background: var(--err-bg);
-    }
-
-    /* Unified Tabbed Inspector */
-    .tab-bar {
-      display: flex;
-      border-bottom: 1px solid var(--border);
-      background: var(--bg-subtle);
-      padding: 0 12px;
-      gap: 4px;
-    }
-
-    .tab-btn {
-      background: transparent;
-      border: none;
-      border-bottom: 2px solid transparent;
-      padding: 11px 12px;
-      font-family: inherit;
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--ink-muted);
-      cursor: pointer;
-      transition: all 0.12s ease;
-    }
-
-    .tab-btn:hover {
-      color: var(--ink-primary);
-    }
-
-    .tab-btn.active {
-      color: var(--accent);
-      border-bottom-color: var(--accent);
-    }
-
-    .tab-panel {
-      padding: 18px;
-      display: none;
-      flex-direction: column;
-      gap: 14px;
-    }
-
-    .tab-panel.active {
-      display: flex;
-    }
-
-    .kv-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 10px;
-    }
-
-    .kv-box {
-      background: var(--bg-subtle);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-md);
-      padding: 10px 12px;
-    }
-
-    .kv-label {
-      font-size: 10.5px;
-      font-weight: 600;
-      color: var(--ink-muted);
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      display: block;
-    }
-
-    .kv-val {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--ink-primary);
-      margin-top: 3px;
-      display: block;
-    }
-
-    .section-micro-label {
-      font-size: 10.5px;
-      font-weight: 600;
-      color: var(--ink-muted);
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      margin-bottom: 6px;
-      display: block;
-    }
-
-    .callout-list {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
-
-    .callout-chip {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 11px;
-      font-weight: 500;
-      background: var(--bg-muted);
-      border: 1px solid var(--border);
-      color: var(--ink-primary);
-      padding: 3px 8px;
-      border-radius: 4px;
-    }
-
-    .feature-ol {
-      padding-left: 18px;
-      font-size: 12px;
-      color: var(--ink-secondary);
-      line-height: 1.6;
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-    }
-
-    .preset-chips {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
-
-    .chip-btn {
-      background: var(--bg-subtle);
-      border: 1px solid var(--border);
-      color: var(--ink-secondary);
-      font-family: inherit;
-      font-size: 11.5px;
-      font-weight: 500;
-      padding: 5px 10px;
-      border-radius: var(--radius-sm);
-      cursor: pointer;
-      transition: all 0.12s ease;
-    }
-
-    .chip-btn:hover {
-      background: var(--bg-muted);
-      border-color: var(--border-strong);
-      color: var(--ink-primary);
-    }
-
-    .chip-btn.active {
-      background: var(--ink-primary);
-      border-color: var(--ink-primary);
-      color: #FFFFFF;
-    }
-
-    .textarea, .form-control {
-      width: 100%;
-      padding: 9px 11px;
-      border-radius: var(--radius-md);
-      border: 1px solid var(--border-strong);
-      background: var(--bg-surface);
-      color: var(--ink-primary);
-      font-family: inherit;
-      font-size: 12.5px;
-      line-height: 1.5;
-      outline: none;
-    }
-
-    .textarea:focus, .form-control:focus {
-      border-color: var(--accent);
-      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
-    }
-
-    .input-mono, .code-textarea {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 11.5px;
-    }
-
-    .code-textarea {
-      height: 120px;
-      resize: vertical;
-      background: var(--bg-subtle);
-    }
-
-    .segmented {
-      display: inline-flex;
-      background: var(--bg-muted);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-sm);
-      padding: 2px;
-      gap: 2px;
-    }
-
-    .segment-btn {
-      border: none;
-      background: transparent;
-      padding: 5px 10px;
-      font-family: inherit;
-      font-size: 11.5px;
-      font-weight: 500;
-      color: var(--ink-secondary);
-      border-radius: 4px;
-      cursor: pointer;
-      transition: all 0.12s ease;
-    }
-
-    .segment-btn.active {
-      background: var(--bg-surface);
-      color: var(--ink-primary);
-      font-weight: 600;
-      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
-    }
-
-    .segment-btn:disabled {
-      opacity: 0.4;
-      cursor: not-allowed;
-    }
-
-    .form-group {
-      display: flex;
-      flex-direction: column;
-      gap: 5px;
-    }
-
-    .form-label {
-      font-size: 11px;
-      font-weight: 600;
-      color: var(--ink-secondary);
-    }
-
-    /* Right Hero Viewport */
-    .viewport-card {
-      background: var(--bg-surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-lg);
-      box-shadow: var(--shadow-card);
-      overflow: hidden;
-      display: flex;
-      flex-direction: column;
-      height: 440px;
-    }
-
-    .viewport-toolbar {
-      padding: 12px 18px;
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      flex-wrap: wrap;
-    }
-
-    .viewport-meta {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      min-width: 0;
-    }
-
-    .viewport-title {
-      font-size: 13.5px;
-      font-weight: 600;
-      color: var(--ink-primary);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      max-width: 440px;
-    }
-
-    .toolbar-controls {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-    }
-
-    .sheet-nav, .zoom-tools {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-    }
-
-    .sheet-counter, .zoom-readout {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 11px;
-      color: var(--ink-muted);
-      min-width: 44px;
-      text-align: center;
-    }
-
-    .viewport-stage {
-      flex: 1;
-      position: relative;
-      background-color: #FAFBFD;
-      background-image: radial-gradient(#CBD5E1 1px, transparent 1px);
-      background-size: 20px 20px;
-      overflow: hidden;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 20px;
-      cursor: crosshair;
-    }
-
-    .preview-canvas-img {
-      max-width: 94%;
-      max-height: 340px;
-      object-fit: contain;
-      transition: transform 0.14s ease;
-      background: #FFFFFF;
-      border: 1px solid var(--border);
-      border-radius: var(--radius-sm);
-      box-shadow: 0 8px 24px -8px rgba(15, 23, 42, 0.12);
-    }
-
-    .preview-empty-state {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 8px;
-      color: var(--ink-muted);
-      text-align: center;
-    }
-
-    .hud-coords {
-      position: absolute;
-      bottom: 12px;
-      right: 14px;
-      background: rgba(17, 24, 39, 0.84);
-      color: #F9FAFB;
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 10.5px;
-      padding: 3px 9px;
-      border-radius: 999px;
-      pointer-events: none;
-    }
-
-    /* Build Action & Telemetry Dock */
-    .build-dock-top {
-      padding: 18px 20px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 14px;
-      flex-wrap: wrap;
-      border-bottom: 1px solid var(--border);
-    }
-
-    .build-action-left {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      flex: 1;
-      flex-wrap: wrap;
-      min-width: 260px;
-    }
-
-    .btn-build-main {
-      padding: 10px 20px;
-      font-size: 13px;
-      font-weight: 600;
-      border-radius: var(--radius-md);
-      white-space: nowrap;
-    }
-
-    .build-action-right {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-
-    .pace-group {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .pace-caption {
-      font-size: 11px;
-      font-weight: 600;
-      color: var(--ink-muted);
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-    }
-
-    .progress-track {
-      height: 3px;
-      width: 100%;
-      background: var(--bg-muted);
-      overflow: hidden;
-    }
-
-    .progress-bar {
-      height: 100%;
-      width: 0%;
-      background: var(--accent);
-      transition: width 0.25s ease;
-    }
-
-    .metrics-strip {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      border-bottom: 1px solid var(--border);
-    }
-
-    @media (max-width: 720px) {
-      .metrics-strip {
-        grid-template-columns: 1fr 1fr;
-      }
-    }
-
-    .usage-strip {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 10px 20px;
-      padding: 10px 18px;
-      background: var(--bg-subtle);
-      border-bottom: 1px solid var(--border);
-      font-size: 11.5px;
-    }
-
-    .usage-item {
-      display: flex;
-      align-items: baseline;
-      gap: 6px;
-    }
-
-    .usage-key {
-      font-size: 10.5px;
-      font-weight: 600;
-      color: var(--ink-muted);
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-    }
-
-    .usage-val {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--ink-primary);
-    }
-
-    .metric-cell {
-      padding: 14px 18px;
-      border-right: 1px solid var(--border);
-      min-width: 0;
-    }
-
-    .metric-cell:last-child {
-      border-right: none;
-    }
-
-    .metric-label {
-      font-size: 10.5px;
-      font-weight: 600;
-      color: var(--ink-muted);
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-    }
-
-    .metric-val {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 14px;
-      font-weight: 600;
-      color: var(--ink-primary);
-      margin-top: 4px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    /* Build Session Bar */
-    .session-bar {
-      position: sticky;
-      top: 56px;
-      z-index: 35;
-      background: var(--bg-surface);
-      border-bottom: 1px solid var(--border);
-      box-shadow: var(--shadow-sm);
-    }
-
-    .session-inner {
-      position: relative;
-      max-width: 1520px;
-      width: 100%;
-      margin: 0 auto;
-      padding: 0 28px;
-      display: flex;
-      flex-direction: column;
-    }
-
-    .session-head {
-      display: flex;
-      align-items: stretch;
-      gap: 10px;
-      height: 40px;
-      min-width: 0;
-    }
-
-    .session-caption {
-      align-self: center;
-      font-size: 10.5px;
-      font-weight: 700;
-      letter-spacing: 0.06em;
-      text-transform: uppercase;
-      color: var(--ink-faint);
-      white-space: nowrap;
-    }
-
-    .session-tabs {
-      flex: 1;
-      min-width: 0;
-      display: flex;
-      align-items: stretch;
-      gap: 4px;
-      overflow-x: auto;
-      overflow-y: hidden;
-      scrollbar-width: thin;
-      scrollbar-color: var(--border-strong) transparent;
-    }
-
-    .session-tab {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      height: 100%;
-      max-width: 260px;
-      padding: 0 10px;
-      border: 1px solid transparent;
-      border-bottom: none;
-      border-radius: var(--radius-md) var(--radius-md) 0 0;
-      background: transparent;
-      color: var(--ink-muted);
-      font-family: inherit;
-      font-size: 12px;
-      font-weight: 500;
-      cursor: pointer;
-      white-space: nowrap;
-      transition: background 0.12s ease, color 0.12s ease;
-    }
-
-    .session-tab:hover {
-      background: var(--bg-subtle);
-      color: var(--ink-primary);
-    }
-
-    .session-tab.active {
-      background: var(--bg-canvas);
-      border-color: var(--border);
-      color: var(--ink-primary);
-      font-weight: 600;
-      box-shadow: inset 0 2px 0 var(--accent);
-    }
-
-    .session-tab .session-name {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      max-width: 180px;
-    }
-
-    .session-tab .session-close {
-      border: none;
-      background: transparent;
-      color: var(--ink-faint);
-      font-size: 14px;
-      line-height: 1;
-      padding: 2px 3px;
-      border-radius: 4px;
-      cursor: pointer;
-    }
-
-    .session-tab .session-close:hover {
-      background: var(--bg-muted);
-      color: var(--err-text);
-    }
-
-    .session-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--ink-faint);
-      flex: 0 0 auto;
-    }
-
-    .session-dot.new { background: var(--accent); opacity: 0.55; }
-    .session-dot.running { background: var(--accent); animation: session-pulse 1.4s ease-in-out infinite; }
-    .session-dot.completed { background: var(--ok-text); }
-    .session-dot.failed, .session-dot.timed_out { background: var(--err-text); }
-    .session-dot.stopped, .session-dot.review_required { background: #D97706; }
-    .session-dot.archived { background: var(--border-strong); }
-
-    @keyframes session-pulse {
-      0%, 100% { opacity: 1; }
-      50% { opacity: 0.25; }
-    }
-
-    .session-new,
-    .session-history-btn {
-      align-self: center;
-      flex: 0 0 auto;
-    }
-
-    .session-detail {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      flex-wrap: wrap;
-      padding: 8px 0 10px;
-      border-top: 1px dashed var(--border);
-    }
-
-    .session-detail[hidden] { display: none; }
-
-    .session-detail-info {
-      flex: 1;
-      min-width: 220px;
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-    }
-
-    .session-detail-title {
-      font-size: 12.5px;
-      font-weight: 600;
-      color: var(--ink-primary);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .session-detail-meta {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 10.5px;
-      color: var(--ink-muted);
-    }
-
-    .session-drawings {
-      display: flex;
-      gap: 5px;
-      flex-wrap: wrap;
-    }
-
-    .session-drawing {
-      font-size: 10.5px;
-      color: var(--ink-secondary);
-      background: var(--bg-muted);
-      border: 1px solid var(--border);
-      border-radius: 999px;
-      padding: 1px 8px;
-      max-width: 220px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .session-drawing.queued {
-      background: var(--accent-soft);
-      border-color: var(--accent-border);
-      color: var(--accent-hover);
-    }
-
-    .session-drawing.fallback {
-      background: var(--warn-bg);
-      border-color: var(--warn-border);
-      color: var(--warn-text);
-    }
-
-    .session-detail-actions {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
-      justify-content: flex-end;
-    }
-
-    .session-output {
-      display: inline-flex;
-      align-items: center;
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 10px;
-      font-weight: 600;
-      letter-spacing: 0.04em;
-      color: var(--ink-secondary);
-      text-decoration: none;
-      background: var(--bg-subtle);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-sm);
-      padding: 3px 7px;
-    }
-
-    .session-output:hover {
-      border-color: var(--border-strong);
-      color: var(--ink-primary);
-      background: var(--bg-muted);
-    }
-
-    .session-history {
-      position: absolute;
-      top: 46px;
-      right: 28px;
-      width: min(420px, calc(100vw - 56px));
-      background: var(--bg-surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-lg);
-      box-shadow: 0 18px 40px -18px rgba(15, 23, 42, 0.35);
-      z-index: 60;
-      overflow: hidden;
-    }
-
-    .session-history[hidden] { display: none; }
-
-    .session-history-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 9px 12px;
-      border-bottom: 1px solid var(--border);
-      font-size: 11.5px;
-      font-weight: 600;
-      color: var(--ink-secondary);
-    }
-
-    .session-history-list {
-      max-height: 320px;
-      overflow-y: auto;
-      display: flex;
-      flex-direction: column;
-    }
-
-    .session-history-item {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 8px 12px;
-      border: none;
-      border-bottom: 1px solid var(--border);
-      background: transparent;
-      font-family: inherit;
-      font-size: 11.5px;
-      color: var(--ink-secondary);
-      text-align: left;
-      cursor: pointer;
-    }
-
-    .session-history-item:last-child { border-bottom: none; }
-    .session-history-item:hover { background: var(--bg-subtle); }
-
-    .session-history-item .session-history-name {
-      flex: 1;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .session-history-item .session-history-meta {
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 10px;
-      color: var(--ink-faint);
-      flex: 0 0 auto;
-    }
-
-    .session-history-empty {
-      padding: 12px;
-      font-size: 11.5px;
-      color: var(--ink-faint);
-    }
-
-    @media (max-width: 1060px) {
-      .session-inner { padding: 0 18px; }
-      .session-history { right: 18px; }
-      .session-caption { display: none; }
-    }
-
-    /* Console Section */
-    .console-wrap {
-      background: #0F172A;
-      color: #E2E8F0;
-    }
-
-    .console-bar {
-      background: #162033;
-      padding: 8px 18px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      border-bottom: 1px solid #1E293B;
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 11px;
-      color: #94A3B8;
-    }
-
-    .console-clear {
-      background: transparent;
-      border: 1px solid #334155;
-      color: #CBD5E1;
-      font-family: inherit;
-      font-size: 10.5px;
-      padding: 2px 8px;
-      border-radius: 4px;
-      cursor: pointer;
-    }
-
-    .console-clear:hover {
-      background: #1E293B;
-      color: #FFFFFF;
-    }
-
-    .terminal-body {
-      padding: 12px 18px;
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 11.5px;
-      line-height: 1.6;
-      height: 150px;
-      overflow-y: auto;
-    }
-
-    .log-cherry { color: #93C5FD; }
-    .log-success { color: #4ADE80; }
-    .log-warning { color: #FBBF24; }
-    .log-muted { color: #94A3B8; }
-  </style>
+  <link rel="stylesheet" href="./css/tokens.css">
+  <link rel="stylesheet" href="./css/buttons.css">
+  <link rel="stylesheet" href="./css/layout.css">
+  <link rel="stylesheet" href="./css/viewport.css">
+  <link rel="stylesheet" href="./css/components.css">
 </head>
 <body>
 
@@ -1395,27 +42,66 @@
       </div>
 
       <div class="header-actions">
-        <div class="conn-pill" id="solidcraftStatus" title="SolidCraft Desktop MCP Connection">
-          <span class="conn-dot"></span>
-          <span id="solidcraftStatusText">Checking SolidCraft...</span>
+        <div class="sys-status-wrap" id="sysStatusWrap">
+          <button type="button" class="sys-status-btn btn-magnetic" id="sysStatusBtn" onclick="toggleSysStatusPopover()" title="System Connections & Backend Diagnostics" aria-expanded="false">
+            <span class="conn-dot" id="sysStatusDot"></span>
+            <span id="sysStatusSummary">Checking backends...</span>
+            <span style="opacity:0.6;">▾</span>
+          </button>
+          <div class="sys-status-popover" id="sysStatusPopover" hidden>
+            <div class="sys-pop-head">
+              <span>Backend Diagnostics</span>
+              <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 6px; font-size:10.5px;" onclick="refreshStatus()">Refresh</button>
+            </div>
+            <div class="conn-pill" id="solidcraftStatus" title="SolidCraft Desktop MCP Connection">
+              <span class="conn-dot"></span>
+              <span id="solidcraftStatusText">Checking SolidCraft...</span>
+            </div>
+            <div class="conn-pill" id="codexStatus" title="OpenAI Codex ACP Adapter">
+              <span class="conn-dot"></span>
+              <span id="codexStatusText">Checking Codex ACP...</span>
+            </div>
+            <div class="conn-pill" id="apiStatus" title="OpenAI-compatible API Engine">
+              <span class="conn-dot"></span>
+              <span id="apiStatusText">Checking API...</span>
+            </div>
+            <div class="conn-pill" id="solidworksStatus" title="Optional SolidWorks COM kernel">
+              <span class="conn-dot"></span>
+              <span id="solidworksStatusText">Checking SolidWorks...</span>
+            </div>
+          </div>
         </div>
-        <div class="conn-pill" id="codexStatus" title="OpenAI Codex ACP Adapter">
-          <span class="conn-dot"></span>
-          <span id="codexStatusText">Checking Codex ACP...</span>
-        </div>
-        <div class="conn-pill" id="apiStatus" title="OpenAI-compatible API Engine">
-          <span class="conn-dot"></span>
-          <span id="apiStatusText">Checking API...</span>
-        </div>
-        <div class="conn-pill" id="solidworksStatus" title="Optional SolidWorks COM kernel">
-          <span class="conn-dot"></span>
-          <span id="solidworksStatusText">Checking SolidWorks...</span>
-        </div>
-        <button class="btn btn-sm" onclick="openOutputDirectory()">
+        <button type="button" class="btn btn-sm cmdk-trigger btn-magnetic" id="btnCmdPalette" onclick="openCommandPalette()" title="Open Command Palette (Ctrl+K)">
+          <span>Commands</span>
+          <span class="kbd-chip">Ctrl+K</span>
+        </button>
+        <button class="btn btn-sm btn-magnetic" onclick="openOutputDirectory()">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
           </svg>
-          Output Folder
+          <span>Output Folder</span>
+        </button>
+        <button type="button" class="btn btn-sm theme-toggle-btn btn-magnetic" id="sfxToggleBtn" onclick="toggleSfx()" title="Toggle tactile micro-click audio feedback" aria-pressed="true" style="min-width:64px;">
+          <svg id="sfxIconOn" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+          </svg>
+          <svg id="sfxIconMuted" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:none;">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+            <line x1="22" y1="9" x2="16" y2="15"/>
+            <line x1="16" y1="9" x2="22" y2="15"/>
+          </svg>
+          <span id="sfxToggleLabel">SFX</span>
+        </button>
+        <button type="button" class="btn btn-sm theme-toggle-btn btn-magnetic" id="themeToggleBtn" onclick="toggleTheme()" title="Switch to Dark Mode" aria-pressed="false" aria-label="Toggle color theme">
+          <svg id="themeIconSun" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:none;">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+          </svg>
+          <svg id="themeIconMoon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+          <span id="themeToggleLabel">Dark</span>
         </button>
       </div>
     </div>
@@ -1426,10 +112,10 @@
       <div class="session-head">
         <span class="session-caption" id="sessionCount">Sessions</span>
         <div class="session-tabs" id="sessionTabs" role="tablist"></div>
-        <button type="button" class="btn btn-sm session-history-btn" id="btnSessionHistory" onclick="toggleSessionHistory()" title="Show every build session on disk">
+        <button type="button" class="btn btn-sm session-history-btn btn-magnetic" id="btnSessionHistory" onclick="toggleSessionHistory()" title="Show every build session on disk">
           History
         </button>
-        <button type="button" class="btn btn-sm session-new" onclick="startNewSession({askName:true})" title="Start a new build session">
+        <button type="button" class="btn btn-sm session-new btn-magnetic" onclick="startNewSession({askName:true})" title="Start a new build session">
           + New
         </button>
       </div>
@@ -1444,9 +130,21 @@
       <div class="session-history" id="sessionHistory" hidden>
         <div class="session-history-head">
           <span>All build sessions</span>
-          <button type="button" class="console-clear" onclick="toggleSessionHistory(false)">Close</button>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <div class="search-expand" id="sessionSearchExpand">
+              <button type="button" class="search-expand-btn" id="btnSessionSearchToggle" onclick="toggleSessionSearch()" title="Search sessions" aria-label="Search sessions">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                  <circle cx="11" cy="11" r="7"/>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                </svg>
+              </button>
+              <input type="search" class="search-expand-input" id="sessionHistorySearch" placeholder="Filter sessions..." autocomplete="off" spellcheck="false" />
+              <button type="button" class="search-expand-clear" id="btnSessionSearchClear" onclick="clearSessionSearch()" aria-label="Clear session search">×</button>
+            </div>
+            <button type="button" class="console-clear" onclick="toggleSessionHistory(false)">Close</button>
+          </div>
         </div>
-        <div class="session-history-list" id="sessionHistoryList"></div>
+        <div class="session-history-list scroll-shadow-y" id="sessionHistoryList"></div>
       </div>
     </div>
   </section>
@@ -1484,7 +182,7 @@
             </div>
           </div>
 
-          <div class="attachments-tray" id="attachmentsTray"></div>
+          <div class="attachments-tray scroll-shadow-y" id="attachmentsTray"></div>
 
           <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;" id="trayActions">
             <button class="btn btn-sm" onclick="document.getElementById('multiFileInput').click()">Add File</button>
@@ -1508,6 +206,34 @@
         <div class="tab-panel active" id="panelAnalysis">
           <div id="analysisEmpty" style="font-size: 12px; color: var(--ink-muted);">
             Select or upload a drawing to inspect extracted measurements and operations.
+          </div>
+
+          <div class="analysis-skeleton" id="analysisSkeleton" style="display: none;" aria-hidden="true">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px;">
+              <div style="flex:1; display:flex; flex-direction:column; gap:6px;">
+                <span class="skel skel-line-lg"></span>
+                <span class="skel skel-line-md"></span>
+              </div>
+              <span class="skel skel-pill-badge"></span>
+            </div>
+            <div class="kv-grid">
+              <span class="skel skel-kv-box"></span>
+              <span class="skel skel-kv-box"></span>
+            </div>
+            <div>
+              <span class="skel skel-line-md" style="width:40%;"></span>
+              <div class="skel-chip-row">
+                <span class="skel skel-chip"></span>
+                <span class="skel skel-chip" style="width:78px;"></span>
+                <span class="skel skel-chip" style="width:56px;"></span>
+                <span class="skel skel-chip" style="width:70px;"></span>
+              </div>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:7px;">
+              <span class="skel skel-line-md" style="width:44%;"></span>
+              <span class="skel skel-line-sm"></span>
+              <span class="skel skel-line-sm" style="width:76%;"></span>
+            </div>
           </div>
 
           <div id="analysisCard" style="display: none; flex-direction: column; gap: 14px;">
@@ -1546,7 +272,7 @@
         <div class="tab-panel" id="panelSpecs">
           <div>
             <span class="section-micro-label">Quick Part Templates</span>
-            <div class="preset-chips">
+            <div class="preset-chips" id="presetChipsGrid">
               <button type="button" class="chip-btn" onclick="applyPreset('cswa_10_9b', this)">CSWA 10.9B</button>
               <button type="button" class="chip-btn" onclick="applyPreset('cswa_1_1', this)">CSWA 1.1</button>
               <button type="button" class="chip-btn" onclick="applyPreset('cswa_1_3', this)">CSWA 1.3</button>
@@ -1613,7 +339,7 @@
             <textarea class="textarea code-textarea" id="chatgptCodeInput" placeholder="Paste SolidCraft JSON command array here..."></textarea>
 
             <div style="display: flex; gap: 8px;">
-              <button class="btn btn-primary btn-sm" style="flex: 1.6;" id="btnRunChatGPT" onclick="executeChatGPTCode()">Execute Script</button>
+              <button class="btn btn-primary btn-sm btn-magnetic" style="flex: 1.6;" id="btnRunChatGPT" onclick="executeChatGPTCode()">Execute Script</button>
               <button class="btn btn-sm btn-ghost" style="flex: 0.6;" onclick="document.getElementById('chatgptCodeInput').value=''">Clear</button>
             </div>
           </div>
@@ -1622,11 +348,13 @@
 
     </aside>
 
-    <!-- RIGHT WORKSPACE: Hero 2D Viewport + Execution Dock -->
+    <div class="col-splitter" id="colSplitter" title="Drag to resize left rail (double-click to reset)"></div>
+
+    <!-- RIGHT WORKSPACE: Hero 2D/3D Viewport + Clarification Dock + Execution Dock -->
     <div class="workspace-stack">
 
-      <!-- 2D Drawing Viewport -->
-      <section class="viewport-card">
+      <!-- 2D / 3D Inspection Viewport -->
+      <section class="viewport-card" id="viewportCard">
         <div class="viewport-toolbar">
           <div class="viewport-meta">
             <span class="viewport-title" id="previewTitle">No drawing selected</span>
@@ -1634,33 +362,196 @@
           </div>
 
           <div class="toolbar-controls">
+            <div class="segmented" role="group" aria-label="Viewport view mode">
+              <button type="button" class="segment-btn active" data-vmode="2d" onclick="setViewportMode('2d', this)">2D</button>
+              <button type="button" class="segment-btn" data-vmode="3d" onclick="setViewportMode('3d', this)">3D</button>
+              <button type="button" class="segment-btn" data-vmode="split" onclick="setViewportMode('split', this)">Split</button>
+              <button type="button" class="segment-btn" data-vmode="wipe" onclick="setViewportMode('wipe', this)" title="Overlay wipe compare slider">Wipe</button>
+            </div>
+
+            <div class="wipe-controls" id="wipeControls" hidden>
+              <span>Onion</span>
+              <input type="range" class="wipe-slider" id="onionOpacitySlider" min="15" max="100" value="100" oninput="updateOnionOpacity(this.value)" title="Adjust 3D overlay transparency">
+            </div>
+
+            <select class="form-control input-mono" id="view3dAngleSelect" onchange="refresh3dPreview(true)" style="display:none; width:auto; padding:3px 7px; font-size:11px;" title="3D camera angle">
+              <option value="iso" selected>ISO</option>
+              <option value="top">TOP</option>
+              <option value="front">FRONT</option>
+              <option value="right">RIGHT</option>
+            </select>
+
             <div class="sheet-nav">
-              <button class="btn btn-sm" id="btnPrevSheet" onclick="navSheet(-1)" disabled>Prev</button>
-              <button class="btn btn-sm" id="btnNextSheet" onclick="navSheet(1)" disabled>Next</button>
+              <button class="btn btn-sm" id="btnPrevSheet" onclick="navSheet(-1)" disabled title="Previous sheet ([)">Prev</button>
+              <button class="btn btn-sm" id="btnNextSheet" onclick="navSheet(1)" disabled title="Next sheet (])">Next</button>
             </div>
 
             <div class="zoom-tools">
-              <button class="btn btn-sm" onclick="zoom(0.8)">-</button>
-              <span class="zoom-readout" id="zoomReadout">100%</span>
-              <button class="btn btn-sm" onclick="zoom(1.2)">+</button>
-              <button class="btn btn-sm" onclick="resetZoom()">Fit</button>
+              <button type="button" class="btn btn-sm" id="btnLoupeToggle" onclick="toggleLoupe()" title="Optical Loupe Magnifier (press or hold L)">Loupe</button>
+              <button class="btn btn-sm" onclick="zoom(0.8)" title="Zoom out (-)">-</button>
+              <span class="zoom-readout is-scrubbable" id="zoomReadout" title="Drag left/right to scrub zoom (double-click to Fit)">100%</span>
+              <button class="btn btn-sm" onclick="zoom(1.2)" title="Zoom in (+)">+</button>
+              <button class="btn btn-sm" onclick="resetZoom()" title="Fit to view (F)">Fit</button>
             </div>
           </div>
         </div>
 
         <div class="viewport-stage" id="previewStage" onmousemove="updateCoords(event)">
-          <div class="preview-empty-state" id="emptyPreview">
-            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-              <rect x="3" y="3" width="18" height="18" rx="2"/>
-              <circle cx="8.5" cy="8.5" r="1.5"/>
-              <polyline points="21 15 16 10 5 21"/>
-            </svg>
-            <div style="font-size: 13px; font-weight: 600; color: var(--ink-primary);">No Drawing Loaded</div>
-            <div style="font-size: 12px;">Select a sheet from the left rail or upload a PDF/image.</div>
-          </div>
+          <div class="hud-crosshair-x" id="crosshairX"></div>
+          <div class="hud-crosshair-y" id="crosshairY"></div>
+          <div class="viewport-panes" id="viewportPanes">
+            <div class="viewport-pane" id="pane2d">
+              <span class="pane-tag" id="pane2dTag" hidden>2D Blueprint</span>
+              <div class="preview-empty-state" id="emptyPreview">
+                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                  <rect x="3" y="3" width="18" height="18" rx="2"/>
+                  <circle cx="8.5" cy="8.5" r="1.5"/>
+                  <polyline points="21 15 16 10 5 21"/>
+                </svg>
+                <div style="font-size: 13px; font-weight: 600; color: var(--ink-primary);">No Drawing Loaded</div>
+                <div style="font-size: 12px;">Select a sheet from the left rail or upload a PDF/image.</div>
+              </div>
+              <div class="preview-skeleton" id="preview2dSkeleton" style="display: none;" aria-hidden="true">
+                <div style="display:flex; justify-content:space-between; gap:12px;">
+                  <span class="skel" style="height:12px; width:34%;"></span>
+                  <span class="skel" style="height:12px; width:18%;"></span>
+                </div>
+                <span class="skel" style="height:56%; width:76%; align-self:center; border-radius:8px;"></span>
+                <div style="display:flex; justify-content:flex-end;">
+                  <span class="skel" style="height:34px; width:44%; border-radius:4px;"></span>
+                </div>
+              </div>
+              <img src="" alt="2D Blueprint Preview" class="preview-canvas-img" id="previewImg" style="display: none;">
+              <img src="" alt="" class="pdf-crisp-tile" id="pdfCrispTile" style="display: none;" aria-hidden="true">
+            </div>
 
-          <img src="" alt="2D Blueprint Preview" class="preview-canvas-img" id="previewImg" style="display: none;">
+            <div class="viewport-pane" id="pane3d" hidden>
+              <span class="pane-tag">3D SolidCraft Render</span>
+              <div class="preview-empty-state" id="emptyPreview3d">
+                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                  <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z"/>
+                  <path d="M3 7l9 5 9-5"/>
+                  <path d="M12 22V12"/>
+                </svg>
+                <div style="font-size: 12.5px; font-weight: 600; color: var(--ink-primary);" id="preview3dStatusTitle">No 3D Model Built Yet</div>
+                <div style="font-size: 11.5px;" id="preview3dStatusSub">Build or select a completed session to render a 3D view.</div>
+                <button type="button" class="btn btn-sm btn-magnetic" id="btnRefresh3d" onclick="refresh3dPreview(true)" style="margin-top:4px; display:none;">Render 3D View</button>
+              </div>
+              <div class="preview-skeleton preview-3d-skeleton" id="preview3dSkeleton" style="display: none;" aria-hidden="true">
+                <span class="skel preview-3d-skel-cube"></span>
+                <span class="preview-skel-label" id="preview3dSkeletonLabel">Rendering 3D B-Rep...</span>
+                <span class="skel" style="height:9px; width:136px;"></span>
+              </div>
+              <img src="" alt="3D Model Render" class="preview-3d-img" id="preview3dImg" style="display: none;">
+            </div>
+          </div>
+          <div class="wipe-handle" id="wipeHandle" hidden title="Drag to compare 2D Blueprint & 3D Render"><div class="wipe-knob">⋮</div></div>
+          <div class="viewport-loupe" id="viewportLoupe"><span class="loupe-badge">2.6×</span></div>
+          <div class="viewport-minimap" id="viewportMinimap" title="Click or drag to navigate zoomed drawing">
+            <img src="" alt="Minimap" class="minimap-thumb" id="minimapThumb">
+            <div class="minimap-rect" id="minimapRect"></div>
+          </div>
           <div class="hud-coords" id="coordsReadout">U 0.00  V 0.00</div>
+        </div>
+
+        <div class="pipeline-rail" id="pipelineRail" aria-label="Build pipeline stages">
+          <span class="pipe-step" data-pipe="1">1. Evidence</span>
+          <span class="pipe-sep">→</span>
+          <span class="pipe-step" data-pipe="2">2. Modeling</span>
+          <span class="pipe-sep">→</span>
+          <span class="pipe-step" data-pipe="3">3. Verification</span>
+          <span class="pipe-sep">→</span>
+          <span class="pipe-step" data-pipe="4">4. Export</span>
+        </div>
+      </section>
+
+      <div class="row-splitter" id="viewportSplitter" title="Drag to resize viewport height (double-click to reset)"></div>
+
+      <!-- Non-Blocking Inline Clarification Strip -->
+      <section class="clarify-dock" id="clarificationModal" role="region" aria-labelledby="clarifyModalTitle">
+        <div class="clarify-head">
+          <span class="clarify-title" id="clarifyModalTitle">Clarification Needed — Inspect Drawing Above &amp; Confirm</span>
+          <button type="button" class="btn btn-sm btn-ghost" onclick="closeClarificationModal()">Dismiss</button>
+        </div>
+        <div class="clarify-body">
+          <div>
+            <div class="clarify-hint">Review summary (viewport stays interactive so you can zoom/pan the drawing above):</div>
+            <div class="clarify-doubt" id="clarifyDoubtText"></div>
+          </div>
+          <div id="clarifyVerifyPanel" style="display:none;">
+            <div class="clarify-hint" style="font-weight:700; color:var(--ink-primary); margin-bottom:6px; display:flex; align-items:center; gap:6px;">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 11l3 3l8-8"/></svg>
+              Verification Details — Proposed Design
+            </div>
+            <div style="overflow:auto; max-height:240px; border:1px solid rgba(255,255,255,0.08); border-radius:8px; background:rgba(0,0,0,0.10);">
+              <div id="clarifyDesignState" style="font-size:12px; padding:8px 10px; border-bottom:1px solid rgba(255,255,255,0.06); background:rgba(255,255,255,0.03);"></div>
+              <table id="clarifyDimTable" style="width:100%; border-collapse:collapse; font-size:11.5px; display:none;">
+                <thead>
+                  <tr style="text-align:left; background:rgba(255,255,255,0.05);">
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">ID</th>
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">Source</th>
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">Nominal</th>
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">Tolerance</th>
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">Kind</th>
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">Status</th>
+                  </tr>
+                </thead>
+                <tbody id="clarifyDimTableBody"></tbody>
+              </table>
+              <table id="clarifyPlanTable" style="width:100%; border-collapse:collapse; font-size:11.5px; display:none;">
+                <thead>
+                  <tr style="text-align:left; background:rgba(255,255,255,0.05);">
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">#</th>
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">Operation</th>
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">Description</th>
+                  </tr>
+                </thead>
+                <tbody id="clarifyPlanTableBody"></tbody>
+              </table>
+              <table id="clarifyChecksTable" style="width:100%; border-collapse:collapse; font-size:11.5px; display:none;">
+                <thead>
+                  <tr style="text-align:left; background:rgba(255,255,255,0.05);">
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">Check</th>
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">Status</th>
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">Expected / Actual</th>
+                    <th style="padding:6px 8px; border-bottom:1px solid rgba(255,255,255,0.08);">Detail</th>
+                  </tr>
+                </thead>
+                <tbody id="clarifyChecksTableBody"></tbody>
+              </table>
+              <div id="clarifyFindings" style="font-size:11.5px; padding:6px 10px 8px;"></div>
+            </div>
+          </div>
+          <div id="clarifyReviewTableWrap" style="display:none;">
+            <div class="clarify-hint" style="font-weight:600; color:var(--ink-primary); margin-bottom:6px;">Review &amp; corrections (fill in the table):</div>
+            <div style="overflow:auto; max-height:240px; border:1px solid rgba(255,255,255,0.08); border-radius:8px;">
+              <table style="width:100%; border-collapse:collapse; font-size:12px; background:rgba(0,0,0,0.12);">
+                <thead>
+                  <tr style="text-align:left; background:rgba(255,255,255,0.05);">
+                    <th style="padding:8px; border-bottom:1px solid rgba(255,255,255,0.08);">Item</th>
+                    <th style="padding:8px; border-bottom:1px solid rgba(255,255,255,0.08);">Evidence / issue</th>
+                    <th style="padding:8px; border-bottom:1px solid rgba(255,255,255,0.08);">Review</th>
+                    <th style="padding:8px; border-bottom:1px solid rgba(255,255,255,0.08);">Correction / decision</th>
+                  </tr>
+                </thead>
+                <tbody id="clarifyReviewTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+          <div>
+            <label class="clarify-hint" for="clarificationInput" style="display:block; font-weight:600; color:var(--ink-primary);">
+              Your response (edit the template):
+            </label>
+            <textarea id="clarificationInput" class="form-control" rows="5" placeholder="Suggested prompt will appear here..."></textarea>
+            <div class="clarify-hint">Answer each review item, then Apply &amp; Continue Build.</div>
+          </div>
+        </div>
+        <div class="clarify-foot">
+          <span style="font-size:11px; color:var(--ink-muted);">Tip: Pan &amp; zoom the blueprint above before confirming.</span>
+          <div style="display:flex; gap:8px;">
+            <button type="button" class="btn btn-sm btn-magnetic" onclick="applyClarification(false)">Copy to Specs Panel</button>
+            <button type="button" class="btn btn-primary btn-sm btn-magnetic" onclick="applyClarification(true)">Apply &amp; Continue Build</button>
+          </div>
         </div>
       </section>
 
@@ -1668,25 +559,25 @@
       <section class="surface-card">
         <div class="build-dock-top">
           <div class="build-action-left">
-            <button class="btn btn-primary btn-build-main" id="btnBuild" onclick="triggerBuild()">
+            <button class="btn btn-primary btn-build-main btn-magnetic" id="btnBuild" onclick="triggerBuild()">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
                 <polygon points="5 3 19 12 5 21 5 3"/>
               </svg>
-              Build 3D Model in SolidCraft
+              <span>Build 3D Model in SolidCraft</span>
             </button>
 
-            <button type="button" class="btn btn-stop" id="btnStopBuild" onclick="stopBuild()" style="display: none;" title="Stop active build and terminate Codex/SolidCraft processes to save tokens">
+            <button type="button" class="btn btn-stop btn-magnetic" id="btnStopBuild" onclick="stopBuild()" style="display: none;" title="Stop active build and terminate Codex/SolidCraft processes to save tokens">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                 <rect x="5" y="5" width="14" height="14" rx="2"/>
               </svg>
-              Stop Build
+              <span>Stop Build</span>
             </button>
 
             <div class="pace-group">
               <span class="pace-caption">Engine</span>
               <div class="segmented" role="group" aria-label="Build engine">
                 <button type="button" class="segment-btn active" id="engineBlueprintBtn" data-engine="local" onclick="setEngine('local', this)">Blueprint</button>
-                <button type="button" class="segment-btn" data-engine="codex" onclick="setEngine('codex', this)">Codex ACP</button>
+                <button type="button" class="segment-btn" id="engineCodexBtn" data-engine="codex" onclick="setEngine('codex', this)">Codex ACP</button>
                 <button type="button" class="segment-btn" data-engine="api" onclick="setEngine('api', this)">API</button>
               </div>
             </div>
@@ -1701,7 +592,7 @@
 
             <div class="pace-group" id="codexModelGroup" style="display: none; flex-wrap: wrap; gap: 8px;">
               <span class="pace-caption">Model</span>
-              <select class="form-control input-mono" id="codexModelSelect" onchange="onCodexModelChanged()" style="width: auto; padding: 4px 8px; font-size: 11.5px;">
+              <select class="form-control input-mono sr-only-select" id="codexModelSelect" onchange="onCodexModelChanged()" tabindex="-1" aria-hidden="true">
                 <option value="gpt-6.2-astra" selected>6.2 Astra</option>
                 <option value="gpt-6.2-sol">6.2 Sol</option>
                 <option value="gpt-6.1-terra">6.1 Terra</option>
@@ -1711,38 +602,46 @@
                 <option value="gpt-6-luna">6 Luna</option>
                 <option value="gpt-5.6-luna">5.6 Luna</option>
               </select>
+              <button type="button" class="form-control input-mono model-select-trigger" id="codexModelTrigger" onclick="toggleModelPicker('codex', this)" aria-haspopup="listbox" aria-expanded="false" title="Choose Codex model">
+                <span id="codexModelLabel">6.2 Astra</span>
+                <svg class="model-picker-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="6 9 12 15 18 9"/>
+                </svg>
+              </button>
 
-              <span class="pace-caption">Power</span>
-              <select class="form-control input-mono" id="codexPowerSelect" style="width: auto; padding: 4px 8px; font-size: 11.5px;">
-                <option value="low">Low</option>
-                <option value="medium">Medium</option>
-                <option value="high" selected>High</option>
-                <option value="xhigh">Xhigh</option>
-                <option value="max">Max</option>
-                <option value="ultra">Ultra</option>
-              </select>
-
-              <span class="pace-caption">Speed</span>
-              <select class="form-control input-mono" id="codexFastSelect" style="width: auto; padding: 4px 8px; font-size: 11.5px;">
-                <option value="off" selected>Standard</option>
-                <option value="on">Fast (1.5x)</option>
-              </select>
-
-              <button type="button" class="btn btn-sm" id="btnSyncCodexOpts" onclick="loadCodexOptions(true)" title="Sync live models from codex-acp">Sync</button>
+              <button type="button" class="btn btn-sm" id="btnCodexParams" onclick="toggleCodexParamsDrawer()" title="Toggle Power, Speed, and Model Sync options">
+                <span id="codexParamsSummary">High · Std</span>
+                <span style="opacity:0.65;">▾</span>
+              </button>
             </div>
 
             <div class="pace-group" id="apiModelGroup" style="display: none; flex-wrap: wrap; gap: 8px;">
               <span class="pace-caption">Model</span>
-              <input class="form-control input-mono" id="apiModelSelect" list="apiModelOptions"
-                placeholder="Type or select model id (e.g. gpt-4.1, google/gemini-2.5-pro)" spellcheck="false"
-                style="width: 260px; padding: 4px 8px; font-size: 11.5px;" />
+              <div class="model-combobox" id="apiModelBox">
+                <input class="form-control input-mono" id="apiModelSelect" autocomplete="off"
+                  placeholder="Type or select model id (e.g. gpt-4.1, google/gemini-2.5-pro)" spellcheck="false"
+                  role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="modelPickerList" />
+                <button type="button" class="model-combobox-toggle" id="btnApiModelMenu" onclick="toggleModelPicker('api', document.getElementById('apiModelBox'))" title="Show available API models" aria-label="Show available API models" aria-expanded="false">
+                  <svg class="model-picker-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9"/>
+                  </svg>
+                </button>
+              </div>
               <datalist id="apiModelOptions"></datalist>
 
               <button type="button" class="btn btn-sm" id="btnSyncApiOpts" onclick="loadApiOptions(true)" title="Sync models from the configured OpenAI-compatible endpoint">Sync</button>
               <span class="pace-caption" id="apiModelStatusText" style="font-size: 10.5px;">Checking API...</span>
             </div>
 
-            <div class="pace-group">
+            <div class="pace-group" id="verifyPhaseGroup" title="After build, save outputs then run the final verification/measurement pass (Stage 3). Turn off to save outputs without post-build verification.">
+              <label class="pace-caption verify-switch" id="verifySwitchLabel">
+                <input type="checkbox" class="verify-switch-input" id="verifyPhaseToggle" checked onchange="setVerifyPhase(this.checked)" />
+                <span class="verify-switch-track" aria-hidden="true"><span class="verify-switch-thumb"></span></span>
+                <span>Verify output</span>
+              </label>
+            </div>
+
+            <div class="pace-group" id="blueprintPaceGroup">
               <span class="pace-caption">Pace</span>
               <div class="segmented" role="group" aria-label="Build pace">
                 <button type="button" class="segment-btn" data-pace="0.5" onclick="setPace(0.5, this)">0.5x</button>
@@ -1750,10 +649,32 @@
                 <button type="button" class="segment-btn" data-pace="2.0" onclick="setPace(2.0, this)">2.0x</button>
               </div>
             </div>
+
+            <div class="params-drawer" id="codexParamsDrawer">
+              <div class="pace-group">
+                <span class="pace-caption">Power</span>
+                <select class="form-control input-mono" id="codexPowerSelect" onchange="updateCodexParamsSummary()" style="width: auto; padding: 4px 8px; font-size: 11.5px;">
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high" selected>High</option>
+                  <option value="xhigh">Xhigh</option>
+                  <option value="max">Max</option>
+                  <option value="ultra">Ultra</option>
+                </select>
+              </div>
+              <div class="pace-group">
+                <span class="pace-caption">Speed</span>
+                <select class="form-control input-mono" id="codexFastSelect" onchange="updateCodexParamsSummary()" style="width: auto; padding: 4px 8px; font-size: 11.5px;">
+                  <option value="off" selected>Standard</option>
+                  <option value="on">Fast (1.5x)</option>
+                </select>
+              </div>
+              <button type="button" class="btn btn-sm" id="btnSyncCodexOpts" onclick="loadCodexOptions(true)" title="Sync live models from codex-acp">Sync Models</button>
+            </div>
           </div>
 
           <div class="build-action-right">
-            <a class="btn btn-sm is-disabled" id="btnDownloadStep" download="model.step">
+            <a class="btn btn-sm btn-magnetic is-disabled" id="btnDownloadStep" download="model.step">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
                 <polyline points="7 10 12 15 17 10"/>
@@ -1761,7 +682,7 @@
               </svg>
               <span id="btnDownloadStepLabel">Export .STEP</span>
             </a>
-            <a class="btn btn-sm is-disabled" id="btnDownloadSc" download="model.sc">
+            <a class="btn btn-sm btn-magnetic is-disabled" id="btnDownloadSc" download="model.sc">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
                 <polyline points="14 2 14 8 20 8"/>
@@ -1780,7 +701,7 @@
             <div class="metric-label">Status</div>
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
               <div class="metric-val" id="metricStatus">Idle</div>
-              <button type="button" class="btn btn-sm" id="btnApproveReview" onclick="approveReview()" style="display:none; padding:2px 8px; font-size:11px; background:#0F766E; border-color:#0F766E; color:#fff;" title="Approve the model after reviewing SolidCraft / validation.json and mark as Completed">Approve Review</button>
+              <button type="button" class="btn btn-sm btn-magnetic" id="btnApproveReview" onclick="approveReview()" style="display:none; padding:2px 8px; font-size:11px; background:#0F766E; border-color:#0F766E; color:#fff;" title="Approve the model after reviewing SolidCraft / validation.json and mark as Completed">Approve Review</button>
             </div>
           </div>
           <div class="metric-cell">
@@ -1789,7 +710,7 @@
           </div>
           <div class="metric-cell">
             <div class="metric-label">Measured Volume</div>
-            <div class="metric-val" id="metricVolume">—</div>
+            <div class="metric-val metric-copyable" id="metricVolume" onclick="copyMetricVolume()" title="Click to copy measured volume">—</div>
           </div>
           <div class="metric-cell">
             <div class="metric-label">Operations</div>
@@ -1816,2438 +737,95 @@
           </div>
         </div>
 
-        <div class="console-wrap">
+        <div class="row-splitter" id="consoleSplitter" title="Drag to resize console height (double-click to reset)"></div>
+
+        <div class="console-wrap" id="consoleWrap">
           <div class="console-bar">
             <span id="buildConsoleTitle">Build Console &middot; SolidCraft MCP 127.0.0.1:27878</span>
-            <button type="button" class="console-clear" onclick="document.getElementById('terminalLog').innerHTML=''">Clear Log</button>
+            <div class="console-controls">
+              <div class="search-expand is-dark" id="consoleSearchExpand">
+                <button type="button" class="search-expand-btn" id="btnConsoleSearchToggle" onclick="toggleConsoleSearch()" title="Search build console logs" aria-label="Search build console logs">
+                  <svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <circle cx="11" cy="11" r="7"/>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                  </svg>
+                </button>
+                <input type="search" class="search-expand-input" id="consoleSearchInput" placeholder="Filter console..." autocomplete="off" spellcheck="false" />
+                <button type="button" class="search-expand-clear" id="btnConsoleSearchClear" onclick="clearConsoleSearch()" aria-label="Clear console search">×</button>
+              </div>
+              <div class="console-filter-group" id="consoleFilterGroup" role="group" aria-label="Log filter">
+                <button type="button" class="console-filter-btn active" data-logfilter="all" onclick="setConsoleFilter('all', this)">All</button>
+                <button type="button" class="console-filter-btn" data-logfilter="warn" onclick="setConsoleFilter('warn', this)">Warnings</button>
+                <button type="button" class="console-filter-btn" data-logfilter="usage" onclick="setConsoleFilter('usage', this)">Usage</button>
+              </div>
+              <button type="button" class="console-clear" id="btnConsoleToggle" onclick="toggleConsoleCollapse()">Collapse</button>
+              <button type="button" class="console-clear" onclick="document.getElementById('terminalLog').innerHTML=''">Clear</button>
+            </div>
           </div>
-          <div class="terminal-body" id="terminalLog"></div>
+          <div class="terminal-body" id="terminalLog" data-filter="all"></div>
         </div>
       </section>
 
     </div>
   </main>
 
-  <div class="clarify-backdrop" id="clarificationModal" role="dialog" aria-modal="true" aria-labelledby="clarifyModalTitle">
-    <div class="clarify-dialog">
-      <div class="clarify-head">
-        <span class="clarify-title" id="clarifyModalTitle">Clarification Needed to Continue Build</span>
-        <button type="button" class="btn btn-sm" onclick="closeClarificationModal()">Close</button>
+  <div class="cmdk-backdrop" id="cmdPalette" role="dialog" aria-modal="true" aria-label="Command Palette">
+    <div class="cmdk-modal">
+      <div class="cmdk-input-row">
+        <span class="kbd-chip">⌘K</span>
+        <input type="text" class="cmdk-input" id="cmdkInput" placeholder="Type a command, session name, engine, or action..." autocomplete="off" spellcheck="false">
+        <button type="button" class="btn btn-sm btn-ghost" onclick="closeCommandPalette()">Esc</button>
       </div>
-      <div class="clarify-body">
-        <div class="clarify-hint">The CAD agent stopped because it needs your confirmation on the issue below:</div>
-        <div class="clarify-doubt" id="clarifyDoubtText"></div>
-        <div>
-          <label for="clarificationInput" style="display:block; font-size:12px; font-weight:600; margin-bottom:6px; color:var(--ink-primary);">
-            Suggested Solution Prompt (ready to apply, or edit if needed):
-          </label>
-          <textarea id="clarificationInput" class="form-control" rows="3" placeholder="Suggested prompt will appear here..."></textarea>
-        </div>
-      </div>
-      <div class="clarify-foot">
-        <button type="button" class="btn btn-sm" onclick="applyClarification(false)">Copy to Specs Panel</button>
-        <button type="button" class="btn btn-primary btn-sm" onclick="applyClarification(true)">Apply &amp; Continue Build</button>
+      <div class="cmdk-list scroll-shadow-y" id="cmdkList"></div>
+      <div class="cmdk-foot">
+        <span>Use ↑ ↓ to navigate, Enter to run</span>
+        <span>Hotkeys: L loupe · F fit · [ ] sheets · Ctrl+K commands</span>
       </div>
     </div>
   </div>
 
-  <script>
-    let attachedFiles = [];
-
-    let currentPreviewIndex = -1;
-    let currentScale = 1.0;
-    let buildSpeed = 1.0;
-    let buildEngine = 'local';
-    let buildKernel = 'solidcraft';
-    let solidworksStatus = null;
-    let codexCatalog = null;
-    let codexSelectionDirty = false;
-    let apiCatalog = null;
-    let selectedFileIds = new Set(attachedFiles.length > 0 ? [attachedFiles[0].id] : []);
-    let eventSource = null;
-    let activeBuildId = null;
-    let sessions = [];
-    let activeSessionId = null;
-    let openSessionIds = [];
-    let lastResumableJobId = null;
-    let sessionRefreshTimer = null;
-    let sessionStages = {};
-    let sessionDrawingSource = {};
-    let sessionRestoreToken = 0;
-    let pendingSessionName = '';
-    let pendingSessionId = '';
-    let liveOpsDone = 0;
-    let liveOpsTotal = 0;
-    let stopRequested = false;
-    let validationLogged = false;
-
-    const SESSION_OPEN_KEY = 'solidflow.sessions.open';
-    const SESSION_ACTIVE_KEY = 'solidflow.sessions.active';
-    const SESSION_STATUS_LABELS = {
-      new: 'New',
-      running: 'Building',
-      completed: 'Completed',
-      failed: 'Failed',
-      stopped: 'Stopped',
-      timed_out: 'Timed out',
-      review_required: 'Review required',
-      archived: 'Archived'
-    };
-
-    const DEFAULT_BUILD_BTN_HTML = `
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-        <polygon points="5 3 19 12 5 21 5 3"/>
-      </svg>
-      Build 3D Model in SolidCraft
-    `;
-
-    const DEFAULT_STOP_BTN_HTML = `
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-        <rect x="5" y="5" width="14" height="14" rx="2"/>
-      </svg>
-      Stop Build
-    `;
-
-    const dropzone = document.getElementById('dropzone');
-    dropzone.addEventListener('dragover', (e) => {
-      e.preventDefault();
-      dropzone.classList.add('dragover');
-    });
-    dropzone.addEventListener('dragleave', () => {
-      dropzone.classList.remove('dragover');
-    });
-    dropzone.addEventListener('drop', (e) => {
-      e.preventDefault();
-      dropzone.classList.remove('dragover');
-      if (e.dataTransfer.files.length > 0) {
-        processFiles(Array.from(e.dataTransfer.files));
-      }
-    });
-
-    function switchInspectorTab(tabName) {
-      const mapping = {
-        analysis: ['tabBtnAnalysis', 'panelAnalysis'],
-        specs: ['tabBtnSpecs', 'panelSpecs'],
-        script: ['tabBtnScript', 'panelScript']
-      };
-      Object.entries(mapping).forEach(([key, [btnId, panelId]]) => {
-        document.getElementById(btnId).classList.toggle('active', key === tabName);
-        document.getElementById(panelId).classList.toggle('active', key === tabName);
-      });
-    }
-
-    function setPace(val, el) {
-      buildSpeed = val;
-      document.querySelectorAll('[data-pace]').forEach(b => b.classList.remove('active'));
-      if (el) el.classList.add('active');
-    }
-
-    function kernelLabel(kernel = buildKernel) {
-      return kernel === 'solidworks' ? 'SolidWorks' : 'SolidCraft';
-    }
-
-    function applyKernelUiState() {
-      const blueprintBtn = document.getElementById('engineBlueprintBtn');
-      if (blueprintBtn) {
-        const blocked = buildKernel === 'solidworks';
-        blueprintBtn.disabled = blocked;
-        blueprintBtn.title = blocked
-          ? 'Blueprint + SolidWorks is deferred to M4. Choose Codex ACP or API.'
-          : '';
-      }
-      const swBtn = document.getElementById('kernelSolidworksBtn');
-      if (swBtn) {
-        if (solidworksStatus && solidworksStatus.available) {
-          swBtn.title = `SolidWorks ${solidworksStatus.version || ''} (${solidworksStatus.running ? 'running' : 'ready'})`.trim();
-        } else if (solidworksStatus) {
-          swBtn.title = solidworksStatus.reason || 'SolidWorks backend unavailable';
-        } else {
-          swBtn.title = 'Optional SolidWorks COM backend';
-        }
-      }
-      const scLabel = document.getElementById('btnDownloadScLabel');
-      if (scLabel) scLabel.innerText = buildKernel === 'solidworks' ? 'Export .SLDPRT' : 'Export .SC';
-      const scBtn = document.getElementById('btnDownloadSc');
-      if (scBtn) scBtn.setAttribute('download', buildKernel === 'solidworks' ? 'model.sldprt' : 'model.sc');
-      const consoleTitle = document.getElementById('buildConsoleTitle');
-      if (consoleTitle) {
-        consoleTitle.innerHTML = buildKernel === 'solidworks'
-          ? 'Build Console &middot; SolidWorks COM Adapter'
-          : 'Build Console &middot; SolidCraft MCP 127.0.0.1:27878';
-      }
-    }
-
-    function setKernel(kernel, el, quiet = false) {
-      if (kernel !== 'solidcraft' && kernel !== 'solidworks') return;
-      buildKernel = kernel;
-      document.querySelectorAll('[data-kernel]').forEach(b => b.classList.remove('active'));
-      const target = el || document.querySelector(`[data-kernel="${kernel}"]`);
-      if (target) target.classList.add('active');
-      applyKernelUiState();
-      if (!activeBuildId) updateBuildButtonForSession();
-      if (!quiet) {
-        appendLog(`[KERNEL] Selected ${kernelLabel()} kernel.`, 'muted');
-        if (kernel === 'solidworks' && solidworksStatus && !solidworksStatus.available) {
-          appendLog(`[KERNEL] ${solidworksStatus.reason || 'SolidWorks backend is unavailable.'}`, 'warning');
-        }
-        if (kernel === 'solidworks' && buildEngine === 'local') {
-          appendLog('[KERNEL] Blueprint + SolidWorks is deferred to M4. Choose Codex ACP or API.', 'warning');
-        }
-      }
-    }
-
-    function restoreBuildButton() {
-      const btn = document.getElementById('btnBuild');
-      if (btn) {
-        const blocked = buildKernel === 'solidworks' && buildEngine === 'local';
-        btn.disabled = blocked;
-        btn.title = blocked
-          ? 'Blueprint + SolidWorks is deferred to M4. Choose Codex ACP or API.'
-          : '';
-        let html = buildEngine === 'codex'
-          ? DEFAULT_BUILD_BTN_HTML.replace('Build 3D Model in SolidCraft', 'Build with Codex ACP in SolidCraft')
-          : buildEngine === 'api'
-            ? DEFAULT_BUILD_BTN_HTML.replace('Build 3D Model in SolidCraft', 'Build with API engine in SolidCraft')
-            : DEFAULT_BUILD_BTN_HTML;
-        html = html.replace('in SolidCraft', `in ${kernelLabel()}`);
-        btn.innerHTML = html;
-      }
-      applyKernelUiState();
-      const stopBtn = document.getElementById('btnStopBuild');
-      if (stopBtn) {
-        stopBtn.style.display = 'none';
-        stopBtn.disabled = false;
-        stopBtn.innerHTML = DEFAULT_STOP_BTN_HTML;
-      }
-      activeBuildId = null;
-      stopRequested = false;
-    }
-
-    function updateBuildButtonForSession() {
-      const btn = document.getElementById('btnBuild');
-      if (!btn || activeBuildId) return;
-      const active = getSession(activeSessionId);
-      if (active && active.has_checkpoint && active.resumable) {
-        const isCodex = buildEngine === 'codex';
-        const agent = isCodex ? 'Codex ACP' : (buildEngine === 'api' ? 'API engine' : '');
-        const resumeTarget = agent ? `Resume remaining work with ${agent}` : `Resume remaining work in ${kernelLabel()}`;
-        let base = DEFAULT_BUILD_BTN_HTML.replace('Build 3D Model in SolidCraft', resumeTarget);
-        btn.innerHTML = base;
-        btn.title = 'Continue this session from its last checkpoint instead of building from scratch';
-      } else {
-        restoreBuildButton();
-      }
-    }
-
-    function readStoredSessionIds() {
-      try {
-        const parsed = JSON.parse(localStorage.getItem(SESSION_OPEN_KEY) || '[]');
-        return Array.isArray(parsed) ? parsed.filter(id => typeof id === 'string') : [];
-      } catch (e) {
-        return [];
-      }
-    }
-
-    function writeStoredSessionIds(ids) {
-      try { localStorage.setItem(SESSION_OPEN_KEY, JSON.stringify(ids)); } catch (e) { /* storage disabled */ }
-    }
-
-    function readStoredActiveSession() {
-      try { return localStorage.getItem(SESSION_ACTIVE_KEY) || null; } catch (e) { return null; }
-    }
-
-    function writeStoredActiveSession(id) {
-      try {
-        if (id) localStorage.setItem(SESSION_ACTIVE_KEY, id);
-        else localStorage.removeItem(SESSION_ACTIVE_KEY);
-      } catch (e) { /* storage disabled */ }
-    }
-
-    function sessionStatusLabel(status) {
-      return SESSION_STATUS_LABELS[status] || (status ? String(status).replace(/_/g, ' ') : 'Session');
-    }
-
-    function getSession(id) {
-      return sessions.find(s => s.id === id) || null;
-    }
-
-    function formatSessionTime(raw) {
-      if (!raw) return '';
-      const date = new Date(raw);
-      if (Number.isNaN(date.getTime())) return '';
-      return date.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-    }
-
-    function formatBytes(bytes) {
-      const value = Number(bytes) || 0;
-      if (value >= 1048576) return `${(value / 1048576).toFixed(1)} MB`;
-      if (value >= 1024) return `${(value / 1024).toFixed(1)} KB`;
-      return `${value} B`;
-    }
-
-    function sessionMetaLine(session) {
-      const bits = [sessionStatusLabel(session.status)];
-      bits.push(engineLabelFor(session));
-      const when = formatSessionTime(session.updated_at);
-      if (when) bits.push(when);
-      return bits.join(' · ');
-    }
-
-    function renderSessionBar() {
-      const tabs = document.getElementById('sessionTabs');
-      const countEl = document.getElementById('sessionCount');
-      if (!tabs) return;
-
-      const openSessions = sessions.filter(s => openSessionIds.includes(s.id));
-      tabs.innerHTML = '';
-      if (countEl) countEl.innerText = `Sessions (${openSessions.length}/${sessions.length})`;
-
-      openSessions.forEach(session => {
-        const tab = document.createElement('button');
-        tab.type = 'button';
-        tab.className = 'session-tab' + (session.id === activeSessionId ? ' active' : '');
-        tab.setAttribute('role', 'tab');
-        tab.setAttribute('aria-selected', session.id === activeSessionId ? 'true' : 'false');
-        tab.dataset.sessionId = session.id;
-        tab.title = `${session.title}\n${sessionMetaLine(session)}${session.failure_reason ? '\n' + session.failure_reason : ''}`;
-        tab.onclick = () => activateSession(session.id);
-
-        const dot = document.createElement('span');
-        dot.className = `session-dot ${session.status}`;
-
-        const name = document.createElement('span');
-        name.className = 'session-name';
-        name.innerText = session.title || session.id;
-
-        tab.append(dot, name);
-
-        if (sessionStages[session.id]) {
-          const stage = document.createElement('span');
-          stage.className = 'session-stage';
-          stage.style.cssText = 'font-family:JetBrains Mono,monospace;font-size:9.5px;color:var(--ink-faint);';
-          stage.innerText = sessionStages[session.id];
-          tab.appendChild(stage);
-        }
-
-        if (session.id === activeSessionId ? openSessions.length > 1 : true) {
-          const close = document.createElement('span');
-          close.className = 'session-close';
-          close.setAttribute('role', 'button');
-          close.setAttribute('aria-label', `Close ${session.title}`);
-          close.title = 'Close tab';
-          close.innerText = '×';
-          close.onclick = (event) => {
-            event.stopPropagation();
-            closeSessionTab(session.id);
-          };
-          tab.appendChild(close);
-        }
-
-        tabs.appendChild(tab);
-      });
-
-      const activeTab = tabs.querySelector('.session-tab.active');
-      if (activeTab && activeTab.scrollIntoView) {
-        activeTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      }
-
-      renderSessionDetail();
-    }
-
-    function renderSessionDetail() {
-      const detail = document.getElementById('sessionDetail');
-      if (!detail) return;
-      const session = getSession(activeSessionId);
-      if (!session) {
-        detail.hidden = true;
-        return;
-      }
-      detail.hidden = false;
-
-      document.getElementById('sessionDetailTitle').innerText = session.title || session.id;
-      const meta = sessionMetaLine(session) + (session.failure_reason ? ` · ${session.failure_reason}` : '');
-      document.getElementById('sessionDetailMeta').innerText = meta;
-
-      const drawings = document.getElementById('sessionDetailDrawings');
-      drawings.innerHTML = '';
-      const source = sessionDrawingSource[session.id];
-      (session.drawings || []).forEach(name => {
-        const chip = document.createElement('span');
-        chip.className = 'session-drawing'
-          + (source === 'queued' ? ' queued' : '')
-          + (source === 'fallback' ? ' fallback' : '');
-        chip.title = source === 'queued' ? `${name} (restored from drawing queue)`
-          : source === 'uploaded' ? `${name} (available in uploads; not in queue)`
-          : name;
-        chip.innerText = name;
-        drawings.appendChild(chip);
-      });
-      if (source === 'fallback') {
-        const chip = document.createElement('span');
-        chip.className = 'session-drawing fallback';
-        chip.innerText = 'overview crop · drawing not in queue';
-        drawings.appendChild(chip);
-      } else if (!session.drawings || session.drawings.length === 0) {
-        const chip = document.createElement('span');
-        chip.className = 'session-drawing';
-        chip.innerText = session.prompt ? session.prompt.slice(0, 60) : 'No drawing';
-        drawings.appendChild(chip);
-      }
-
-      const actions = document.getElementById('sessionDetailActions');
-      actions.innerHTML = '';
-
-      if (session.resumable) {
-        const resume = document.createElement('button');
-        resume.type = 'button';
-        resume.className = 'btn btn-sm btn-primary';
-        resume.innerText = 'Continue build';
-        resume.disabled = Boolean(activeBuildId);
-        resume.title = session.status === 'review_required'
-          ? 'Continue the checkpoint after reviewing the specifications'
-          : 'Continue this checkpoint without rebuilding completed parts';
-        resume.onclick = resumeActiveSession;
-        actions.appendChild(resume);
-      }
-
-      const folder = document.createElement('button');
-      folder.type = 'button';
-      folder.className = 'btn btn-sm';
-      folder.innerText = 'Open folder';
-      folder.onclick = openActiveSessionFolder;
-      actions.appendChild(folder);
-
-      const remove = document.createElement('button');
-      remove.type = 'button';
-      remove.className = 'btn btn-sm';
-      remove.innerText = 'Delete';
-      remove.disabled = Boolean(session.active);
-      remove.title = session.active ? 'Stop the running build before deleting this session' : 'Delete this session and its artifacts';
-      remove.onclick = deleteActiveSession;
-      actions.appendChild(remove);
-
-      const outputs = session.outputs || [];
-      const picked = [];
-      ['sc', 'step', 'stp', 'json', 'png'].forEach(kind => {
-        const match = outputs.find(o => o.kind === kind && !picked.includes(o));
-        if (match) picked.push(match);
-      });
-      picked.slice(0, 4).forEach(output => {
-        const link = document.createElement('a');
-        link.className = 'session-output';
-        link.href = output.url;
-        link.download = output.name;
-        link.title = `${output.name} (${formatBytes(output.size_bytes)})`;
-        link.innerText = output.kind.toUpperCase();
-        actions.appendChild(link);
-      });
-    }
-
-    function renderSessionHistory() {
-      const list = document.getElementById('sessionHistoryList');
-      if (!list) return;
-      list.innerHTML = '';
-      if (!sessions.length) {
-        const empty = document.createElement('div');
-        empty.className = 'session-history-empty';
-        empty.innerText = 'No build sessions on disk yet.';
-        list.appendChild(empty);
-        return;
-      }
-      sessions.forEach(session => {
-        const item = document.createElement('button');
-        item.type = 'button';
-        item.className = 'session-history-item';
-        item.onclick = () => activateSession(session.id);
-
-        const dot = document.createElement('span');
-        dot.className = `session-dot ${session.status}`;
-
-        const name = document.createElement('span');
-        name.className = 'session-history-name';
-        name.innerText = session.title || session.id;
-
-        const meta = document.createElement('span');
-        meta.className = 'session-history-meta';
-        meta.innerText = sessionStatusLabel(session.status);
-
-        item.append(dot, name, meta);
-        list.appendChild(item);
-      });
-    }
-
-    function toggleSessionHistory(force) {
-      const popover = document.getElementById('sessionHistory');
-      if (!popover) return;
-      const show = typeof force === 'boolean' ? force : popover.hidden;
-      popover.hidden = !show;
-      if (show) renderSessionHistory();
-    }
-
-    function persistOpenSessions() {
-      writeStoredSessionIds(openSessionIds);
-    }
-
-    function scheduleSessionRefresh(delay = 400) {
-      if (sessionRefreshTimer) clearTimeout(sessionRefreshTimer);
-      sessionRefreshTimer = setTimeout(() => {
-        sessionRefreshTimer = null;
-        loadSessions();
-      }, delay);
-    }
-
-    async function loadSessions() {
-      try {
-        const res = await fetch('/api/sessions?limit=200');
-        const data = await res.json();
-        if (!data.ok) throw new Error(data.error || 'Session scan failed');
-        sessions = Array.isArray(data.sessions) ? data.sessions : [];
-
-        const valid = new Set(sessions.map(s => s.id));
-        const stored = readStoredSessionIds().filter(id => valid.has(id));
-        if (stored.length) {
-          openSessionIds = stored;
-        } else {
-          const defaults = sessions
-            .filter(s => s.status === 'running' || s.resumable)
-            .map(s => s.id);
-          sessions.slice(0, 6).forEach(s => {
-            if (!defaults.includes(s.id)) defaults.push(s.id);
-          });
-          openSessionIds = defaults;
-        }
-        sessions.forEach(s => {
-          if (s.active && !openSessionIds.includes(s.id)) openSessionIds.unshift(s.id);
-        });
-        Object.keys(sessionDrawingSource).forEach(id => {
-          if (!valid.has(id)) delete sessionDrawingSource[id];
-        });
-        persistOpenSessions();
-
-        let nextActive = activeSessionId || readStoredActiveSession();
-        if (nextActive && !valid.has(nextActive)) nextActive = null;
-        if (!nextActive && openSessionIds.length) nextActive = openSessionIds[0];
-
-        if (nextActive) {
-          await activateSession(nextActive, { log: false, restore: nextActive !== activeSessionId });
-        } else {
-          activeSessionId = null;
-          lastResumableJobId = null;
-          writeStoredActiveSession(null);
-          resetMetrics();
-          renderSessionBar();
-        }
-        renderSessionHistory();
-      } catch (err) {
-        console.warn('Session scan failed:', err);
-        renderSessionBar();
-      }
-    }
-
-    async function activateSession(id, options = {}) {
-      const session = getSession(id);
-      if (!session) return;
-      const changed = activeSessionId !== id;
-      const isNewSession = session.status === 'new';
-      pendingSessionName = isNewSession ? (session.title || session.name || '') : '';
-      pendingSessionId = isNewSession ? session.id : '';
-      activeSessionId = id;
-      lastResumableJobId = id;
-      writeStoredActiveSession(id);
-      if (!openSessionIds.includes(id)) {
-        openSessionIds.unshift(id);
-        persistOpenSessions();
-      }
-      toggleSessionHistory(false);
-      renderSessionBar();
-      const sessionEngine = (session.engine === 'api' || session.engine === 'codex' || session.engine === 'local')
-        ? session.engine
-        : '';
-      if (!activeBuildId && sessionEngine && sessionEngine !== buildEngine) {
-        const seg = document.querySelector(`[data-engine="${sessionEngine}"]`);
-        if (seg) setEngine(sessionEngine, seg, true);
-      }
-      const sessionKernel = session.backend === 'solidworks' ? 'solidworks' : 'solidcraft';
-      if (!activeBuildId && sessionKernel !== buildKernel) {
-        const kSeg = document.querySelector(`[data-kernel="${sessionKernel}"]`);
-        setKernel(sessionKernel, kSeg, true);
-      }
-      updateBuildButtonForSession();
-
-      if (!activeBuildId && changed) {
-        resetMetrics();
-        const statusEl = document.getElementById('metricStatus');
-        if (statusEl) {
-          if (session.status === 'review_required') {
-            statusEl.style.color = 'var(--warn-text)';
-            statusEl.innerText = 'Review Required';
-            setApproveReviewVisible(true);
-          } else if (session.status === 'completed') {
-            statusEl.style.color = 'var(--ok-text)';
-            statusEl.innerText = 'Completed';
-            setApproveReviewVisible(false);
-          }
-        }
-        const hasMetrics = Boolean(session.part_name)
-          || (session.volume_mm3 !== null && session.volume_mm3 !== undefined)
-          || Number(session.features || 0) > 0;
-        if (hasMetrics) {
-          applyMetrics({
-            part_name: session.part_name,
-            volume_mm3: session.volume_mm3,
-            features: session.features
-          }, { final: true });
-        }
-      }
-
-      if (options.restore !== false && changed) {
-        await restoreSessionContext(session);
-      }
-      if (options.log !== false) {
-        const engineLabel = engineLabelFor(session);
-        appendLog(`[SESSION] Restored ${session.title} (${sessionStatusLabel(session.status).toLowerCase()}, ${engineLabel})`, 'cherry');
-      }
-      updateBuildButtonForSession();
-    }
-
-    function showSessionPreview(url, label) {
-      const img = document.getElementById('previewImg');
-      const empty = document.getElementById('emptyPreview');
-      if (!img || !empty) return;
-      if (!url) {
-        img.style.display = 'none';
-        empty.style.display = 'flex';
-        return;
-      }
-      img.src = url;
-      img.style.display = 'block';
-      empty.style.display = 'none';
-      const title = document.getElementById('previewTitle');
-      if (title) title.innerText = label || 'Session drawing';
-      resetZoom();
-    }
-
-    async function headUploadSize(name) {
-      try {
-        const res = await fetch('/uploads/' + encodeURIComponent(name), { method: 'HEAD' });
-        if (!res.ok) return null;
-        return Number(res.headers.get('Content-Length') || 0);
-      } catch (e) {
-        return null;
-      }
-    }
-
-    async function headUpload(name) {
-      return (await headUploadSize(name)) !== null;
-    }
-
-    async function restoreSessionContext(session) {
-      const token = ++sessionRestoreToken;
-      const outputs = session.outputs || [];
-      if (!activeBuildId) {
-        const step = outputs.find(o => o.kind === 'step' || o.kind === 'stp');
-        const sc = outputs.find(o => o.kind === 'sc');
-        if (step || sc) setExports(step ? step.url : '', sc ? sc.url : '');
-        else clearExports();
-      }
-
-      const names = session.drawings || [];
-      for (const name of names) {
-        const index = attachedFiles.findIndex(f => (f.uploadedName || f.name) === name);
-        if (index !== -1) {
-          sessionDrawingSource[session.id] = 'queued';
-          selectPreview(index, true);
-          renderSessionDetail();
-          return;
-        }
-      }
-
-      const drawingSizes = session.drawing_sizes || {};
-      const restoredFromUploads = [];
-      for (let i = 0; i < names.length; i++) {
-        const name = names[i];
-        const isPdf = name.toLowerCase().endsWith('.pdf');
-        const previewName = isPdf ? `${name}.png` : name;
-        const hasPreview = await headUpload(previewName);
-        if (token !== sessionRestoreToken) return;
-        if (hasPreview) {
-          let fileSize = Number(drawingSizes[name] || 0);
-          if (!fileSize) {
-            fileSize = Number((await headUploadSize(name)) || 0);
-            if (token !== sessionRestoreToken) return;
-          }
-          const pUrl = '/uploads/' + encodeURIComponent(previewName);
-          restoredFromUploads.push({
-            id: `sess_${session.id}_up_${i}_${name}`,
-            name: name,
-            uploadedName: name,
-            size: fileSize,
-            type: isPdf ? 'application/pdf' : 'image/png',
-            previewUrl: pUrl,
-            dataUrl: pUrl,
-            detectedTitle: `Session drawing: ${name}`
-          });
-        }
-      }
-      if (restoredFromUploads.length > 0 && !activeBuildId) {
-        attachedFiles = restoredFromUploads;
-        selectedFileIds = new Set(restoredFromUploads.map(f => f.id));
-        currentPreviewIndex = 0;
-        sessionDrawingSource[session.id] = 'uploaded';
-        renderAttachmentsTray();
-        selectPreview(0, true);
-        renderSessionDetail();
-        return;
-      }
-
-      if (session.preview_url) {
-        sessionDrawingSource[session.id] = 'fallback';
-        if (!activeBuildId) {
-          const fallbackName = names[0] || session.title || 'Session drawing';
-          const fallbackSize = Number(drawingSizes[fallbackName] || 0);
-          const fallbackItem = {
-            id: `sess_${session.id}_fb_0`,
-            name: fallbackName,
-            uploadedName: names[0] || '',
-            size: fallbackSize,
-            type: fallbackName.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/png',
-            previewUrl: session.preview_url,
-            dataUrl: session.preview_url,
-            detectedTitle: `Session drawing: ${fallbackName}`
-          };
-          attachedFiles = [fallbackItem];
-          selectedFileIds = new Set([fallbackItem.id]);
-          currentPreviewIndex = 0;
-          renderAttachmentsTray();
-          selectPreview(0, true);
-        } else {
-          showSessionPreview(session.preview_url, session.title);
-        }
-        renderSessionDetail();
-      }
-    }
-
-    function setSessionStage(jobId, label) {
-      if (!jobId) return;
-      if (label) sessionStages[jobId] = label;
-      else delete sessionStages[jobId];
-      const tab = document.querySelector(`.session-tab[data-session-id="${jobId}"]`);
-      if (tab) tab.title = `${getSession(jobId)?.title || jobId}\n${label || ''}`.trim();
-      renderSessionBar();
-    }
-
-    function noteLiveSession(jobId, stageLabel = '') {
-      if (!jobId) return;
-      if (stageLabel) sessionStages[jobId] = stageLabel;
-      activeSessionId = jobId;
-      lastResumableJobId = jobId;
-      writeStoredActiveSession(jobId);
-      if (!openSessionIds.includes(jobId)) {
-        openSessionIds.unshift(jobId);
-        persistOpenSessions();
-      }
-      renderSessionBar();
-      scheduleSessionRefresh(120);
-    }
-
-    function finishLiveSession(jobId) {
-      if (jobId) delete sessionStages[jobId];
-      const session = getSession(jobId || activeSessionId);
-      if (session) session.active = false;
-      renderSessionBar();
-      scheduleSessionRefresh(700);
-    }
-
-    function markLiveSession(jobId, status, resumable) {
-      if (jobId) delete sessionStages[jobId];
-      const session = getSession(jobId || activeSessionId);
-      if (!session) return;
-      session.status = status;
-      session.resumable = Boolean(resumable);
-      session.active = false;
-      renderSessionBar();
-    }
-
-    function closeSessionTab(jobId) {
-      openSessionIds = openSessionIds.filter(id => id !== jobId);
-      persistOpenSessions();
-      if (activeSessionId === jobId) {
-        const next = openSessionIds[0] || null;
-        if (next) activateSession(next, { log: false, restore: true });
-        else clearActiveSession();
-        return;
-      }
-      renderSessionBar();
-    }
-
-    function defaultSessionName() {
-      return `Session ${new Date().toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`;
-    }
-
-    function askSessionName(suggested) {
-      const entered = window.prompt('Name this build session:', suggested || defaultSessionName());
-      return entered === null ? null : entered.trim().slice(0, 80);
-    }
-
-    function clearActiveSession() {
-      pendingSessionName = '';
-      pendingSessionId = '';
-      activeSessionId = null;
-      lastResumableJobId = null;
-      writeStoredActiveSession(null);
-      toggleSessionHistory(false);
-      resetMetrics();
-      renderSessionBar();
-    }
-
-    async function startNewSession(options = {}) {
-      let name = pendingSessionName;
-      if (options.askName) {
-        name = askSessionName(name);
-        if (name === null) return;
-      }
-      const requestedName = (name || '').trim() || defaultSessionName();
-
-      let session = null;
-      try {
-        const res = await fetch('/api/sessions/create', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: requestedName, engine: buildEngine, backend: buildKernel })
-        });
-        const data = await res.json();
-        if (!data.ok || !data.session) {
-          throw new Error(data.error || 'Could not create the session');
-        }
-        session = data.session;
-      } catch (err) {
-        appendLog(`[SESSION] Could not create session: ${err.message}`, 'warning');
-        return;
-      }
-
-      sessions = sessions.filter(s => s.id !== session.id);
-      sessions.unshift(session);
-      openSessionIds = openSessionIds.filter(id => id !== session.id);
-      openSessionIds.unshift(session.id);
-      persistOpenSessions();
-      pendingSessionName = session.title || session.name || requestedName;
-      pendingSessionId = session.id;
-      activeSessionId = session.id;
-      lastResumableJobId = null;
-      writeStoredActiveSession(session.id);
-      toggleSessionHistory(false);
-      resetMetrics();
-      renderSessionBar();
-      appendLog(`[SESSION] New session "${pendingSessionName}" created. Add a drawing or describe the part, then build.`, 'muted');
-      const promptInput = document.getElementById('designPrompt');
-      if (promptInput) promptInput.focus();
-    }
-
-    async function openActiveSessionFolder() {
-      if (!activeSessionId) return;
-      try {
-        const res = await fetch('/api/sessions/open_folder', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ job_id: activeSessionId })
-        });
-        const data = await res.json();
-        if (!data.ok) appendLog(`[SESSION] ${data.error || 'Could not open the session folder'}`, 'warning');
-      } catch (err) {
-        appendLog(`[SESSION] Open folder failed: ${err.message}`, 'warning');
-      }
-    }
-
-    async function deleteActiveSession() {
-      const session = getSession(activeSessionId);
-      if (!session) return;
-      if (session.active) {
-        appendLog('[SESSION] Running sessions cannot be deleted. Stop the build first.', 'warning');
-        return;
-      }
-      if (!confirm(`Delete session "${session.title}"?\n\nThis removes ${session.id} and its artifacts from output/jobs.`)) return;
-      try {
-        const res = await fetch('/api/sessions/delete', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ job_id: session.id })
-        });
-        const data = await res.json();
-        if (!data.ok) {
-          appendLog(`[SESSION] ${data.error || 'Delete refused'}`, 'warning');
-          return;
-        }
-        appendLog(`[SESSION] Deleted ${session.title} (${data.removed_files || 0} file(s)).`, 'warning');
-        openSessionIds = openSessionIds.filter(id => id !== session.id);
-        persistOpenSessions();
-        delete sessionDrawingSource[session.id];
-        activeSessionId = null;
-        lastResumableJobId = null;
-        pendingSessionName = '';
-        pendingSessionId = '';
-        writeStoredActiveSession(null);
-        resetMetrics();
-        await loadSessions();
-      } catch (err) {
-        appendLog(`[SESSION] Delete failed: ${err.message}`, 'warning');
-      }
-    }
-
-    function setEngine(engine, el, quiet = false) {
-      buildEngine = engine;
-      document.querySelectorAll('[data-engine]').forEach(b => b.classList.remove('active'));
-      if (el) el.classList.add('active');
-      const cmGroup = document.getElementById('codexModelGroup');
-      if (cmGroup) cmGroup.style.display = buildEngine === 'codex' ? 'flex' : 'none';
-      const amGroup = document.getElementById('apiModelGroup');
-      if (amGroup) amGroup.style.display = buildEngine === 'api' ? 'flex' : 'none';
-      if (buildEngine === 'codex' && !codexCatalog) {
-        loadCodexOptions(false);
-      }
-      if (buildEngine === 'api' && !apiCatalog) {
-        loadApiOptions(false);
-      }
-      const btn = document.getElementById('btnBuild');
-      if (btn && !activeBuildId) {
-        restoreBuildButton();
-      } else {
-        applyKernelUiState();
-      }
-      const engineNames = {
-        api: 'API Engine (OpenAI-compatible endpoint)',
-        codex: 'Codex ACP (Multimodal CAD Agent)',
-        local: 'Local Blueprint Engine',
-      };
-      if (!quiet) appendLog(`[ENGINE] Selected ${engineNames[buildEngine] || buildEngine}.`, 'muted');
-    }
-
-    function engineLabelFor(session) {
-      if (!session) return 'Blueprint engine';
-      let label = 'Blueprint engine';
-      if (session.engine === 'codex') label = session.model || 'Codex ACP';
-      else if (session.engine === 'api') label = session.model ? `API · ${session.model}` : 'API engine';
-      if (session.backend === 'solidworks') label += ' · SolidWorks';
-      return label;
-    }
-
-    function onCodexModelChanged() {
-      codexSelectionDirty = true;
-      syncCodexPowersForModel();
-      const mSel = document.getElementById('codexModelSelect');
-      const pSel = document.getElementById('codexPowerSelect');
-      if (mSel && pSel) {
-        appendLog(`[CODEX] Selected ${mSel.value} (Power: ${pSel.value}).`, 'muted');
-      }
-    }
-
-    function syncCodexPowersForModel() {
-      const modelSel = document.getElementById('codexModelSelect');
-      const powerSel = document.getElementById('codexPowerSelect');
-      if (!modelSel || !powerSel) return;
-
-      const selectedModel = modelSel.value;
-      const prevPower = powerSel.value || 'high';
-      const defaultEfforts = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
-      let allowedEfforts = defaultEfforts;
-      let effortMeta = {};
-
-      if (codexCatalog && Array.isArray(codexCatalog.models)) {
-        const mInfo = codexCatalog.models.find(m => m.value === selectedModel);
-        if (mInfo && Array.isArray(mInfo.efforts) && mInfo.efforts.length > 0) {
-          allowedEfforts = mInfo.efforts;
-        }
-        (codexCatalog.reasoning_efforts || []).forEach(e => {
-          effortMeta[e.value] = e;
-        });
-      } else if (selectedModel.includes('luna')) {
-        allowedEfforts = ['low', 'medium', 'high', 'xhigh', 'max'];
-      }
-
-      powerSel.innerHTML = '';
-      allowedEfforts.forEach(eff => {
-        const opt = document.createElement('option');
-        opt.value = eff;
-        opt.textContent = (effortMeta[eff] && effortMeta[eff].name) || (eff.charAt(0).toUpperCase() + eff.slice(1));
-        if (effortMeta[eff] && effortMeta[eff].description) opt.title = effortMeta[eff].description;
-        powerSel.appendChild(opt);
-      });
-
-      if (allowedEfforts.includes(prevPower)) {
-        powerSel.value = prevPower;
-      } else if (allowedEfforts.includes('max')) {
-        powerSel.value = 'max';
-      } else if (allowedEfforts.includes('high')) {
-        powerSel.value = 'high';
-      }
-    }
-
-    async function loadCodexOptions(forceRefresh = false) {
-      const syncBtn = document.getElementById('btnSyncCodexOpts');
-      if (syncBtn && forceRefresh) {
-        syncBtn.disabled = true;
-        syncBtn.innerText = 'Syncing...';
-      }
-      try {
-        const res = await fetch(`/api/codex_options${forceRefresh ? '?refresh=1' : ''}`);
-        const data = await res.json();
-        if (data && data.ok && Array.isArray(data.models) && data.models.length > 0) {
-          codexCatalog = data;
-          const modelSel = document.getElementById('codexModelSelect');
-          const fastSel = document.getElementById('codexFastSelect');
-          const prevModel = modelSel.value || data.default_model || 'gpt-6.2-astra';
-          const prevPower = document.getElementById('codexPowerSelect')?.value || 'high';
-
-          if (forceRefresh || !codexSelectionDirty) {
-            modelSel.innerHTML = '';
-            data.models.forEach(m => {
-              const opt = document.createElement('option');
-              opt.value = m.value;
-              opt.textContent = m.name || m.value;
-              if (m.description) opt.title = m.description;
-              modelSel.appendChild(opt);
-            });
-            modelSel.value = data.models.some(m => m.value === prevModel)
-              ? prevModel
-              : (data.default_model || data.models[0].value);
-
-            if (fastSel && Array.isArray(data.fast_modes) && data.fast_modes.length > 0) {
-              const prevFast = fastSel.value || 'off';
-              fastSel.innerHTML = '';
-              data.fast_modes.forEach(fm => {
-                const opt = document.createElement('option');
-                opt.value = fm.value;
-                opt.textContent = fm.name || fm.value;
-                fastSel.appendChild(opt);
-              });
-              fastSel.value = data.fast_modes.some(f => f.value === prevFast) ? prevFast : 'off';
-            }
-
-            syncCodexPowersForModel();
-            const powerSel = document.getElementById('codexPowerSelect');
-            if (powerSel && Array.from(powerSel.options).some(o => o.value === prevPower)) {
-              powerSel.value = prevPower;
-            }
-          }
-          if (forceRefresh) {
-            appendLog(`[CODEX] Synced ${data.models.length} models (${data.source || 'live'}).`, 'success');
-          }
-        }
-      } catch (err) {
-        if (forceRefresh) {
-          appendLog(`[CODEX] Failed to sync models: ${err.message}`, 'warning');
-        }
-      } finally {
-        if (syncBtn) {
-          syncBtn.disabled = false;
-          syncBtn.innerText = 'Sync';
-        }
-      }
-    }
-
-    async function loadApiOptions(forceRefresh = false) {
-      const syncBtn = document.getElementById('btnSyncApiOpts');
-      const statusText = document.getElementById('apiModelStatusText');
-      if (syncBtn && forceRefresh) {
-        syncBtn.disabled = true;
-        syncBtn.innerText = 'Syncing...';
-      }
-      try {
-        const res = await fetch(`/api/api_options${forceRefresh ? '?refresh=1' : ''}`);
-        const data = await res.json();
-        if (statusText) {
-          if (data.key_configured) {
-            statusText.innerText = 'Key configured';
-          } else if (data.configured) {
-            statusText.innerText = 'Endpoint configured';
-          } else {
-            statusText.innerText = 'API key missing';
-          }
-          statusText.title = [data.base_url || '', data.model || ''].filter(Boolean).join(' | ');
-        }
-        if (data && data.ok) {
-          apiCatalog = data;
-          const modelInput = document.getElementById('apiModelSelect');
-          const modelList = document.getElementById('apiModelOptions');
-          if (modelInput) {
-            const prevModel = (modelInput.value || '').trim();
-            if (modelList) {
-              modelList.innerHTML = '';
-              (data.models || []).forEach(m => {
-                const opt = document.createElement('option');
-                opt.value = m.value;
-                opt.label = m.name || m.value;
-                modelList.appendChild(opt);
-              });
-            }
-            // Never overwrite a user-typed model; only prefill when empty and server provides a configured default.
-            if (!prevModel && data.default_model) {
-              modelInput.value = data.default_model;
-            }
-          }
-          if (forceRefresh) {
-            const count = Array.isArray(data.models) ? data.models.length : 0;
-            const msg = count > 0
-              ? `[API] Synced ${count} models from ${data.base_url || 'endpoint'} (${data.source || 'live'}).`
-              : `[API] No model list returned by endpoint. Type a model id manually.${data.warning ? ' (' + data.warning + ')' : ''}`;
-            appendLog(msg, count > 0 ? 'success' : 'warning');
-          }
-        } else if (forceRefresh) {
-          appendLog(`[API] ${(data && (data.error || data.warning)) || 'No models returned.'}`, 'warning');
-        }
-      } catch (err) {
-        if (statusText) statusText.innerText = 'API offline';
-        if (forceRefresh) {
-          appendLog(`[API] Failed to sync models: ${err.message}`, 'warning');
-        }
-      } finally {
-        if (syncBtn) {
-          syncBtn.disabled = false;
-          syncBtn.innerText = 'Sync';
-        }
-      }
-    }
-
-    function handleFilesSelected(e) {
-      if (e.target.files.length > 0) {
-        processFiles(Array.from(e.target.files));
-      }
-    }
-
-    function getSelectedFiles() {
-      const checked = attachedFiles.filter(f => selectedFileIds.has(f.id));
-      if (checked.length > 0) return checked;
-      if (currentPreviewIndex >= 0 && currentPreviewIndex < attachedFiles.length) {
-        return [attachedFiles[currentPreviewIndex]];
-      }
-      return [];
-    }
-
-    function clearFileSelection() {
-      selectedFileIds.clear();
-      renderAttachmentsTray();
-    }
-
-    function toggleFileSelection(fileId, index, checked) {
-      if (checked) {
-        selectedFileIds.add(fileId);
-        selectPreview(index, true);
-      } else {
-        selectedFileIds.delete(fileId);
-        renderAttachmentsTray();
-      }
-    }
-
-    function processFiles(files) {
-      const addedIds = [];
-      files.forEach((file) => {
-        const fileObj = {
-          id: 'att_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
-          name: file.name,
-          size: file.size,
-          type: file.type,
-          dataUrl: null,
-          previewUrl: null,
-          detectedTitle: null
-        };
-        addedIds.push(fileObj.id);
-
-        const reader = new FileReader();
-        reader.onload = function(evt) {
-          fileObj.dataUrl = evt.target.result;
-          renderAttachmentsTray();
-
-          fetch('/api/upload', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              files: [{
-                name: file.name,
-                type: file.type,
-                data: evt.target.result
-              }]
-            })
-          }).then(res => res.json()).then(data => {
-            if (data.ok && data.saved && data.saved.length > 0) {
-              const item = data.saved[0];
-              fileObj.uploadedName = item.name;
-              fileObj.previewUrl = item.preview_url;
-              fileObj.detectedTitle = item.detected_title;
-              if (item.preview_url) {
-                fileObj.dataUrl = item.preview_url;
-              }
-
-              appendLog(`[UPLOAD] ${item.name} -> ${item.detected_title || 'Ready'} (${item.feature_count || 0} ops)`, 'success');
-
-              const idx = attachedFiles.indexOf(fileObj);
-              if (idx !== -1) {
-                selectPreview(idx, true);
-              }
-              renderAttachmentsTray();
-            } else {
-              appendLog(`[ERROR] Upload failed: ${data.error || 'Unknown error'}`, 'warning');
-            }
-          }).catch(err => {
-            appendLog(`[ERROR] Upload request failed: ${err.message}`, 'warning');
-          });
-        };
-        reader.readAsDataURL(file);
-        attachedFiles.unshift(fileObj);
-      });
-
-      selectedFileIds = new Set(addedIds);
-      appendLog(`[UPLOAD] Processing ${files.length} drawing file(s)...`, 'muted');
-      selectPreview(0, true);
-      renderAttachmentsTray();
-    }
-
-    function renderAttachmentsTray() {
-      const tray = document.getElementById('attachmentsTray');
-      tray.innerHTML = '';
-
-      const selCount = attachedFiles.filter(f => selectedFileIds.has(f.id)).length;
-      document.getElementById('attachmentCount').innerText = selCount > 0
-        ? `${selCount} selected / ${attachedFiles.length}`
-        : `${attachedFiles.length} file${attachedFiles.length === 1 ? '' : 's'}`;
-      document.getElementById('trayActions').style.display = attachedFiles.length > 0 ? 'flex' : 'none';
-
-      attachedFiles.forEach((file, index) => {
-        const isChecked = selectedFileIds.has(file.id);
-        const card = document.createElement('div');
-        card.className = 'attachment-card'
-          + (index === currentPreviewIndex ? ' active' : '')
-          + (isChecked ? ' selected' : '');
-        card.onclick = (e) => {
-          if (!e.target.classList.contains('att-remove') && !e.target.classList.contains('att-check')) {
-            selectPreview(index, false);
-          }
-        };
-
-        const sizeFormatted = file.size > 0 ? ((file.size / 1024).toFixed(1) + ' KB') : 'Saved';
-        const thumbSrc = file.previewUrl || file.dataUrl || (file.name.toLowerCase().endsWith('.pdf') ? `/uploads/${file.name}.png` : null);
-
-        const left = document.createElement('div');
-        left.className = 'att-left';
-
-        const checkbox = document.createElement('input');
-        checkbox.type = 'checkbox';
-        checkbox.className = 'att-check';
-        checkbox.checked = isChecked;
-        checkbox.title = 'Include this file in build';
-        checkbox.onclick = (e) => e.stopPropagation();
-        checkbox.onchange = (e) => toggleFileSelection(file.id, index, e.target.checked);
-
-        const thumb = document.createElement('div');
-        thumb.className = 'att-thumb';
-        if (thumbSrc) {
-          const img = document.createElement('img');
-          img.src = thumbSrc;
-          img.alt = file.name;
-          img.style.cssText = 'width:100%;height:100%;object-fit:cover;';
-          thumb.appendChild(img);
-        } else {
-          thumb.textContent = file.name.toLowerCase().endsWith('.pdf') ? 'PDF' : 'IMG';
-        }
-
-        const info = document.createElement('div');
-        info.className = 'att-info';
-
-        const nameEl = document.createElement('span');
-        nameEl.className = 'att-name';
-        nameEl.title = file.name;
-        nameEl.textContent = file.name;
-
-        const metaEl = document.createElement('span');
-        metaEl.className = 'att-meta';
-        metaEl.textContent = sizeFormatted;
-
-        info.append(nameEl, metaEl);
-        left.append(checkbox, thumb, info);
-
-        const removeBtn = document.createElement('button');
-        removeBtn.className = 'att-remove';
-        removeBtn.title = 'Remove';
-        removeBtn.textContent = '×';
-        removeBtn.onclick = (e) => {
-          e.stopPropagation();
-          removeAttachment(index);
-        };
-
-        card.append(left, removeBtn);
-        tray.appendChild(card);
-      });
-
-      updateNavControls();
-    }
-
-    function selectPreview(index, preserveSelection = false) {
-      if (index < 0 || index >= attachedFiles.length) return;
-      currentPreviewIndex = index;
-      const file = attachedFiles[index];
-      if (!preserveSelection && selectedFileIds.size <= 1) {
-        selectedFileIds = new Set([file.id]);
-      }
-
-      document.getElementById('previewTitle').innerText = file.name;
-      document.getElementById('sheetCounter').innerText = `${index + 1} / ${attachedFiles.length}`;
-
-      const img = document.getElementById('previewImg');
-      const empty = document.getElementById('emptyPreview');
-      const src = file.previewUrl || file.dataUrl || (file.name.toLowerCase().endsWith('.pdf') ? `/uploads/${file.name}.png` : null);
-
-      if (src) {
-        img.src = src;
-        img.style.display = 'block';
-        empty.style.display = 'none';
-      } else {
-        img.style.display = 'none';
-        empty.style.display = 'flex';
-      }
-
-      fetchBlueprintAnalysis(file.uploadedName || file.name);
-      resetZoom();
-      renderAttachmentsTray();
-    }
-
-    async function fetchBlueprintAnalysis(filename) {
-      const card = document.getElementById('analysisCard');
-      const empty = document.getElementById('analysisEmpty');
-      if (!card || !filename) return;
-
-      try {
-        const resp = await fetch(`/api/analyze?filename=${encodeURIComponent(filename)}`);
-        const data = await resp.json();
-        if (data && data.ok) {
-          card.style.display = 'flex';
-          if (empty) empty.style.display = 'none';
-          document.getElementById('analysisTitle').innerText = data.title || filename;
-          document.getElementById('analysisSubtitle').innerText = data.problem_id ? `Problem ID: ${data.problem_id}` : (data.filename || '');
-          document.getElementById('analysisUnitsTag').innerText = data.units || 'MMGS';
-
-          document.getElementById('analysisTargetVol').innerText = data.target_vol
-            ? `${Number(data.target_vol).toLocaleString(undefined, { maximumFractionDigits: 1 })} mm³`
-            : 'Unspecified';
-
-          const intentText = data.active_config || (data.design_intent && data.design_intent.length > 0 ? data.design_intent[0] : 'Standard Origin');
-          document.getElementById('analysisConfig').innerText = intentText;
-
-          const calloutsContainer = document.getElementById('analysisCallouts');
-          calloutsContainer.innerHTML = '';
-          if (data.callouts && data.callouts.length > 0) {
-            data.callouts.forEach(val => {
-              const tag = document.createElement('span');
-              tag.className = 'callout-chip';
-              tag.innerText = `${val} ${data.units === 'IPS' ? 'in' : 'mm'}`;
-              calloutsContainer.appendChild(tag);
-            });
-          } else {
-            calloutsContainer.innerHTML = '<span style="font-size:11.5px; color:var(--ink-muted);">Contour geometry extraction</span>';
-          }
-
-          const featuresList = document.getElementById('analysisFeaturesList');
-          featuresList.innerHTML = '';
-          if (data.features && data.features.length > 0) {
-            data.features.forEach(f => {
-              const li = document.createElement('li');
-              li.innerText = f;
-              featuresList.appendChild(li);
-            });
-          }
-
-          appendLog(`[ANALYZER] ${data.title} (${data.feature_count} ops)`, 'muted');
-        }
-      } catch (err) {
-        console.warn('Blueprint analysis fetch error:', err);
-      }
-    }
-
-    function navSheet(direction) {
-      const target = currentPreviewIndex + direction;
-      if (target >= 0 && target < attachedFiles.length) {
-        selectPreview(target);
-      }
-    }
-
-    function updateNavControls() {
-      const prevBtn = document.getElementById('btnPrevSheet');
-      const nextBtn = document.getElementById('btnNextSheet');
-
-      if (attachedFiles.length <= 1) {
-        prevBtn.disabled = true;
-        nextBtn.disabled = true;
-      } else {
-        prevBtn.disabled = currentPreviewIndex <= 0;
-        nextBtn.disabled = currentPreviewIndex >= attachedFiles.length - 1;
-      }
-
-      if (attachedFiles.length === 0) {
-        document.getElementById('sheetCounter').innerText = '0 / 0';
-        document.getElementById('previewTitle').innerText = 'No drawing selected';
-        document.getElementById('previewImg').style.display = 'none';
-        document.getElementById('emptyPreview').style.display = 'flex';
-        document.getElementById('analysisCard').style.display = 'none';
-        const empty = document.getElementById('analysisEmpty');
-        if (empty) empty.style.display = 'block';
-      }
-    }
-
-    function removeAttachment(index) {
-      const removed = attachedFiles.splice(index, 1)[0];
-      if (removed) selectedFileIds.delete(removed.id);
-      if (currentPreviewIndex >= attachedFiles.length) {
-        currentPreviewIndex = attachedFiles.length - 1;
-      }
-      if (currentPreviewIndex >= 0) {
-        selectPreview(currentPreviewIndex, true);
-      } else {
-        currentPreviewIndex = -1;
-        renderAttachmentsTray();
-      }
-    }
-
-    function clearAllAttachments() {
-      attachedFiles = [];
-      selectedFileIds.clear();
-      currentPreviewIndex = -1;
-      const promptInput = document.getElementById('designPrompt');
-      if (promptInput && promptInput.value.startsWith('Drawing: ')) {
-        promptInput.value = '';
-      }
-      renderAttachmentsTray();
-      appendLog('[ATTACH] Cleared drawing queue.', 'muted');
-    }
-
-    function zoom(factor) {
-      currentScale = Math.min(4.0, Math.max(0.4, currentScale * factor));
-      document.getElementById('previewImg').style.transform = `scale(${currentScale})`;
-      document.getElementById('zoomReadout').innerText = `${Math.round(currentScale * 100)}%`;
-    }
-
-    function resetZoom() {
-      currentScale = 1.0;
-      document.getElementById('previewImg').style.transform = 'scale(1.0)';
-      document.getElementById('zoomReadout').innerText = '100%';
-    }
-
-    function updateCoords(e) {
-      const rect = e.currentTarget.getBoundingClientRect();
-      const u = ((e.clientX - rect.left) / rect.width).toFixed(2);
-      const v = ((rect.height - (e.clientY - rect.top)) / rect.height).toFixed(2);
-      document.getElementById('coordsReadout').innerText = `U ${u}  V ${v}`;
-    }
-
-    function appendLog(msg, type = 'muted') {
-      const log = document.getElementById('terminalLog');
-      const div = document.createElement('div');
-      div.className = 'log-' + type;
-      div.innerText = msg;
-      log.appendChild(div);
-      log.scrollTop = log.scrollHeight;
-    }
-
-    async function refreshStatus() {
-      const pill = document.getElementById('solidcraftStatus');
-      const label = document.getElementById('solidcraftStatusText');
-      const codexPill = document.getElementById('codexStatus');
-      const codexLabel = document.getElementById('codexStatusText');
-      const apiPill = document.getElementById('apiStatus');
-      const apiLabel = document.getElementById('apiStatusText');
-      const swPill = document.getElementById('solidworksStatus');
-      const swLabel = document.getElementById('solidworksStatusText');
-      try {
-        const res = await fetch('/api/status');
-        const data = await res.json();
-        const sc = data.solidcraft || {};
-        if (sc.connected) {
-          pill.className = 'conn-pill online';
-          label.innerText = 'SolidCraft :27878 Connected';
-        } else {
-          pill.className = 'conn-pill standby';
-          label.innerText = 'SolidCraft Headless';
-        }
-        const cx = data.codex_acp || {};
-        if (codexPill && codexLabel) {
-          if (cx.available) {
-            codexPill.className = 'conn-pill online';
-            codexLabel.innerText = 'Codex ACP Ready';
-          } else {
-            codexPill.className = 'conn-pill standby';
-            codexLabel.innerText = 'Codex ACP Missing';
-          }
-        }
-        const ax = data.api_agent || {};
-        if (apiPill && apiLabel) {
-          if (ax.available) {
-            apiPill.className = 'conn-pill online';
-            apiLabel.innerText = `API Ready${ax.model ? ' · ' + ax.model : ''}`;
-          } else {
-            apiPill.className = 'conn-pill standby';
-            apiLabel.innerText = 'API Key Missing';
-          }
-          apiPill.title = [ax.base_url || 'OpenAI-compatible API engine', ax.model || ''].filter(Boolean).join(' · ');
-        }
-        const sw = data.solidworks || {};
-        solidworksStatus = sw;
-        if (swPill && swLabel) {
-          if (sw.available) {
-            swPill.className = 'conn-pill online';
-            swLabel.innerText = `SolidWorks Ready${sw.version ? ' · ' + sw.version : ''}`;
-          } else {
-            swPill.className = 'conn-pill standby';
-            swLabel.innerText = sw.installed ? 'SolidWorks Adapter Missing' : 'SolidWorks Not Installed';
-          }
-          swPill.title = sw.reason || (sw.available
-            ? `SolidWorks ${sw.version || ''} ${sw.running ? '(running)' : '(ready)'}`.trim()
-            : 'SolidWorks backend unavailable');
-        }
-        applyKernelUiState();
-      } catch (e) {
-        pill.className = 'conn-pill standby';
-        label.innerText = 'Server Offline';
-        if (codexPill && codexLabel) {
-          codexPill.className = 'conn-pill standby';
-          codexLabel.innerText = 'Codex ACP Unknown';
-        }
-        if (apiPill && apiLabel) {
-          apiPill.className = 'conn-pill standby';
-          apiLabel.innerText = 'API Unknown';
-        }
-      }
-    }
-
-    async function pingOpenCode() {
-      const statusText = document.getElementById('pingStatusText');
-      const model = document.getElementById('modelSelect').value;
-      statusText.innerText = 'Testing...';
-
-      try {
-        const res = await fetch('/api/test_opencode', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ host: '127.0.0.1', port: 4096, model: model })
-        });
-        const data = await res.json();
-        statusText.innerText = data.is_live ? `Connected (${data.latency_ms} ms)` : 'Bridge Standby (127.0.0.1:4096)';
-        appendLog(`[BRIDGE] ${data.message}`, data.is_live ? 'success' : 'muted');
-      } catch (e) {
-        statusText.innerText = 'Unavailable';
-        appendLog('[BRIDGE] Connection test failed.', 'warning');
-      }
-    }
-
-    function applyPreset(type, el) {
-      clearPresetActive();
-      if (el) el.classList.add('active');
-      const promptInput = document.getElementById('designPrompt');
-      if (type === 'cswa_10_9b') {
-        promptInput.value = 'SolidWorks CSWA 10.9B Bicycle Pedal Body (83.5x72x16.5mm, dia 14mm boss, 3 pockets, Vol: 42,139 mm³)';
-      } else if (type === 'cswa_1_1') {
-        promptInput.value = 'SolidWorks CSWA 1.1 Stepped Block (60x30x28mm base, 75mm pillar, 50mm & 38mm steps, dia 12mm hole, Vol: 72,593 mm³)';
-      } else if (type === 'cswa_1_3') {
-        promptInput.value = 'SolidWorks CSWA 1.3 Pivot Arm (OD 32mm / ID 20mm boss, 38mm center dist, 24mm pin, dia 6mm hole, Vol: 16,268 mm³)';
-      } else if (type === 'flange') {
-        promptInput.value = 'Circular mounting flange OD 110mm, ID 35mm, 4 bolt holes M8 on 75mm PCD with 15mm raised hub';
-      } else if (type === 'bracket') {
-        promptInput.value = 'L-bracket 85x60mm base, 65mm upright flange, 8mm thickness with 2 counterbore mounting slots';
-      } else if (type === 'enclosure') {
-        promptInput.value = 'Machined electronics enclosure box 120x80x40mm with 5mm wall pocket and 4 corner standoff bosses';
-      } else if (type === 'shaft') {
-        promptInput.value = 'Stepped drive shaft 150mm length, 45mm drive journal, 28mm bearing seats, 20mm threaded stem with 6x30mm keyway';
-      } else if (type === 'packer') {
-        promptInput.value = 'Packer base plate 11.0x5.0x0.91 inch with dual pockets, bore chambers, and 18 fastener holes';
-      }
-      appendLog(`[SPEC] Loaded ${type.toUpperCase()} specification.`, 'muted');
-    }
-
-    function clearPresetActive() {
-      document.querySelectorAll('.chip-btn').forEach(btn => btn.classList.remove('active'));
-    }
-
-    function appendLogLink(msg, url, type = 'muted') {
-      if (!url) return;
-      const log = document.getElementById('terminalLog');
-      const div = document.createElement('div');
-      div.className = 'log-' + type;
-      div.innerText = msg + ' ';
-      const link = document.createElement('a');
-      link.href = url;
-      link.target = '_blank';
-      link.rel = 'noopener';
-      link.innerText = url;
-      link.style.color = 'inherit';
-      link.style.textDecoration = 'underline';
-      div.appendChild(link);
-      log.appendChild(div);
-      log.scrollTop = log.scrollHeight;
-    }
-
-    function logValidation(data) {
-      if (!data || validationLogged) return;
-      validationLogged = true;
-      const req = data.requirements || {};
-      const summary = `${req.passed || 0} passed, ${req.failed || 0} failed, ${req.unchecked || 0} unchecked`;
-      const label = data.needs_input ? 'Input required' : (data.ok ? 'Model built' : 'Build incomplete');
-      appendLog(`[VALIDATION] ${label} · ${summary}`, data.ok ? 'success' : 'warning');
-      (data.findings || []).slice(0, 6).forEach(item => appendLog(`[VALIDATION] ${item}`, 'warning'));
-      if (data.validation_path) appendLog(`[VALIDATION REPORT] ${data.validation_path}`, 'muted');
-    }
-
-    function setExports(stepUrl, scUrl) {
-      const stepBtn = document.getElementById('btnDownloadStep');
-      const scBtn = document.getElementById('btnDownloadSc');
-      if (stepBtn && stepUrl) {
-        stepBtn.href = stepUrl;
-        stepBtn.setAttribute('download', stepUrl.split('/').pop());
-        stepBtn.classList.remove('is-disabled');
-      }
-      if (scBtn && scUrl) {
-        scBtn.href = scUrl;
-        scBtn.setAttribute('download', scUrl.split('/').pop());
-        scBtn.classList.remove('is-disabled');
-      }
-    }
-
-    function clearExports() {
-      ['btnDownloadStep', 'btnDownloadSc'].forEach(id => {
-        const btn = document.getElementById(id);
-        if (!btn) return;
-        btn.removeAttribute('href');
-        btn.classList.add('is-disabled');
-      });
-    }
-
-    function shortPartName(name) {
-      return String(name || '').split('(')[0].trim();
-    }
-
-    function formatVolume(value) {
-      const num = Number(value);
-      if (!Number.isFinite(num)) return '';
-      return `${num.toLocaleString(undefined, { maximumFractionDigits: 1 })} mm³`;
-    }
-
-    function setApproveReviewVisible(visible) {
-      const btn = document.getElementById('btnApproveReview');
-      if (btn) {
-        btn.style.display = visible ? 'inline-flex' : 'none';
-        btn.disabled = false;
-      }
-    }
-
-    async function approveReview() {
-      const jobId = activeSessionId || lastResumableJobId;
-      if (!jobId) return;
-      const btn = document.getElementById('btnApproveReview');
-      if (btn) btn.disabled = true;
-      try {
-        const res = await fetch('/api/sessions/approve', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ job_id: jobId })
-        });
-        const data = await res.json();
-        if (!data.ok) throw new Error(data.error || 'Could not approve review');
-        const metricStatus = document.getElementById('metricStatus');
-        if (metricStatus) {
-          metricStatus.style.color = 'var(--ok-text)';
-          metricStatus.innerText = 'Completed';
-        }
-        setApproveReviewVisible(false);
-        appendLog('[REVIEW] Approved by user. Status marked Completed.', 'success');
-        await loadSessions();
-      } catch (err) {
-        if (btn) btn.disabled = false;
-        appendLog(`[REVIEW] Approval failed: ${err.message}`, 'warning');
-      }
-    }
-
-    function resetMetrics() {
-      liveOpsDone = 0;
-      liveOpsTotal = 0;
-      setApproveReviewVisible(false);
-      const partEl = document.getElementById('metricPart');
-      const volumeEl = document.getElementById('metricVolume');
-      const opsEl = document.getElementById('metricFeatures');
-      if (partEl) partEl.innerText = '—';
-      if (volumeEl) volumeEl.innerText = '—';
-      if (opsEl) opsEl.innerText = '—';
-    }
-
-    function applyMetrics(data = {}, options = {}) {
-      if (!data) return;
-      const partEl = document.getElementById('metricPart');
-      const volumeEl = document.getElementById('metricVolume');
-      const opsEl = document.getElementById('metricFeatures');
-
-      if (partEl && data.part_name) {
-        partEl.innerText = shortPartName(data.part_name);
-      }
-
-      if (volumeEl) {
-        if (data.volume_mm3 !== null && data.volume_mm3 !== undefined && formatVolume(data.volume_mm3)) {
-          volumeEl.innerText = formatVolume(data.volume_mm3);
-        } else if (data.phase === 'measuring') {
-          volumeEl.innerText = 'Measuring…';
-        }
-      }
-
-      if (opsEl && data.features !== null && data.features !== undefined) {
-        const total = Number(data.features);
-        if (options.final) {
-          liveOpsTotal = 0;
-          liveOpsDone = 0;
-          opsEl.innerText = `${total} ops`;
-        } else if (total > 0) {
-          liveOpsTotal = total;
-          opsEl.innerText = `${liveOpsDone} / ${liveOpsTotal} ops`;
-        }
-      }
-    }
-
-    function updateLiveOperations(index) {
-      const opsEl = document.getElementById('metricFeatures');
-      if (!opsEl) return;
-      const raw = Number(index) || 0;
-      const done = liveOpsTotal > 0 ? Math.min(raw, liveOpsTotal) : raw;
-      liveOpsDone = done;
-      opsEl.innerText = liveOpsTotal > 0 ? `${done} / ${liveOpsTotal} ops` : `${done} ops`;
-    }
-
-    function renderUsagePanel(u) {
-      const mEl = document.getElementById('usageModel');
-      const cEl = document.getElementById('usageContext');
-      const tEl = document.getElementById('usageTotal');
-      const bEl = document.getElementById('usageBreakdown');
-      if (!mEl || !cEl || !tEl || !bEl) return;
-
-      if (u.is_local) {
-        mEl.innerText = 'Local Blueprint Engine';
-        cEl.innerText = 'N/A';
-        tEl.innerText = '0 tokens';
-        bEl.innerText = 'No Codex quota used';
-        return;
-      }
-
-      const powerSuffix = u.reasoning ? ` · ${u.reasoning}` : '';
-      mEl.innerText = (u.model || 'Codex ACP') + powerSuffix;
-
-      const ctxUsed = Number(u.context_used || 0);
-      const ctxSize = Number(u.context_size || 0);
-      cEl.innerText = ctxUsed > 0
-        ? (ctxSize > 0 ? `${ctxUsed.toLocaleString()} / ${ctxSize.toLocaleString()}` : ctxUsed.toLocaleString())
-        : 'Starting...';
-
-      const totalTok = Number(u.total_tokens || 0);
-      if (totalTok > 0) {
-        tEl.innerText = `${totalTok.toLocaleString()} tokens`;
-        const parts = [
-          `in ${Number(u.input_tokens || 0).toLocaleString()}`,
-          `cached ${Number(u.cached_tokens || 0).toLocaleString()}`,
-          `out ${Number(u.output_tokens || 0).toLocaleString()}`,
-        ];
-        if (Number(u.thought_tokens || 0) > 0) {
-          parts.push(`reasoning ${Number(u.thought_tokens).toLocaleString()}`);
-        }
-        bEl.innerText = parts.join(' · ');
-      } else if (u.is_final) {
-        tEl.innerText = 'Not reported';
-        bEl.innerText = ctxUsed > 0 ? `${ctxUsed.toLocaleString()} in context` : '—';
-      } else if (ctxUsed > 0) {
-        tEl.innerText = `≥ ${ctxUsed.toLocaleString()} tokens`;
-        bEl.innerText = 'Live context · exact totals at turn end';
-      } else {
-        tEl.innerText = 'Pending...';
-        bEl.innerText = '—';
-      }
-    }
-
-    async function stopBuild() {
-      const stopBtn = document.getElementById('btnStopBuild');
-      const bar = document.getElementById('progressBar');
-      const metricStatus = document.getElementById('metricStatus');
-      const buildIdToStop = activeBuildId;
-      stopRequested = true;
-
-      if (stopBtn) {
-        stopBtn.disabled = true;
-        stopBtn.innerText = 'Stopping...';
-      }
-
-      if (eventSource) {
-        eventSource.close();
-        eventSource = null;
-      }
-
-      try {
-        await fetch('/api/stop_build', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ build_id: buildIdToStop })
-        });
-      } catch (err) {
-        console.warn('Stop build request error:', err);
-      }
-
-      if (bar) bar.style.width = '0%';
-      if (metricStatus) {
-        metricStatus.style.color = 'var(--warn-text)';
-        metricStatus.innerText = 'Stopped';
-      }
-      appendLog('[STOPPED] Build cancelled by user. Active model/SolidCraft process terminated to save tokens.', 'warning');
-      if (lastResumableJobId) {
-        finishLiveSession(lastResumableJobId);
-      }
-      restoreBuildButton();
-    }
-
-    function suggestClarificationPrompt(doubtText) {
-      const t = (doubtText || '').toLowerCase();
-      if (t.includes('rubber r2') || t.includes('fillet r2') || (t.includes('r2') && t.includes('corner'))) {
-        return 'Use RUBBER R2 for the upper outer elastomer corner radius and FILLET R2 for the lower corner fillet at the base. Omit non-geometric markings and build using best engineering judgment.';
-      }
-      if (t.includes('marking') || t.includes('f059969') || t.includes('character') || t.includes('font') || t.includes('engrave')) {
-        return 'Omit modeled markings/engraving and cosmetic specification callouts; build, save, and export the 3D B-Rep geometry using best engineering judgment.';
-      }
-      if (t.includes('part-number') || t.includes('part number') || t.includes('tabulated')) {
-        return 'Build each distinct dimensional configuration from the table one by one (saving each part number), and use best engineering judgment for any minor callouts.';
-      }
-      if (t.includes('missing referenced drawing')) {
-        return 'Proceed using the dimensions visible in the attached sheets and best engineering judgment for any unattached reference details.';
-      }
-      if (t.includes('bond') || t.includes('elastomer') || t.includes('assembly') || t.includes('contact')) {
-        return 'Keep each assembly component as a separate closed body (do not merge bonded parts), align mating flat faces in contact, omit non-geometric callouts, and proceed using best engineering judgment.';
-      }
-      return 'Proceed using your best engineering judgment for any ambiguous or unlisted details, omit non-geometric callouts, and build, verify, save, and export the 3D model while listing your assumptions.';
-    }
-
-    function showClarificationModal(doubtText) {
-      const modal = document.getElementById('clarificationModal');
-      const doubtEl = document.getElementById('clarifyDoubtText');
-      const inputEl = document.getElementById('clarificationInput');
-      if (!modal || !doubtEl) return;
-      doubtEl.innerText = (doubtText || 'The model stopped and requires confirmation in the Specifications panel before continuing.').trim();
-      if (inputEl) {
-        inputEl.value = suggestClarificationPrompt(doubtText);
-        setTimeout(() => inputEl.focus(), 50);
-      }
-      modal.classList.add('open');
-    }
-
-    function closeClarificationModal() {
-      const modal = document.getElementById('clarificationModal');
-      if (modal) modal.classList.remove('open');
-    }
-
-    function applyClarification(andContinue) {
-      const inputEl = document.getElementById('clarificationInput');
-      const promptEl = document.getElementById('designPrompt');
-      const answer = inputEl ? inputEl.value.trim() : '';
-      if (answer && promptEl) {
-        const existing = promptEl.value.trim();
-        promptEl.value = existing ? `${existing}\n[Confirmation] ${answer}` : answer;
-      }
-      switchInspectorTab('specs');
-      closeClarificationModal();
-      if (andContinue) {
-        const session = getSession(activeSessionId);
-        if (session && session.resumable) {
-          resumeActiveSession();
-        } else {
-          triggerBuild();
-        }
-      }
-    }
-
-    function resumeLastBuild() {
-      resumeActiveSession();
-    }
-
-    function resumeActiveSession() {
-      const session = getSession(activeSessionId);
-      if (!session || !session.resumable) {
-        appendLog('[SESSION] Select a stopped, failed, or review-required session with a checkpoint to continue.', 'warning');
-        return;
-      }
-      if (activeBuildId) {
-        appendLog('[SESSION] Stop the running build before resuming another checkpoint.', 'warning');
-        return;
-      }
-      lastResumableJobId = session.id;
-      const resumeEngine = session.engine === 'api'
-        ? 'api'
-        : (session.engine === 'codex' ? 'codex' : 'local');
-      if (buildEngine !== resumeEngine) {
-        const seg = document.querySelector(`[data-engine="${resumeEngine}"]`);
-        if (seg) setEngine(resumeEngine, seg);
-      }
-      const resumeKernel = session.backend === 'solidworks' ? 'solidworks' : 'solidcraft';
-      if (buildKernel !== resumeKernel) {
-        setKernel(resumeKernel, document.querySelector(`[data-kernel="${resumeKernel}"]`), true);
-      }
-      triggerBuild(session.id);
-    }
-
-    function triggerBuild(resumeJobId = null) {
-
-      if (activeBuildId) {
-        appendLog('[BUILD] A build is already running. Stop it before starting another.', 'warning');
-        return;
-      }
-      if (buildKernel === 'solidworks' && buildEngine === 'local') {
-        const msg = 'Blueprint + SolidWorks is deferred to M4. Choose Codex ACP or API.';
-        showToast(msg, 'error');
-        appendLog(`[KERNEL] ${msg}`, 'warning');
-        return;
-      }
-      if (buildKernel === 'solidworks' && solidworksStatus && !solidworksStatus.available) {
-        const msg = solidworksStatus.reason || 'SolidWorks backend is unavailable on this machine.';
-        showToast(msg, 'error');
-        appendLog(`[KERNEL] ${msg}`, 'warning');
-        return;
-      }
-      // If no explicit resume job was requested but the active session has a
-      // checkpoint (stopped / failed / timed out / review_required), fall back to
-      // resuming that session so "Build" continues where the last attempt left off.
-      if (!resumeJobId) {
-        const active = getSession(activeSessionId);
-        if (active && active.has_checkpoint && active.resumable) {
-          resumeJobId = activeSessionId;
-        }
-      }
-      if (resumeJobId) {
-        const resumeSession = getSession(resumeJobId);
-        const resumeEngine = resumeSession && (resumeSession.engine === 'api' || resumeSession.engine === 'codex' || resumeSession.engine === 'local')
-          ? resumeSession.engine
-          : '';
-        if (resumeEngine && resumeEngine !== buildEngine) {
-          const seg = document.querySelector(`[data-engine="${resumeEngine}"]`);
-          if (seg) setEngine(resumeEngine, seg, true);
-        }
-        const resumeKernel = resumeSession && resumeSession.backend === 'solidworks' ? 'solidworks' : 'solidcraft';
-        if (resumeKernel !== buildKernel) {
-          setKernel(resumeKernel, document.querySelector(`[data-kernel="${resumeKernel}"]`), true);
-        }
-      }
-      if (!resumeJobId && !pendingSessionName) {
-        const active = getSession(activeSessionId);
-        if (active) {
-          pendingSessionId = activeSessionId;
-          pendingSessionName = active.name || defaultSessionName();
-        } else {
-          const entered = askSessionName();
-          if (entered === null) return;
-          pendingSessionName = entered;
-        }
-      }
-      const sessionName = resumeJobId ? '' : pendingSessionName;
-      const sessionId = resumeJobId ? '' : pendingSessionId;
-      const btn = document.getElementById('btnBuild');
-      btn.disabled = true;
-      const isResume = Boolean(resumeJobId);
-      btn.innerHTML = `<span style="display:inline-block; animation: spin 1s infinite linear;">↻</span> ${isResume ? `Resuming remaining work in ${kernelLabel()}...` : `Building in ${kernelLabel()}...`}`;
-
-      stopRequested = false;
-      activeBuildId = (window.crypto && crypto.randomUUID)
-        ? crypto.randomUUID().slice(0, 12)
-        : ('b_' + Date.now().toString(36));
-
-      const stopBtn = document.getElementById('btnStopBuild');
-      if (stopBtn) {
-        stopBtn.style.display = 'inline-flex';
-        stopBtn.disabled = false;
-        stopBtn.innerHTML = DEFAULT_STOP_BTN_HTML;
-      }
-
-      const activeModel = buildEngine === 'codex'
-        ? (document.getElementById('codexModelSelect')?.value || 'gpt-6.2-astra')
-        : buildEngine === 'api'
-          ? ((document.getElementById('apiModelSelect')?.value || '').trim())
-          : document.getElementById('modelSelect').value;
-      if (buildEngine === 'api' && !activeModel) {
-        showToast('Enter or select an API model first (then you can Sync to load options).', 'error');
-        appendLog('[API] No model selected. Type a model id (e.g. gpt-4.1, google/gemini-2.5-pro, gemini-2.5-pro).', 'warning');
-        const inp = document.getElementById('apiModelSelect');
-        if (inp) inp.focus();
-        btn.disabled = false;
-        btn.innerHTML = DEFAULT_BUILD_BTN_HTML;
-        if (stopBtn) {
-          stopBtn.style.display = 'none';
-          stopBtn.disabled = false;
-          stopBtn.innerHTML = DEFAULT_STOP_BTN_HTML;
-        }
-        return;
-      }
-      const activeReasoning = buildEngine === 'codex'
-        ? (document.getElementById('codexPowerSelect')?.value || 'high')
-        : '';
-      const activeFast = buildEngine === 'codex'
-        ? (document.getElementById('codexFastSelect')?.value || 'off')
-        : 'off';
-      const isAgentEngine = buildEngine === 'codex' || buildEngine === 'api';
-      const usageLabel = buildEngine === 'codex'
-        ? `${activeModel} · ${activeReasoning}`
-        : buildEngine === 'api'
-          ? (activeModel || 'API engine')
-          : 'Local Blueprint';
-      const bar = document.getElementById('progressBar');
-      bar.style.width = '5%';
-
-      const metricStatus = document.getElementById('metricStatus');
-      validationLogged = false;
-      resetMetrics();
-      if (metricStatus) {
-        metricStatus.style.color = 'var(--accent)';
-        metricStatus.innerText = 'Building';
-      }
-      renderUsagePanel({
-        model: usageLabel,
-        context_used: 0,
-        context_size: 0,
-        total_tokens: 0,
-        is_final: !isAgentEngine,
-        is_local: !isAgentEngine,
-      });
-
-      const promptInput = document.getElementById('designPrompt');
-      let prompt = promptInput ? promptInput.value.trim() : '';
-
-      const selectedFiles = getSelectedFiles();
-      const selectedNames = selectedFiles.map(f => f.uploadedName || f.name).filter(Boolean);
-      const filename = selectedNames[0] || '';
-
-      const provisionalPart = filename
-        ? filename.replace(/\.[^.]+$/, '')
-        : (prompt ? prompt.slice(0, 48) : '');
-      if (provisionalPart) {
-        const partEl = document.getElementById('metricPart');
-        if (partEl) partEl.innerText = shortPartName(provisionalPart);
-      }
-
-      let customCode = '';
-      const chatgptInput = document.getElementById('chatgptCodeInput');
-      if (chatgptInput && chatgptInput.value.trim() && document.getElementById('chatgptPane').style.display !== 'none') {
-        customCode = chatgptInput.value.trim();
-      }
-
-      const targetDesc = selectedNames.length > 1
-        ? `${selectedNames.length} files (${selectedNames.join(', ')})`
-        : (filename || prompt || 'Custom CAD Model');
-      const nameLabel = sessionName ? ` session "${sessionName}"` : '';
-      const engineDesc = (buildEngine === 'codex'
-        ? `Codex ACP (${activeModel} · ${activeReasoning}${activeFast === 'on' ? ' · fast' : ''})`
-        : buildEngine === 'api'
-          ? `API Engine (${activeModel || 'server default model'})`
-          : 'Blueprint Engine') + ` · ${kernelLabel()} kernel`;
-      appendLog(`[BUILD] ${resumeJobId ? `Resuming checkpoint ${resumeJobId} (continuing remaining work) with ` : 'Starting '}${engineDesc} build${nameLabel} for ${targetDesc}`, 'cherry');
-
-      // When resuming from the active session's checkpoint, forward the session id
-      // so the server can tie the build back to the right job folder.
-      const effectiveSessionId = resumeJobId ? resumeJobId : sessionId;
-      const sseUrl = `/api/stream_build?build_id=${encodeURIComponent(activeBuildId)}&resume_job=${encodeURIComponent(resumeJobId || '')}&session_id=${encodeURIComponent(effectiveSessionId || '')}&session_name=${encodeURIComponent(sessionName || '')}&engine=${encodeURIComponent(buildEngine)}&kernel=${encodeURIComponent(buildKernel)}&model=${encodeURIComponent(activeModel)}&reasoning=${encodeURIComponent(activeReasoning)}&fast_mode=${encodeURIComponent(activeFast)}&speed=${encodeURIComponent(buildSpeed)}&prompt=${encodeURIComponent(prompt)}&filename=${encodeURIComponent(filename)}&filenames=${encodeURIComponent(JSON.stringify(selectedNames))}&custom_code=${encodeURIComponent(customCode)}`;
-
-      try {
-        if (eventSource) eventSource.close();
-        eventSource = new EventSource(sseUrl);
-
-        eventSource.onmessage = function(event) {
-          try {
-            const data = JSON.parse(event.data);
-            if (data.type === 'started') {
-              if (data.build_id) activeBuildId = data.build_id;
-              if (data.job_id) {
-                lastResumableJobId = data.job_id;
-                if (!data.resumed) {
-                  pendingSessionName = '';
-                  pendingSessionId = '';
-                }
-                noteLiveSession(data.job_id, data.resumed ? 'resumed' : 'starting');
-              }
-            } else if (data.type === 'checkpoint') {
-              if (data.job_id) lastResumableJobId = data.job_id;
-              noteLiveSession(data.job_id || lastResumableJobId, 'checkpoint saved');
-              const cnt = (data.completed_outputs || []).length;
-              if (cnt > 0) {
-                appendLog(`[CHECKPOINT] Saved ${cnt} artifact(s) to checkpoint.`, 'muted');
-              }
-            } else if (data.type === 'log') {
-              appendLog(data.text, data.level || 'muted');
-            } else if (data.type === 'stage') {
-              setSessionStage(lastResumableJobId, data.label || '');
-            } else if (data.type === 'feature') {
-              bar.style.width = data.pct + '%';
-              updateLiveOperations(data.index);
-            } else if (data.type === 'metrics') {
-              applyMetrics(data);
-            } else if (data.type === 'usage') {
-              renderUsagePanel(data);
-            } else if (data.type === 'validation') {
-              logValidation(data);
-            } else if (data.type === 'complete') {
-              pendingSessionName = '';
-              pendingSessionId = '';
-              if (data.cancelled) {
-                bar.style.width = '0%';
-                restoreBuildButton();
-                if (data.usage) {
-                  renderUsagePanel(data.usage);
-                }
-                if (metricStatus) {
-                  metricStatus.style.color = 'var(--warn-text)';
-                  metricStatus.innerText = 'Stopped';
-                }
-                if (data.resumable && (data.job_id || lastResumableJobId)) {
-                  const savedCount = (data.completed_outputs || []).length;
-                  lastResumableJobId = data.job_id || lastResumableJobId;
-                  if (savedCount > 0) {
-                    appendLog(`[CHECKPOINT] ${savedCount} file(s) saved.`, 'muted');
-                  }
-                }
-                markLiveSession(data.job_id || lastResumableJobId, 'stopped', true);
-                finishLiveSession(data.job_id || lastResumableJobId);
-                appendLog('[STOPPED] Build cancelled by user.', 'warning');
-                if (eventSource) eventSource.close();
-                eventSource = null;
-                return;
-              }
-              bar.style.width = '100%';
-              restoreBuildButton();
-              if (data.ok === false) {
-                const findings = (data.validation && data.validation.findings) || [];
-                const reviewRequired = Boolean(data.review_required || data.needs_input);
-                if (metricStatus) {
-                  metricStatus.style.color = 'var(--warn-text)';
-                  metricStatus.innerText = data.needs_input ? 'Needs Input' : (reviewRequired ? 'Review Required' : 'Failed');
-                }
-                if (data.resumable && (data.job_id || lastResumableJobId)) {
-                  const savedCount = (data.completed_outputs || []).length;
-                  lastResumableJobId = data.job_id || lastResumableJobId;
-                  if (savedCount > 0) {
-                    appendLog(`[CHECKPOINT] ${savedCount} file(s) saved.`, 'muted');
-                  }
-                }
-                markLiveSession(
-                  data.job_id || lastResumableJobId,
-                  reviewRequired ? 'review_required' : 'failed',
-                  Boolean(data.resumable)
-                );
-                finishLiveSession(data.job_id || lastResumableJobId);
-                logValidation(data.validation);
-                setExports(data.step_url, data.sc_url);
-                const hasSc = !!data.sc_url;
-                const hasStep = !!data.step_url;
-                const exported = hasSc || hasStep;
-                if (data.ok && exported) {
-                  appendLog(`[DONE] ${data.part_name || 'Model'} exported (.sc / .step).`, 'success');
-                } else if (exported) {
-                  appendLog(`[DONE] ${data.part_name || 'Model'} finished with review required (artifacts present, not verified).`, 'warning');
-                } else {
-                  appendLog(`[DONE] ${data.part_name || 'Model'} finished but no verified .sc/.step export was produced.`, 'warning');
-                }
-                appendLogLink('[EVIDENCE]', data.evidence_url);
-                appendLogLink('[VALIDATION]', data.validation_url);
-                appendLog(`[${reviewRequired ? 'REVIEW' : 'ERROR'}] ${data.error || findings[0] || (reviewRequired ? 'Build requires review' : 'Build failed')}`, 'warning');
-                if (data.needs_input) {
-                  showClarificationModal(data.summary || findings.join('\n') || data.error || '');
-                } else if (reviewRequired) {
-                  appendLog('[REVIEW] Review required. Edit Specs/confirmation and click Build to run a new attempt in this session (no auto-rebuild).', 'warning');
-                }
-                eventSource.close();
-                eventSource = null;
-                return;
-              }
-
-              setExports(data.step_url, data.sc_url);
-
-              applyMetrics({
-                part_name: data.part_name,
-                volume_mm3: data.volume_mm3,
-                features: data.features
-              }, { final: true });
-              if (data.usage) {
-                renderUsagePanel(data.usage);
-              }
-              if (metricStatus) {
-                if (data.needs_input) {
-                  metricStatus.style.color = 'var(--warn-text)';
-                  metricStatus.innerText = 'Needs Input';
-                  setApproveReviewVisible(false);
-                } else if (data.review_required) {
-                  metricStatus.style.color = 'var(--warn-text)';
-                  metricStatus.innerText = 'Review Required';
-                  setApproveReviewVisible(true);
-                } else {
-                  metricStatus.style.color = data.closed === false ? 'var(--warn-text)' : 'var(--ok-text)';
-                  metricStatus.innerText = data.closed === false ? 'Open Shell' : 'Watertight';
-                  setApproveReviewVisible(false);
-                }
-              }
-
-              logValidation(data.validation);
-              appendLog(`[DONE] ${data.part_name} exported (.sc / .step).`, 'success');
-              appendLogLink('[EVIDENCE]', data.evidence_url);
-              appendLogLink('[VALIDATION]', data.validation_url);
-              if (data.resumable && (data.job_id || lastResumableJobId)) {
-                lastResumableJobId = data.job_id || lastResumableJobId;
-              }
-              markLiveSession(data.job_id || lastResumableJobId, 'completed', false);
-              finishLiveSession(data.job_id || lastResumableJobId);
-
-              eventSource.close();
-              eventSource = null;
-            }
-          } catch (e) {
-            console.error('SSE parse error:', e);
-          }
-        };
-
-        eventSource.onerror = function() {
-          if (eventSource) eventSource.close();
-          eventSource = null;
-          if (stopRequested) {
-            restoreBuildButton();
-            return;
-          }
-          if (buildEngine === 'codex' || buildEngine === 'api') {
-            restoreBuildButton();
-            pendingSessionName = '';
-            pendingSessionId = '';
-            finishLiveSession(lastResumableJobId);
-            const metricStatus = document.getElementById('metricStatus');
-            if (metricStatus) {
-              metricStatus.style.color = 'var(--err-text)';
-              metricStatus.innerText = 'Interrupted';
-            }
-            appendLog(`[ERROR] ${buildEngine === 'api' ? 'API' : 'Codex ACP'} stream closed before completion.`, 'warning');
-          } else {
-            fallbackDirectBuild();
-          }
-        };
-
-      } catch (err) {
-        fallbackDirectBuild();
-      }
-    }
-
-    async function fallbackDirectBuild() {
-      const btn = document.getElementById('btnBuild');
-      const bar = document.getElementById('progressBar');
-      const metricStatus = document.getElementById('metricStatus');
-      bar.style.width = '50%';
-
-      const promptInput = document.getElementById('designPrompt');
-      const prompt = promptInput ? promptInput.value.trim() : '';
-      const selectedFiles = getSelectedFiles();
-      const selectedNames = selectedFiles.map(f => f.uploadedName || f.name).filter(Boolean);
-      const filename = selectedNames[0] || '';
-
-      resetMetrics();
-      const provisionalPart = filename
-        ? filename.replace(/\.[^.]+$/, '')
-        : (prompt ? prompt.slice(0, 48) : '');
-      if (provisionalPart) {
-        const partEl = document.getElementById('metricPart');
-        if (partEl) partEl.innerText = shortPartName(provisionalPart);
-      }
-
-      const activeModel = buildEngine === 'codex'
-        ? (document.getElementById('codexModelSelect')?.value || 'gpt-6.2-astra')
-        : buildEngine === 'api'
-          ? ((document.getElementById('apiModelSelect')?.value || '').trim())
-          : document.getElementById('modelSelect').value;
-      if (buildEngine === 'api' && !activeModel) {
-        showToast('Enter or select an API model first.', 'error');
-        appendLog('[API] No model selected. Type a model id before building.', 'warning');
-        return;
-      }
-      const activeReasoning = buildEngine === 'codex'
-        ? (document.getElementById('codexPowerSelect')?.value || 'high')
-        : '';
-      const activeFast = buildEngine === 'codex'
-        ? (document.getElementById('codexFastSelect')?.value || 'off')
-        : 'off';
-
-      try {
-        const res = await fetch('/api/build', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            engine: buildEngine,
-            model: activeModel,
-            reasoning: activeReasoning,
-            fast_mode: activeFast,
-            prompt: prompt,
-            filename: filename,
-            filenames: selectedNames,
-            session_id: pendingSessionId || '',
-            session_name: pendingSessionName || ''
-          })
-        });
-        const data = await res.json();
-        bar.style.width = '100%';
-        restoreBuildButton();
-        pendingSessionName = '';
-        pendingSessionId = '';
-        scheduleSessionRefresh(300);
-
-        setExports(data.step_url, data.sc_url);
-
-        applyMetrics({
-          part_name: data.part_name,
-          volume_mm3: data.volume_mm3,
-          features: data.features
-        }, { final: true });
-        if (metricStatus) {
-          if (data.ok === false) {
-            metricStatus.style.color = 'var(--err-text)';
-            metricStatus.innerText = 'Failed';
-          } else if (data.needs_input) {
-            metricStatus.style.color = 'var(--warn-text)';
-            metricStatus.innerText = 'Needs Input';
-          } else if (data.review_required) {
-            metricStatus.style.color = 'var(--warn-text)';
-            metricStatus.innerText = 'Review Required';
-            setApproveReviewVisible(true);
-          } else {
-            metricStatus.style.color = data.closed === false ? 'var(--warn-text)' : 'var(--ok-text)';
-            metricStatus.innerText = data.closed === false ? 'Open Shell' : 'Watertight';
-          }
-        }
-        logValidation(data.validation);
-        appendLogLink('[EVIDENCE]', data.evidence_url);
-        appendLogLink('[VALIDATION]', data.validation_url);
-        if (data.ok === false) {
-          const findings = (data.validation && data.validation.findings) || [];
-          appendLog(`[ERROR] ${data.error || findings[0] || 'Build failed validation'}`, 'warning');
-        } else {
-          appendLog(`[DONE] ${data.message}`, 'success');
-        }
-      } catch (e) {
-        restoreBuildButton();
-        if (metricStatus) {
-          metricStatus.style.color = 'var(--err-text)';
-          metricStatus.innerText = 'Failed';
-        }
-        appendLog(`[ERROR] Build failed: ${e.message}`, 'warning');
-      }
-    }
-
-    function switchAgentTab(tab) {
-      const tabOpenCode = document.getElementById('tabOpenCode');
-      const tabChatGPT = document.getElementById('tabChatGPT');
-      const opencodePane = document.getElementById('opencodePane');
-      const chatgptPane = document.getElementById('chatgptPane');
-
-      if (tab === 'chatgpt') {
-        tabOpenCode.classList.remove('active');
-        tabChatGPT.classList.add('active');
-        opencodePane.style.display = 'none';
-        chatgptPane.style.display = 'flex';
-      } else {
-        tabChatGPT.classList.remove('active');
-        tabOpenCode.classList.add('active');
-        chatgptPane.style.display = 'none';
-        opencodePane.style.display = 'flex';
-      }
-    }
-
-    function copyChatGPTSystemPrompt() {
-      const activeDrawingName = currentPreviewIndex >= 0 ? attachedFiles[currentPreviewIndex].name : '2D Technical Drawing';
-      const promptText = `Target drawing: ${activeDrawingName}
-
-Generate a JSON array of SolidCraft MCP commands:
-- parameters.add: {"name": string, "expression": string}
-- sketch.create: {"plane": "XY"|"YZ"|"XZ", "name": string, "offset"?: string|number}
-- sketch.rectangle.rounded: {"p0": [x, y], "p1": [x, y], "radius": string|number}
-- sketch.circle.center: {"center": [x, y], "radius": string|number}
-- sketch.finish: {}
-- solid.extrude: {"distance": string|number, "operation"?: "new"|"join"|"cut", "name": string}
-- solid.cylinder: {"base": [x, y, z], "diameter": string|number, "height": string|number, "operation"?: "cut"|"new", "name": string}
-- solid.box: {"center": [x, y, z], "length": string|number, "width": string|number, "height": string|number, "operation"?: "cut"|"new", "name": string}
-
-Output only the JSON command array [ ... ].`;
-
-      if (navigator.clipboard) {
-        navigator.clipboard.writeText(promptText).then(() => {
-          appendLog('[CLIPBOARD] Copied SolidCraft command schema.', 'success');
-        }).catch(() => {
-          window.prompt('Copy SolidCraft command schema:', promptText);
-        });
-      } else {
-        window.prompt('Copy SolidCraft command schema:', promptText);
-      }
-    }
-
-    function loadExampleChatGPTCode() {
-      const sample = [
-        {"command": "parameters.add", "params": {"name": "L_base", "expression": "11 in"}},
-        {"command": "parameters.add", "params": {"name": "W_base", "expression": "5 in"}},
-        {"command": "parameters.add", "params": {"name": "H_flange", "expression": "0.47 in"}},
-        {"command": "parameters.add", "params": {"name": "H_total", "expression": "0.91 in"}},
-        {"command": "parameters.add", "params": {"name": "R_base", "expression": "1.9 in"}},
-        {"command": "sketch.create", "params": {"plane": "XY", "name": "BaseSketch"}},
-        {"command": "sketch.rectangle.rounded", "params": {"p0": [-139.7, -63.5], "p1": [139.7, 63.5], "radius": "R_base"}},
-        {"command": "sketch.finish", "params": {}},
-        {"command": "solid.extrude", "params": {"distance": "H_flange", "name": "BaseFlange"}},
-        {"command": "solid.cylinder", "params": {"base": [0, 0, -1.0], "diameter": "2.74 in", "height": "H_total + 2.0 mm", "operation": "cut", "name": "CenterBore"}}
-      ];
-      document.getElementById('chatgptCodeInput').value = JSON.stringify(sample, null, 2);
-      appendLog('[SCRIPT] Loaded sample SolidCraft command list.', 'muted');
-    }
-
-    async function executeChatGPTCode() {
-      const raw = document.getElementById('chatgptCodeInput').value.trim();
-      if (!raw) {
-        appendLog('[SCRIPT] Paste a command JSON array or click "Load Sample" first.', 'warning');
-        return;
-      }
-
-      const btn = document.getElementById('btnRunChatGPT');
-      btn.disabled = true;
-      btn.innerText = 'Executing...';
-      appendLog('[SCRIPT] Executing raw commands via SolidCraft MCP...', 'cherry');
-
-      try {
-        const res = await fetch('/api/execute_raw', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code: raw, format: 'auto' })
-        });
-        const data = await res.json();
-        btn.disabled = false;
-        btn.innerText = 'Execute Script';
-
-        if (data.ok) {
-          appendLog(`[DONE] ${data.message} (${data.command_count || 0} ops)`, 'success');
-          const bar = document.getElementById('progressBar');
-          if (bar) bar.style.width = '100%';
-        } else {
-          appendLog(`[ERROR] ${data.error || 'Execution failed'}`, 'warning');
-        }
-      } catch (err) {
-        btn.disabled = false;
-        btn.innerText = 'Execute Script';
-        appendLog(`[ERROR] Request failed: ${err.message}`, 'warning');
-      }
-    }
-
-    function openOutputDirectory() {
-      fetch('/api/open_folder');
-    }
-
-    window.addEventListener('DOMContentLoaded', () => {
-      renderAttachmentsTray();
-      selectPreview(0);
-      applyKernelUiState();
-      refreshStatus();
-      loadSessions();
-      document.addEventListener('click', (event) => {
-        const popover = document.getElementById('sessionHistory');
-        if (!popover || popover.hidden) return;
-        if (!popover.contains(event.target) && !event.target.closest('#btnSessionHistory')) {
-          popover.hidden = true;
-        }
-      });
-      appendLog('[SYSTEM] SolidFlow CAD workbench ready.', 'muted');
-    });
-  </script>
+  <div class="stage-context-menu" id="stageContextMenu" role="menu" hidden>
+    <button type="button" class="ctx-menu-item" role="menuitem" onclick="closeStageContextMenu(); resetActivePaneZoom();">
+      <span>Fit to View</span><span class="kbd-chip">F</span>
+    </button>
+    <button type="button" class="ctx-menu-item" role="menuitem" onclick="closeStageContextMenu(); zoomToPreset(2.0);">
+      <span>Zoom 200%</span><span class="kbd-chip">2×</span>
+    </button>
+    <button type="button" class="ctx-menu-item" role="menuitem" onclick="closeStageContextMenu(); toggleLoupe();">
+      <span>Toggle Optical Loupe</span><span class="kbd-chip">L</span>
+    </button>
+    <div class="ctx-menu-sep"></div>
+    <button type="button" class="ctx-menu-item" role="menuitem" onclick="closeStageContextMenu(); setViewportMode('2d');">
+      <span>View: 2D Blueprint</span><span class="kbd-chip">1</span>
+    </button>
+    <button type="button" class="ctx-menu-item" role="menuitem" onclick="closeStageContextMenu(); setViewportMode('3d');">
+      <span>View: 3D Render</span><span class="kbd-chip">2</span>
+    </button>
+    <button type="button" class="ctx-menu-item" role="menuitem" onclick="closeStageContextMenu(); setViewportMode('split');">
+      <span>View: Split 2D / 3D</span><span class="kbd-chip">3</span>
+    </button>
+    <button type="button" class="ctx-menu-item" role="menuitem" onclick="closeStageContextMenu(); setViewportMode('wipe');">
+      <span>View: Wipe / Onion</span><span class="kbd-chip">4</span>
+    </button>
+    <div class="ctx-menu-sep"></div>
+    <button type="button" class="ctx-menu-item" role="menuitem" onclick="closeStageContextMenu(); copyLastStageCoords();">
+      <span>Copy Cursor U/V Coords</span>
+    </button>
+    <button type="button" class="ctx-menu-item" role="menuitem" onclick="closeStageContextMenu(); triggerBuildIfIdle();">
+      <span>Build / Continue</span><span class="kbd-chip">Ctrl+Enter</span>
+    </button>
+  </div>
+
+  <div class="model-picker-popover" id="modelPickerPopover" role="listbox" hidden>
+    <div class="model-picker-head">
+      <span id="modelPickerTitle">Select Model</span>
+      <span id="modelPickerCount">0 models</span>
+    </div>
+    <div class="model-picker-list scroll-shadow-y" id="modelPickerList"></div>
+  </div>
+
+  <div class="toast-deck" id="toastDeck" aria-live="polite" aria-atomic="true"></div>
+
+  <script type="module" src="./js/main.js"></script>
 </body>
 </html>

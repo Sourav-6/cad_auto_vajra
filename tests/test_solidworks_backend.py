@@ -1,4 +1,4 @@
-"""Tests for the CAD-kernel (backend) selection plumbing.
+﻿"""Tests for the CAD-kernel (backend) selection plumbing.
 
 SolidCraft remains the default and must keep working unchanged; SolidWorks is an
 optional kernel selected per request/session. These tests cover the boundary
@@ -60,7 +60,9 @@ class KernelSelectionTests(unittest.TestCase):
 
     def test_solidworks_backend_launches_adapter_when_ready(self):
         with tempfile.TemporaryDirectory() as tmp:
-            adapter = Path(tmp) / 'solidworks_mcp_server.py'
+            adapter_dir = Path(tmp) / 'solidworks'
+            adapter_dir.mkdir()
+            adapter = adapter_dir / 'solidworks_mcp_server.py'
             adapter.write_text('', encoding='utf-8')
             status = {
                 'available': True,
@@ -83,6 +85,16 @@ class KernelSelectionTests(unittest.TestCase):
         self.assertEqual(server._kernel_combination_error('solidcraft', 'local'), '')
         self.assertEqual(server._kernel_combination_error('solidworks', 'api'), '')
 
+    def test_codex_with_solidworks_is_allowed(self):
+        self.assertEqual(server._kernel_combination_error('solidworks', 'codex'), '')
+        self.assertEqual(server._kernel_combination_error('solidcraft', 'codex'), '')
+
+    def test_native_model_path_follows_kernel(self):
+        self.assertEqual(server.native_model_path(Path('job'), 'part', 'solidworks').name, 'part.sldprt')
+        self.assertEqual(server.native_model_path(Path('job'), 'part', 'SOLIDWORKS').name, 'part.sldprt')
+        self.assertEqual(server.native_model_path(Path('job'), 'part', 'solidcraft').name, 'part.sc')
+        self.assertEqual(server.native_model_path(Path('job'), 'part', None).name, 'part.sc')
+
     def test_unavailable_error_is_empty_for_solidcraft(self):
         self.assertEqual(server._kernel_unavailable_error('solidcraft'), '')
 
@@ -104,13 +116,22 @@ class SolidWorksStatusTests(unittest.TestCase):
     def test_status_shape(self):
         status = server.get_solidworks_status(refresh=True)
         for key in ('available', 'installed', 'adapter', 'com_ready', 'version',
-                    'running', 'status', 'description', 'reason'):
+                    'running', 'status', 'description', 'reason', 'capabilities'):
             self.assertIn(key, status)
         self.assertIsInstance(status['available'], bool)
         self.assertIsInstance(status['installed'], bool)
         self.assertIsInstance(status['running'], bool)
         if not status['available']:
             self.assertTrue(status['reason'], 'unavailable status must explain why')
+
+    def test_status_reports_the_command_manifest(self):
+        manifest = server.get_solidworks_status(refresh=True)['capabilities']
+        self.assertTrue(manifest['available'], manifest)
+        self.assertEqual(manifest['kernel'], 'solidworks')
+        self.assertEqual(manifest['manifest_version'], 7)
+        self.assertGreaterEqual(manifest['command_count'], 18)
+        self.assertRegex(manifest['fingerprint'], r'^[0-9a-f]{16}$')
+        self.assertIn('cheap', manifest['tiers'])
 
     def test_status_is_cached(self):
         calls = []
@@ -193,3 +214,4 @@ class SessionBackendTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+

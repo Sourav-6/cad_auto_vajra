@@ -1,0 +1,305 @@
+/* Theme tokens, dark mode palette, keyframes, and base reset */
+
+:root {
+  color-scheme: light;
+  interpolate-size: allow-keywords;
+  --spotlight-color: rgba(232, 93, 74, 0.055);
+  --bg-surface-fade: rgba(255, 253, 249, 0);
+  --scroll-shadow-edge: rgba(15, 35, 71, 0.16);
+  /* Light Mode: Navy + Cream + Coral */
+  --bg-canvas: #F8F3EA;
+  --bg-surface: #FFFDF9;
+  --bg-subtle: #F3ECE0;
+  --bg-muted: #EAE1D2;
+
+  --border: #DFD5C5;
+  --border-strong: #C9BBA7;
+  --border-hover: #0F2347;
+
+  --header-bg: rgba(255, 253, 249, 0.90);
+  --session-bar-bg: rgba(248, 243, 234, 0.92);
+
+  --ink-primary: #0F2347;
+  --ink-secondary: #2B3F63;
+  --ink-muted: #5A6B86;
+  --ink-faint: #8996AA;
+
+  --brand-mark-bg: #0F2347;
+  --brand-mark-ink: #FFFDF9;
+  --brand-mark-shadow: 0 2px 8px rgba(15, 35, 71, 0.22);
+
+  --accent: #E85D4A;
+  --accent-top: #F26E5B;
+  --accent-hover: #D44734;
+  --accent-ink: #FFFDF9;
+  --accent-soft: rgba(232, 93, 74, 0.11);
+  --accent-border: rgba(232, 93, 74, 0.36);
+  --accent-glow: rgba(232, 93, 74, 0.24);
+
+  --ok-text: #15803D;
+  --ok-bg: #EEFBF3;
+  --ok-border: #B6ECC9;
+
+  --warn-text: #B45309;
+  --warn-bg: #FFF8E7;
+  --warn-border: #F6DC97;
+
+  --err-text: #C23321;
+  --err-bg: #FFF1EE;
+  --err-border: #F9C5BD;
+
+  --stage-bg: #F6EFE3;
+  --stage-dot: #CCBFAB;
+  --card-selected-bg: rgba(232, 93, 74, 0.06);
+  --thumb-bg: #FFFDF9;
+  --tab-hover-bg: rgba(15, 35, 71, 0.045);
+  --tab-active-bg: #FFFDF9;
+  --chip-active-bg: #0F2347;
+  --chip-active-ink: #FFFDF9;
+  --segment-hover-bg: rgba(255, 253, 249, 0.72);
+  --segment-active-shadow: 0 1px 3px rgba(15, 35, 71, 0.12), 0 0 0 1px rgba(15, 35, 71, 0.06);
+
+  --modal-backdrop: rgba(15, 35, 71, 0.48);
+  --modal-head-bg: #FFF5EA;
+  --modal-title-ink: #9A3412;
+
+  --hud-bg: rgba(15, 35, 71, 0.92);
+  --hud-ink: #FFFDF9;
+  --console-bg: #0A162D;
+  --console-bar-bg: #10203E;
+  --console-border: #1D3561;
+  --console-text: #F4EFE6;
+  --console-muted: #98A9C6;
+  --log-accent: #FF8F7D;
+
+  --radius-sm: 4px;
+  --radius-md: 5px;
+  --radius-lg: 7px;
+
+  --shadow-sm: 0 1px 2px rgba(15, 35, 71, 0.05);
+  --shadow-hover: 0 4px 12px -4px rgba(15, 35, 71, 0.14);
+  --shadow-card: 0 1px 2px rgba(15, 35, 71, 0.05), 0 0 0 1px rgba(15, 35, 71, 0.02);
+  --shadow-popover: 0 16px 36px -12px rgba(15, 35, 71, 0.26);
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --spotlight-color: rgba(132, 225, 25, 0.065);
+  --bg-surface-fade: rgba(10, 11, 14, 0);
+  --scroll-shadow-edge: rgba(255, 255, 255, 0.14);
+  /* Dark Mode: Midnight Black + Pure White + Lime Green */
+  --bg-canvas: #040406;
+  --bg-surface: #0A0B0E;
+  --bg-subtle: #111318;
+  --bg-muted: #181B22;
+
+  --border: #20232C;
+  --border-strong: #2E3340;
+  --border-hover: #84E119;
+
+  --header-bg: rgba(4, 4, 6, 0.90);
+  --session-bar-bg: rgba(10, 11, 14, 0.92);
+
+  --ink-primary: #FFFFFF;
+  --ink-secondary: #D4D7DF;
+  --ink-muted: #8E95A5;
+  --ink-faint: #5D6475;
+
+  --brand-mark-bg: #FFFFFF;
+  --brand-mark-ink: #040406;
+  --brand-mark-shadow: 0 2px 10px rgba(255, 255, 255, 0.14);
+
+  --accent: #84E119;
+  --accent-top: #98F02E;
+  --accent-hover: #73CA10;
+  --accent-ink: #040406;
+  --accent-soft: rgba(132, 225, 25, 0.13);
+  --accent-border: rgba(132, 225, 25, 0.42);
+  --accent-glow: rgba(132, 225, 25, 0.26);
+
+  --ok-text: #84E119;
+  --ok-bg: rgba(132, 225, 25, 0.12);
+  --ok-border: rgba(132, 225, 25, 0.34);
+
+  --warn-text: #FBBF24;
+  --warn-bg: rgba(251, 191, 36, 0.12);
+  --warn-border: rgba(251, 191, 36, 0.32);
+
+  --err-text: #FF5C5C;
+  --err-bg: rgba(255, 92, 92, 0.14);
+  --err-border: rgba(255, 92, 92, 0.32);
+
+  --stage-bg: #07080B;
+  --stage-dot: #20242E;
+  --card-selected-bg: rgba(132, 225, 25, 0.08);
+  --thumb-bg: #111318;
+  --tab-hover-bg: rgba(255, 255, 255, 0.05);
+  --tab-active-bg: #0A0B0E;
+  --chip-active-bg: #84E119;
+  --chip-active-ink: #040406;
+  --segment-hover-bg: rgba(255, 255, 255, 0.07);
+  --segment-active-shadow: 0 1px 3px rgba(0, 0, 0, 0.65), inset 0 0 0 1px rgba(132, 225, 25, 0.28);
+
+  --modal-backdrop: rgba(0, 0, 0, 0.78);
+  --modal-head-bg: rgba(251, 191, 36, 0.10);
+  --modal-title-ink: #FDE047;
+
+  --hud-bg: rgba(10, 11, 14, 0.94);
+  --hud-ink: #FFFFFF;
+  --console-bg: #040406;
+  --console-bar-bg: #0B0C10;
+  --console-border: #1D212B;
+  --console-text: #FFFFFF;
+  --console-muted: #8E95A5;
+  --log-accent: #A3F53D;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --shadow-hover: 0 6px 16px -4px rgba(0, 0, 0, 0.72);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.03);
+  --shadow-popover: 0 20px 44px -10px rgba(0, 0, 0, 0.90);
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes panelFadeIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes popIn {
+  from { opacity: 0; transform: translateY(-6px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes uiRippleExpand {
+  0% { transform: translate(-50%, -50%) scale(0.08); opacity: 0.34; }
+  55% { opacity: 0.16; }
+  100% { transform: translate(-50%, -50%) scale(1); opacity: 0; }
+}
+
+/* Kowalski Motion Discipline: crisp damped settle under 220ms, zero wobble */
+@keyframes soothingClickSettle {
+  0% { transform: scale(0.968); }
+  100% { transform: scale(1); }
+}
+
+@keyframes toggleSquash {
+  0% { transform: scaleX(1.10) scaleY(0.87); }
+  48% { transform: scaleX(0.955) scaleY(1.045); }
+  100% { transform: scale(1, 1); }
+}
+
+@keyframes themeGlyphBloom {
+  0% { transform: rotate(-60deg) scale(0.75); opacity: 0.5; }
+  100% { transform: rotate(0deg) scale(1); opacity: 1; }
+}
+
+@keyframes skeletonShimmer {
+  0% { background-position: 100% 50%; }
+  100% { background-position: -100% 50%; }
+}
+
+@keyframes handoffReveal {
+  0% { opacity: 0; transform: translateY(4px) scale(0.992); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.skel {
+  display: block;
+  border-radius: 5px;
+  background: linear-gradient(90deg, var(--bg-muted) 20%, var(--bg-surface) 48%, var(--bg-muted) 78%);
+  background-size: 240% 100%;
+  animation: skeletonShimmer 1.25s linear infinite;
+}
+
+.is-handoff-in {
+  animation: handoffReveal 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ui-ripple {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 0;
+  background: radial-gradient(circle, var(--ripple-color, rgba(255, 255, 255, 0.36)) 0%, transparent 72%);
+  animation: uiRippleExpand 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.is-clicked {
+  animation: soothingClickSettle 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.is-toggle-squash {
+  animation: toggleSquash 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: center;
+}
+
+.is-toggle-squash > svg {
+  transform: scale(1.08);
+  transition: transform 220ms cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+
+.theme-glyph-animate {
+  animation: themeGlyphBloom 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.viewport-panes {
+  view-transition-name: viewport-panes;
+}
+
+::view-transition-group(viewport-panes) {
+  animation-duration: 210ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 150ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-ripple, .is-clicked, .is-toggle-squash, .theme-glyph-animate,
+  .skel, .is-handoff-in,
+  .seg-glide-pill, .tab-glide-bar, .session-glide-bar,
+  .console-filter-pill, .preset-glide-pill,
+  .verify-switch-thumb, .verify-switch-track,
+  .search-expand, .search-expand-input, .model-combobox,
+  .attachment-card, .toast-item, .metric-cell, .kv-box, .chip-btn,
+  .model-picker-popover, .model-picker-item, .model-picker-chevron {
+    animation: none !important;
+    transition: none !important;
+    rotate: none !important;
+  }
+  .btn-magnetic {
+    translate: none !important;
+    transition: none !important;
+  }
+  .btn-magnetic > * {
+    translate: none !important;
+    transition: none !important;
+  }
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}
+
+body {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}

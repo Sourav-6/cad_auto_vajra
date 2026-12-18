@@ -37,7 +37,7 @@ During a build the workbench metrics strip updates as the model progresses: the 
 
 The **Engine** selector offers three build modes:
 
-- **Blueprint** — the deterministic local synthesizer (`scripts/cad_synthesizer.py`), no model quota.
+- **Blueprint** — the deterministic local synthesizer (`scripts/blueprint/cad_synthesizer.py`), no model quota.
 - **Codex ACP** — the `codex-acp` agent driving the SolidCraft MCP server.
 - **API** — any OpenAI-compatible Chat Completions endpoint driving the SolidCraft MCP server through tool calling. The agent reads the drawing evidence, builds with `batch`, verifies with `measure`, and streams logs, metrics, and usage over SSE exactly like the Codex engine.
 
@@ -64,6 +64,82 @@ python frontend/server.py
 | `API_PARTIAL_SAVE` | `1` | Snapshot `partial.sc` after each batch so a stop is resumable |
 
 The key is never written to `session.json`, `checkpoint.json`, browser storage, or logs.
+
+## CAD kernels
+
+The **Kernel** selector chooses which CAD kernel receives the agent's tool calls. Both
+kernels expose the same MCP tool names and `measure` result shape, so the engine, bridges,
+SSE stream, metrics, checkpoints, resume, stop, and validation behave identically regardless
+of kernel. SolidCraft remains the default; any request without a kernel behaves exactly as
+before.
+
+| Kernel | Backend | Artifacts | Prerequisites |
+| --- | --- | --- | --- |
+| `solidcraft` (default) | `solidcraft-cli mcp` (stdio) | `.sc` + `.step` | SolidCraft CLI installed at `C:\Program Files\SolidCraft\solidcraft-cli.exe` or on `PATH` |
+| `solidworks` | `python scripts/solidworks/solidworks_mcp_server.py --mcp` (stdio) | `.sldprt` + `.step` | SolidWorks 2026 installed and registered; `pywin32`/`win32com` importable; interactive desktop (SolidWorks cannot run headless) |
+
+### SolidWorks prerequisites
+
+- SolidWorks 2026 (target version; other versions are best-effort).
+- `pywin32` (`pip install pywin32`) so `win32com.client` can reach the SolidWorks COM API.
+- An interactive desktop session — SolidWorks requires a visible desktop and cannot run as a
+  headless service or in a CI worker without a desktop.
+- A part template accessible to the adapter (the smoke script probes template paths with
+  `--probe`).
+
+### Kernel selection
+
+Set the default kernel with the `CAD_BACKEND` environment variable before starting the server:
+
+```powershell
+$env:CAD_BACKEND = "solidworks"   # or "solidcraft" (default)
+python frontend/server.py
+```
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CAD_BACKEND` | `solidcraft` | Default kernel for new sessions; per-session override is available in the UI |
+
+For SolidWorks adapter diagnostics (no secrets), you can also set:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `SOLIDWORKS_MCP_LOG` | empty | Optional path for SolidWorks MCP lifecycle log lines (connect/new/open/close). Useful when debugging adapter startup on a SolidWorks machine. |
+
+The UI's Kernel segmented control overrides the default for a given build/session. Selecting
+`kernel=solidworks` on a machine without SolidWorks gives a clear log message and a 503
+response, not a crash.
+
+### SolidWorks smoke runbook (requires a SolidWorks desktop)
+
+On a machine with SolidWorks 2026 + `pywin32`, probe the adapter and run the fake-safe smoke cases:
+
+```powershell
+python scripts/solidworks/smoke_solidworks.py --probe
+python scripts/solidworks/smoke_solidworks.py --case box
+python scripts/solidworks/smoke_solidworks.py --case wave-a
+python scripts/solidworks/smoke_solidworks.py --case wave-b
+# full plate case (may hit the known dimension COM hang on some machines)
+python scripts/solidworks/smoke_solidworks.py --case all --output-dir output/smoke_solidworks
+```
+
+Exit codes: `0` pass, `2` SolidWorks/pywin32 unavailable, `1` geometry/assertion failure. A JSON report is written next to artifacts.
+
+### Known limits
+
+- SolidWorks cannot run headless; builds require a live desktop session on a machine with
+  SolidWorks installed.
+- Freeform (`form.surface`, `form.prototype.*`) is unsupported by design and always surfaces
+  as `review_required`; it is never approximated.
+- Surfaces (when the M3.5 wave lands) are reported in a separate `surfaces` list and are never
+  counted as closed solid bodies.
+- Assemblies (`.sldasm`) are scheduled for M4, not v1.
+- Real SolidWorks 2026 smoke verified (34.4.1): `--case all`, wave-a, and wave-b pass
+  (`output/smoke_sw_verify_*`).
+- Best-effort commands (W1c3 sketch offset/project/trim/fillet/chamfer, W2b Hole Wizard
+  countersink/shell/draft, W3 sweep/loft/rib) still need real-SW signature verification;
+  emboss, offset/replace/split face, and curves/splines are not implemented yet.
+- Notebooks, headless CI, and cloud/3DEXPERIENCE/4D PDM integration are out of scope for v1.
 
 ## Verify
 
