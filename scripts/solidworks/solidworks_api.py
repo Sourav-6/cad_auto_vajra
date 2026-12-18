@@ -876,11 +876,21 @@ class SolidWorksDocument:
                       z_mm: float = 0.0) -> str:
         """Add a component from a part file to the assembly."""
         target = str(Path(path))
-        try:
-            comp = self.doc.AddComponent4(target, config, mm_to_m(x_mm), mm_to_m(y_mm),
-                                         mm_to_m(z_mm))
-        except Exception as exc:
-            raise SolidWorksError(f"SolidWorks could not add component {target!r}: {exc}") from exc
+        comp = None
+        # Prefer AddComponent5 (config-aware) when available, fall back to AddComponent4.
+        add5 = getattr(self.doc, "AddComponent5", None)
+        if add5 is not None:
+            try:
+                comp = add5(target, 0, "", False, config,
+                            mm_to_m(x_mm), mm_to_m(y_mm), mm_to_m(z_mm))
+            except Exception:
+                comp = None
+        if comp is None:
+            try:
+                comp = self.doc.AddComponent4(target, config, mm_to_m(x_mm), mm_to_m(y_mm),
+                                             mm_to_m(z_mm))
+            except Exception as exc:
+                raise SolidWorksError(f"SolidWorks could not add component {target!r}: {exc}") from exc
         if comp is None:
             raise SolidWorksError(f"SolidWorks could not add component {target!r}")
         try:
