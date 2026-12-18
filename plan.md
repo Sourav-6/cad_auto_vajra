@@ -513,11 +513,10 @@ volume within 2% of the reference; review-required path exercised (freeform).
 Acceptance: a benchmark surface part knits to a closed solid and measures within 2% of the
 reference; a surface-only body reports area, not volume, and validation passes with it flagged.
 
-Checkpoint 2026-12-18.12 (this round): M3.5 was re-read and re-edited here after the suite
-passed. Best-effort attempt to progress did not unblock it: surface handlers still need live Solid
-Works COM from this session. No usable surface command was added; surface commands still return
-`review_required`. Suite is 216 tests, OK. Latest pass included wave-a 23,485.0 mm³, box 23,166.9
-mm³ and wave-b 38,038.2 mm³.
+Checkpoint 2026-12-18.13 (this round): M3.5 stays blocked here. Best-effort attempt to
+progress did not unblock surface handlers; live SolidWorks COM is still needed from this session.
+No usable surface command was added; surface commands still return `review_required`. Suite is 216
+tests, OK. Latest pass included wave-a 23,485.0 mm³, box 23,166.9 mm³ and wave-b 38,038.2 mm³.
 ### M4 — Assemblies and editing
 
 Gate: D3 (assemblies are needed) and D2 (`.sldasm` artifact) confirmed.
