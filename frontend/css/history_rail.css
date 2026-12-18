@@ -918,6 +918,12 @@
   border-bottom-left-radius: 3px;
 }
 
+.rail-toggle-pill:hover,
+.rail-icon-btn:hover {
+  border-color: var(--border-hover);
+  transform: translateY(-0.5px);
+}
+
 .chat-row-ai.is-doubt .chat-bubble { border-left-color: var(--warn-text); }
 .chat-row-ai.is-ok .chat-bubble { border-left-color: var(--ok-text); }
 .chat-row-ai.is-err .chat-bubble { border-left-color: var(--err-text); }
@@ -947,6 +953,21 @@
   border-color: var(--warn-border);
   background: var(--warn-bg);
   color: var(--warn-text);
+}
+
+.chat-row-user.is-chat-enter .chat-bubble {
+  transform-origin: bottom right;
+  animation: chatMsgInUser 240ms var(--ease-spring-soft) var(--chat-enter-delay, 0ms) both;
+}
+
+.chat-row-ai.is-chat-enter .chat-bubble {
+  transform-origin: bottom left;
+  animation: chatMsgInAi 240ms var(--ease-spring-soft) var(--chat-enter-delay, 0ms) both;
+}
+
+.chat-row-milestone.is-chat-enter .chat-milestone-pill {
+  transform-origin: center;
+  animation: chatMilestoneIn 220ms var(--ease-spring-soft) var(--chat-enter-delay, 0ms) both;
 }
 
 .chat-sender-row {
@@ -1273,6 +1294,8 @@
   .chat-composer,
   .chat-locked-bar,
   .chat-row,
+  .chat-row .chat-bubble,
+  .chat-row .chat-milestone-pill,
   .chat-row.is-active-doubt.is-just-arrived .chat-bubble,
   #historyRailTitleText.is-swapping,
   main {

@@ -11,6 +11,8 @@ const RAIL_WIDTH_KEY = 'solidflow.layout.history_w';
 let _spotlightDoubtTimer = null;
 let _focusChatTimer = null;
 let _composerUnlockTimer = null;
+const _seenChatEventIds = new Set();
+let _seenChatSessionKey = '';
 
 const CHAT_META = {
   build_started: { role: 'user', label: 'Specification Prompt', cls: 'is-prompt' },
@@ -257,20 +259,24 @@ export function revealActiveDoubtInChat({ focusInput = false, pulse = false } = 
     _composerUnlockTimer = setTimeout(() => composerEl.classList.remove('is-unlocking'), 750);
   }
   clearTimeout(_focusChatTimer);
+  const tryFocusChatInput = () => {
+    const chatIn = document.getElementById('railChatInput');
+    const activeEl = document.activeElement;
+    const editingInline = activeEl && activeEl.classList && activeEl.classList.contains('clarify-table-input');
+    if (chatIn && !chatIn.disabled && !chatIn.readOnly && state.historyRailOpen && !state.historyAnalyticsOpen && !editingInline) {
+      chatIn.focus({ preventScroll: true });
+    }
+  };
   if (focusInput && isClarificationActiveForRail() && state.historyRailOpen && !state.historyAnalyticsOpen) {
-    _focusChatTimer = setTimeout(() => {
-      const chatIn = document.getElementById('railChatInput');
-      const activeEl = document.activeElement;
-      const editingInline = activeEl && activeEl.classList && activeEl.classList.contains('clarify-table-input');
-      if (chatIn && !chatIn.disabled && !chatIn.readOnly && state.historyRailOpen && !state.historyAnalyticsOpen && !editingInline) {
-        chatIn.focus({ preventScroll: true });
-      }
-    }, 220);
+    tryFocusChatInput();
+    _focusChatTimer = setTimeout(tryFocusChatInput, 260);
   }
 }
 
 export function clearHistoryRail() {
   ++state._historySeq;
+  _seenChatEventIds.clear();
+  _seenChatSessionKey = '';
   state.historyJobId = null;
   state.historySessionPrompt = '';
   state.historyEvents = [];
@@ -918,6 +924,23 @@ export function renderHistoryTimeline(events, filter = state.historyFilter) {
   }
 
   listEl.innerHTML = '';
+  const scopeKey = `${state.historyJobId || state.activeSessionId || 'none'}::${f}`;
+  const isNewScope = scopeKey !== _seenChatSessionKey;
+  if (isNewScope) {
+    _seenChatEventIds.clear();
+    _seenChatSessionKey = scopeKey;
+  }
+  const animateWindowStart = Math.max(0, filtered.length - 6);
+  let enterStaggerIdx = 0;
+  const tagChatEntrance = (el, key, rowIndex) => {
+    if (!key || _seenChatEventIds.has(key)) return;
+    _seenChatEventIds.add(key);
+    if (isNewScope && rowIndex < animateWindowStart) return;
+    el.classList.add('is-chat-enter');
+    if (isNewScope) {
+      el.style.setProperty('--chat-enter-delay', `${Math.min(enterStaggerIdx++, 5) * 28}ms`);
+    }
+  };
   const lastClarifyIdx = filtered.reduce((acc, ev, idx) => (ev.kind === 'clarification_requested' ? idx : acc), -1);
 
   filtered.forEach((ev, idx) => {
@@ -930,12 +953,14 @@ export function renderHistoryTimeline(events, filter = state.historyFilter) {
     const tokVal = u.total_tokens;
     const bodyText = (ev.response_text || ev.doubt_text || ev.summary || '').trim();
     const isEmptyBuildStart = ev.kind === 'build_started' && !bodyText;
+    const rowAnimKey = ev.id ? String(ev.id) : `${ev.kind || 'ev'}_${idx}`;
 
     // 1. Centered Milestone / Checkpoint pills (plus prompt-less build starts)
     if (chatMeta.role === 'milestone' || isEmptyBuildStart) {
       const row = document.createElement('div');
       row.className = 'chat-row chat-row-milestone';
       row.dataset.eventId = ev.id || '';
+      tagChatEntrance(row, rowAnimKey, idx);
       const pill = document.createElement('div');
       const mCls = ev.kind === 'checkpoint_saved' ? 'is-ok' : (ev.status === 'warning' ? 'is-warn' : '');
       pill.className = `chat-milestone-pill ${mCls}`.trim();
@@ -963,6 +988,7 @@ export function renderHistoryTimeline(events, filter = state.historyFilter) {
     const roleCls = chatMeta.role === 'user' ? 'chat-row-user' : `chat-row-ai ${chatMeta.cls}`;
     row.className = `chat-row ${roleCls}`;
     row.dataset.eventId = ev.id || '';
+    tagChatEntrance(row, rowAnimKey, idx);
 
     const bubble = document.createElement('div');
     bubble.className = 'chat-bubble';
@@ -1342,9 +1368,12 @@ export function initHistoryRail() {
         state.historyJobId = payload.jobId;
       }
       renderHistoryTimeline(state.historyEvents, state.historyFilter);
+      if (isBuildDoubt && !state.historyAnalyticsOpen) {
+        requestAnimationFrame(() => revealActiveDoubtInChat({ focusInput: true, pulse: justArrived }));
+      }
       loadSessionHistory(payload.jobId, { quiet: true }).then(() => {
         if (!state.historyAnalyticsOpen) {
-          requestAnimationFrame(() => revealActiveDoubtInChat({ focusInput: isBuildDoubt, pulse: justArrived }));
+          requestAnimationFrame(() => revealActiveDoubtInChat({ focusInput: isBuildDoubt, pulse: false }));
         }
       });
     } else {
