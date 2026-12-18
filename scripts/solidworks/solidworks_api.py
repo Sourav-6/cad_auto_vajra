@@ -3683,6 +3683,48 @@ class SolidWorksDocument:
         self._features.append(str(name))
         return {"feature": str(name)}
 
+    def surface_ruled(self, edge: Any, length_mm: float = 10.0, ruled_type: int = 0,
+                      flip_pull: bool = False, flip_dir: bool = False,
+                      trim_and_sew: bool = False, angle_deg: float = 0.0,
+                      x: float = 0.0, y: float = 0.0, z: float = 0.0,
+                      name: str = "Surface-Ruled") -> Dict[str, Any]:
+        """Create a ruled surface from an edge (best-effort COM call)."""
+        self.clear_selection()
+        try:
+            if isinstance(edge, str):
+                self.ext.SelectByID2(str(edge), "EDGE", 0, 0, 0, False, 0, None, 0)
+            else:
+                raise SolidWorksError(f"unsupported ruled-surface edge type: {type(edge).__name__}")
+        except Exception as exc:
+            raise SolidWorksError(f"cannot select edge for ruled surface: {exc}") from exc
+        import math
+        fn = getattr(self.fm, "InsertRuledSurfaceFromEdge", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks ruled surface is not available on this build "
+                "(InsertRuledSurfaceFromEdge missing)"
+            )
+        feat = None
+        try:
+            feat = fn(int(ruled_type), mm_to_m(float(length_mm)), bool(flip_pull),
+                      bool(flip_dir), bool(trim_and_sew), float(angle_deg),
+                      False, float(x), float(y), float(z))
+        except Exception:
+            feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError("SolidWorks could not create the ruled surface")
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "length_mm": float(length_mm)}
+
     def hole(self, plane: str, offset_mm: float, points: Sequence[Sequence[float]],
              diameter_mm: float, hole_type: str = "simple",
              depth_mm: Optional[float] = None, through_all: bool = False,

@@ -30,7 +30,7 @@ from solidworks_api import (
 KERNEL = "solidworks"
 
 #: Bumped whenever a command's parameters, tiers or semantics change.
-MANIFEST_VERSION = 13
+MANIFEST_VERSION = 14
 
 
 class CommandError(SolidWorksError):
@@ -327,7 +327,6 @@ _UNSUPPORTED: Dict[str, str] = {
     "surface.offset": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.extend": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.trim": "surfaces are gated on D11/D12 and scheduled for M3.5",
-    "surface.ruled": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.fillet": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.stitch": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.thicken": "surfaces are gated on D11/D12 and scheduled for M3.5",
@@ -2255,5 +2254,31 @@ def _surface_untrim(context: CommandContext, params: Dict[str, Any]) -> Dict[str
         distance_mm=distance,
         merge=bool(params.get("merge", True)),
         name=context.feature_name(params.get("name"), "Surface-Untrim"),
+    )
+    return result
+
+
+# --- M3.5 surface ruled (best-effort: COM call; needs a SolidWorks machine) ---
+
+@command("surface.ruled", "medium",
+         "Create a ruled surface from an edge (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"edge": "edge id or name", "length": "mm|expression (default 10)",
+                 "type": "int (default 0)", "flip_pull": "bool (default false)",
+                 "flip_dir": "bool (default false)", "trim_and_sew": "bool (default false)",
+                 "angle": "deg|expression (default 0)", "name": "str (optional)"},
+         required=("edge",),
+         needs=("body",))
+def _surface_ruled(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    edge = _required(params, "edge")
+    length = context.length(params.get("length", 10.0), "length")
+    result = context.modeller.surface_ruled(
+        edge=edge,
+        length_mm=length,
+        ruled_type=int(params.get("type", 0)),
+        flip_pull=bool(params.get("flip_pull", False)),
+        flip_dir=bool(params.get("flip_dir", False)),
+        trim_and_sew=bool(params.get("trim_and_sew", False)),
+        angle_deg=context.angle(params.get("angle", 0.0), "angle"),
+        name=context.feature_name(params.get("name"), "Surface-Ruled"),
     )
     return result
