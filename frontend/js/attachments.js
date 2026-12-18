@@ -1,4 +1,4 @@
-import { state } from './state.js';
+import { state, studioActions } from './state.js';
 import { appendLog, copyTextToClipboard, showToast, syncPresetGlide, triggerHandoffReveal } from './feedback.js';
 import { clearAllCommittedScales, hidePdfCrispTile, loadPreviewImageWithHandoff, maybeUpgradePdfPreview, resetZoom, schedulePdfCrispRender, updateMinimap } from './viewport.js';
 
@@ -219,11 +219,18 @@ export async function fetchBlueprintAnalysis(filename) {
   if (skeleton) skeleton.style.display = 'flex';
 
   try {
-    const resp = await fetch(`/api/analyze?filename=${encodeURIComponent(filename)}`);
+    const activeJobId = state.activeSessionId || state.pendingSessionId || '';
+    const analyzeUrl = activeJobId
+      ? `/api/analyze?filename=${encodeURIComponent(filename)}&job_id=${encodeURIComponent(activeJobId)}`
+      : `/api/analyze?filename=${encodeURIComponent(filename)}`;
+    const resp = await fetch(analyzeUrl);
     const data = await resp.json();
     if (seq !== state._analysisSeq) return;
     if (skeleton) skeleton.style.display = 'none';
     if (data && data.ok) {
+      if (activeJobId && data.target_vol) {
+        studioActions.refreshHistoryRail?.(activeJobId, { quiet: true });
+      }
       card.style.display = 'flex';
       if (empty) empty.style.display = 'none';
       triggerHandoffReveal(card);

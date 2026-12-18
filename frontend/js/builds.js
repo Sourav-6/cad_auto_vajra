@@ -197,6 +197,7 @@ export function triggerBuild(resumeJobId = null) {
               state.pendingSessionId = '';
             }
             noteLiveSession(data.job_id, data.resumed ? 'resumed' : 'starting');
+            studioActions.refreshHistoryRail?.(data.job_id, { quiet: true });
           }
         } else if (data.type === 'checkpoint') {
           if (data.job_id) state.lastResumableJobId = data.job_id;
@@ -223,6 +224,7 @@ export function triggerBuild(resumeJobId = null) {
           logValidation(data);
           setPipelineStage(3, data.ok ? 'is-done' : 'is-warn');
           renderVerificationDialog(data);
+          studioActions.refreshHistoryRail?.(state.lastResumableJobId || state.activeSessionId, { quiet: true });
         } else if (data.type === 'complete') {
           state.pendingSessionName = '';
           state.pendingSessionId = '';
@@ -531,6 +533,7 @@ export async function fallbackDirectBuild() {
         data.ok === false ? (reviewRequired ? 'review_required' : 'failed') : (reviewRequired ? 'review_required' : 'completed'),
         Boolean(data.resumable || reviewRequired)
       );
+      studioActions.refreshHistoryRail?.(resolvedJobId, { quiet: true });
     }
     appendLogLink('[EVIDENCE]', data.evidence_url);
     appendLogLink('[VALIDATION]', data.validation_url);

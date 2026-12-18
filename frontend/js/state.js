@@ -93,6 +93,13 @@ export const state = {
   lastStagePointer: { clientX: 0, clientY: 0, uv: 'U 0.00  V 0.00' },
   _toastItems: [],
   _modelPickerState: { open: false, kind: null, anchor: null, hiIndex: -1, filterActive: false },
+  historyJobId: null,
+  historyEvents: [],
+  historyAnalytics: null,
+  historyFilter: 'all',
+  historyRailOpen: true,
+  historyLoading: false,
+  _historySeq: 0,
 };
 
 export function readStoredSessionIds() {

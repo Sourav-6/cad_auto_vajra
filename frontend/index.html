@@ -22,6 +22,7 @@
   <link rel="stylesheet" href="./css/layout.css">
   <link rel="stylesheet" href="./css/viewport.css">
   <link rel="stylesheet" href="./css/components.css">
+  <link rel="stylesheet" href="./css/history_rail.css">
 </head>
 <body>
 
@@ -71,6 +72,14 @@
             </div>
           </div>
         </div>
+        <button type="button" class="btn btn-sm btn-magnetic" id="btnHistoryRailToggle" onclick="toggleHistoryRail()" title="Toggle Clarification History & Measurement Analytics (Alt+H)" aria-pressed="true" aria-controls="historyRail">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="3" width="18" height="18" rx="2"/>
+            <line x1="15" y1="3" x2="15" y2="21"/>
+          </svg>
+          <span id="historyRailToggleLabel">Log &amp; Metrics</span>
+          <span class="rail-head-badge" id="historyRailHeaderBadge">0</span>
+        </button>
         <button type="button" class="btn btn-sm cmdk-trigger btn-magnetic" id="btnCmdPalette" onclick="openCommandPalette()" title="Open Command Palette (Ctrl+K)">
           <span>Commands</span>
           <span class="kbd-chip">Ctrl+K</span>
@@ -771,6 +780,51 @@
       </section>
 
     </div>
+
+    <div class="col-splitter right-col-splitter" id="rightColSplitter" role="separator" aria-orientation="vertical" title="Drag to resize history panel · Double-click to reset"></div>
+
+    <aside class="history-rail" id="historyRail" aria-label="Clarification History and Measurement Analytics">
+      <section class="surface-card history-rail-card">
+        <div class="history-rail-head">
+          <div class="history-rail-title-wrap">
+            <div class="history-rail-title">
+              <span>Clarifications &amp; Analytics</span>
+              <span class="rail-head-badge" id="historyRailCountBadge">0</span>
+            </div>
+            <div class="history-rail-sub" id="historyRailSessionTitle">No active session selected</div>
+          </div>
+          <div class="history-rail-head-actions">
+            <button type="button" class="btn btn-sm btn-ghost" style="padding:3px 7px; font-size:10.5px;" onclick="loadSessionHistory()" title="Refresh session history & analytics">Refresh</button>
+            <button type="button" class="btn btn-sm btn-ghost" style="padding:3px 7px; font-size:10.5px;" onclick="toggleHistoryRail(false)" title="Collapse right rail (Alt+H)" aria-label="Collapse right rail">×</button>
+          </div>
+        </div>
+
+        <div class="history-rail-scroll scroll-shadow-y" id="historyRailScroll">
+          <div class="rail-section" id="railAnalyticsSection">
+            <div class="rail-section-head">
+              <span class="rail-section-label">Measurements &amp; Analytics</span>
+              <span class="rail-entry-status" id="railAnalyticsStatus" style="font-size:10.5px; color:var(--ink-muted);">—</span>
+            </div>
+            <div id="railAnalyticsBody"></div>
+          </div>
+
+          <div class="rail-divider"></div>
+
+          <div class="rail-section" id="railTimelineSection">
+            <div class="rail-section-head">
+              <span class="rail-section-label">Interaction &amp; Clarification Log</span>
+            </div>
+            <div class="history-filter-pills" id="historyFilterPills" role="group" aria-label="Filter history events">
+              <button type="button" class="history-filter-btn active" data-hfilter="all" onclick="setHistoryFilter('all', this)">All</button>
+              <button type="button" class="history-filter-btn" data-hfilter="doubts" onclick="setHistoryFilter('doubts', this)">Doubts</button>
+              <button type="button" class="history-filter-btn" data-hfilter="responses" onclick="setHistoryFilter('responses', this)">Responses</button>
+              <button type="button" class="history-filter-btn" data-hfilter="builds" onclick="setHistoryFilter('builds', this)">Builds</button>
+            </div>
+            <div class="history-timeline" id="historyTimelineList"></div>
+          </div>
+        </div>
+      </section>
+    </aside>
   </main>
 
   <div class="cmdk-backdrop" id="cmdPalette" role="dialog" aria-modal="true" aria-label="Command Palette">

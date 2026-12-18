@@ -24,9 +24,11 @@ export function initResizableLayout() {
   const root = document.documentElement;
   try {
     const sw = localStorage.getItem('solidflow.layout.sidebar_w');
+    const hw = localStorage.getItem('solidflow.layout.history_w');
     const vh = localStorage.getItem('solidflow.layout.viewport_h');
     const ch = localStorage.getItem('solidflow.layout.console_h');
     if (sw) root.style.setProperty('--sidebar-w', `${Math.min(560, Math.max(270, Number(sw)))}px`);
+    if (hw) root.style.setProperty('--history-rail-w', `${Math.min(520, Math.max(260, Number(hw)))}px`);
     if (vh) root.style.setProperty('--viewport-h', `${Math.min(820, Math.max(260, Number(vh)))}px`);
     if (ch) root.style.setProperty('--console-h', `${Math.min(500, Math.max(80, Number(ch)))}px`);
   } catch (e) {}
@@ -59,6 +61,18 @@ export function initResizableLayout() {
   }, () => {
     root.style.setProperty('--sidebar-w', '360px');
     try { localStorage.removeItem('solidflow.layout.sidebar_w'); } catch (e) {}
+  });
+
+  const rightCol = document.getElementById('rightColSplitter');
+  bindDrag(rightCol, (mv) => {
+    const mainRect = document.querySelector('main')?.getBoundingClientRect();
+    if (!mainRect) return;
+    const w = Math.round(Math.min(520, Math.max(260, mainRect.right - mv.clientX - 24)));
+    root.style.setProperty('--history-rail-w', `${w}px`);
+    try { localStorage.setItem('solidflow.layout.history_w', String(w)); } catch (e) {}
+  }, () => {
+    root.style.setProperty('--history-rail-w', '340px');
+    try { localStorage.removeItem('solidflow.layout.history_w'); } catch (e) {}
   });
 
   const vSplit = document.getElementById('viewportSplitter');
@@ -110,6 +124,7 @@ export function getCommandPaletteItems() {
     { group: 'Console', label: 'Filter Console -> Warnings & Errors', run: () => setConsoleFilter('warn') },
     { group: 'Console', label: 'Filter Console -> All Logs', run: () => setConsoleFilter('all') },
     { group: 'Console', label: 'Toggle Console Collapse', run: () => toggleConsoleCollapse() },
+    { group: 'History', label: 'Toggle Clarification History & Analytics Rail', kbd: 'Alt+H', run: () => studioActions.toggleHistoryRail?.() },
     { group: 'Files', label: 'Open Output Folder', run: () => openOutputDirectory() },
   ];
   const approveBtn = document.getElementById('btnApproveReview');
@@ -237,6 +252,11 @@ export function initCommandPaletteAndHotkeys() {
       } else if (!state.activeBuildId) {
         triggerBuild();
       }
+      return;
+    }
+    if (event.altKey && event.key.toLowerCase() === 'h' && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      studioActions.toggleHistoryRail?.();
       return;
     }
     if (event.key === 'Escape') {
