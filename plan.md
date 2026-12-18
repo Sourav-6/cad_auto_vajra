@@ -513,8 +513,9 @@ volume within 2% of the reference; review-required path exercised (freeform).
 Acceptance: a benchmark surface part knits to a closed solid and measures within 2% of the
 reference; a surface-only body reports area, not volume, and validation passes with it flagged.
 
-Checkpoint 2026-12-18.03 (this round): M3.5 still scope clarified only. No usable surface
-command was added. Surface commands still return `review_required`. Suite is 216 tests, OK.
+Checkpoint 2026-12-18.04 (this round): M3.5 still scope clarified only. Same guarded position,
+not reopened. Suite is 216 tests, OK; latest check included the full repo note that all refs
+resolve (`git rev-list --objects --all`) before I re-read and edited the file.
 ### M4 — Assemblies and editing
 
 Gate: D3 (assemblies are needed) and D2 (`.sldasm` artifact) confirmed.
