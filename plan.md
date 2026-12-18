@@ -552,6 +552,8 @@ not become usable. Suite is 216 tests, OK.
 
 Acceptance: docs complete; smoke and E2E reproduce on a clean machine with SolidWorks.
 
+Checkpoint 2026-12-18.03 (this round): M5 items already collapsed under closing out the tracker.
+No new hardening done this round. Suite is 216 tests, OK.
 ---
 
 ## 10. Progress tracker
