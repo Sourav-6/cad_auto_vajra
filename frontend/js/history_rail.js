@@ -140,7 +140,17 @@ export function applyAnalyticsPanelState() {
   if (chatPane) chatPane.hidden = on;
   if (analyticsPane) analyticsPane.hidden = !on;
   if (analyticsBtn) analyticsBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
-  if (titleText) titleText.textContent = on ? 'Verification & Analytics' : 'Session Chat';
+  if (titleText) {
+    const nextTitle = on ? 'Verification & Analytics' : 'Session Chat';
+    if (titleText.textContent !== nextTitle) {
+      titleText.textContent = nextTitle;
+      titleText.classList.remove('is-swapping');
+      void titleText.offsetWidth;
+      titleText.classList.add('is-swapping');
+      clearTimeout(titleText._swapTimer);
+      titleText._swapTimer = setTimeout(() => titleText.classList.remove('is-swapping'), 250);
+    }
+  }
 }
 
 export function applyRailWidthState() {
@@ -326,7 +336,8 @@ export function syncChatComposerState() {
   if (lockedEl) {
     lockedEl.hidden = activeClarify;
     lockedEl.classList.toggle('is-building', isBuilding);
-    const lockMsg = lockedEl.querySelector('span:last-child, span');
+    const lockMsg = document.getElementById('chatLockedBannerText')
+      || Array.from(lockedEl.querySelectorAll ? lockedEl.querySelectorAll('span') : []).find(s => !s.classList?.contains('chat-lock-dot'));
     if (lockMsg) {
       lockMsg.textContent = isBuilding
         ? 'Build in progress · Reply input unlocks automatically if a doubt appears.'
@@ -1344,7 +1355,12 @@ export function initHistoryRail() {
     }
   };
 
+  const mainEl = document.querySelector('main');
+  if (mainEl) mainEl.classList.add('is-hydrating');
   applyHistoryRailState();
+  if (mainEl) {
+    requestAnimationFrame(() => requestAnimationFrame(() => mainEl.classList.remove('is-hydrating')));
+  }
   updateRailCounts();
   renderMeasurementsAnalytics(null, null);
   renderIdentifiedMeasurementsTable([]);

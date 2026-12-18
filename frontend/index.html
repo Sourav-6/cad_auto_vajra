@@ -808,8 +808,10 @@
           </div>
         </div>
 
-        <!-- Primary Minimal View: Conversational Chat & Checkpoints Timeline -->
-        <div class="rail-pane" id="railChatPane">
+        <!-- Smooth cross-morphing stage between Session Chat & Analytics Dashboard -->
+        <div class="rail-pane-stage">
+          <!-- Primary Minimal View: Conversational Chat & Checkpoints Timeline -->
+          <div class="rail-pane" id="railChatPane">
           <div class="chat-filter-bar">
             <div class="history-filter-pills" id="historyFilterPills" role="group" aria-label="Filter timeline">
               <button type="button" class="history-filter-btn active" data-hfilter="all" onclick="setHistoryFilter('all', this)">All</button>
@@ -826,24 +828,27 @@
             <button type="button" class="chat-jump-btn" id="btnChatJumpLatest" onclick="scrollChatToLatest()" hidden>↓ Latest</button>
           </div>
 
-          <div class="chat-locked-bar" id="chatLockedBanner">
-            <span>No active doubt · Reply input unlocks when a clarification doubt appears.</span>
-          </div>
-
-          <div class="chat-composer" id="railChatComposer" hidden>
-            <div class="chat-composer-head">
-              <span class="chat-ctx-pill" id="chatComposerContext">Needs Clarification</span>
-              <div class="chat-composer-helpers">
-                <button type="button" class="history-action-btn" id="btnChatPopoutClarify" onclick="openClarificationModalFromChat()" hidden>Expand Table</button>
-                <button type="button" class="history-action-btn" id="btnChatUseSuggested" onclick="fillSuggestedChatReply()" hidden>Use Suggested</button>
-              </div>
+          <div class="chat-composer-stage">
+            <div class="chat-locked-bar" id="chatLockedBanner">
+              <span class="chat-lock-dot" aria-hidden="true"></span>
+              <span id="chatLockedBannerText">No active doubt · Reply input unlocks when a clarification doubt appears.</span>
             </div>
-            <textarea id="railChatInput" class="form-control chat-composer-input" rows="2" placeholder="Reply to clarify doubt or confirm dimensions..." disabled readonly></textarea>
-            <div class="chat-composer-foot">
-              <span class="chat-composer-hint" id="chatComposerHint">Applies confirmation &amp; logs in timeline</span>
-              <div class="chat-composer-btns">
-                <button type="button" class="btn btn-sm" id="btnChatCopySpecs" onclick="submitChatComposer(false)" disabled>Copy to Specs</button>
-                <button type="button" class="btn btn-primary btn-sm" id="btnChatSend" onclick="submitChatComposer(true)" disabled>Apply &amp; Resume</button>
+
+            <div class="chat-composer" id="railChatComposer" hidden>
+              <div class="chat-composer-head">
+                <span class="chat-ctx-pill" id="chatComposerContext">Needs Clarification</span>
+                <div class="chat-composer-helpers">
+                  <button type="button" class="history-action-btn" id="btnChatPopoutClarify" onclick="openClarificationModalFromChat()" hidden>Expand Table</button>
+                  <button type="button" class="history-action-btn" id="btnChatUseSuggested" onclick="fillSuggestedChatReply()" hidden>Use Suggested</button>
+                </div>
+              </div>
+              <textarea id="railChatInput" class="form-control chat-composer-input" rows="2" placeholder="Reply to clarify doubt or confirm dimensions..." disabled readonly></textarea>
+              <div class="chat-composer-foot">
+                <span class="chat-composer-hint" id="chatComposerHint">Applies confirmation &amp; logs in timeline</span>
+                <div class="chat-composer-btns">
+                  <button type="button" class="btn btn-sm" id="btnChatCopySpecs" onclick="submitChatComposer(false)" disabled>Copy to Specs</button>
+                  <button type="button" class="btn btn-primary btn-sm" id="btnChatSend" onclick="submitChatComposer(true)" disabled>Apply &amp; Resume</button>
+                </div>
               </div>
             </div>
           </div>
@@ -919,6 +924,7 @@
               <div class="rail-sublist" id="railMeasurementsList"></div>
             </div>
           </div>
+        </div>
         </div>
       </section>
     </aside>

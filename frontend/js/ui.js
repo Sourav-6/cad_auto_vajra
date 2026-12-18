@@ -40,9 +40,11 @@ export function initResizableLayout() {
       if (event.button !== 0) return;
       event.preventDefault();
       el.classList.add('is-dragging');
+      document.body.classList.add('is-resizing-layout');
       const moveHandler = (mv) => onMove(mv);
       const upHandler = () => {
         el.classList.remove('is-dragging');
+        document.body.classList.remove('is-resizing-layout');
         window.removeEventListener('mousemove', moveHandler);
         window.removeEventListener('mouseup', upHandler);
       };
