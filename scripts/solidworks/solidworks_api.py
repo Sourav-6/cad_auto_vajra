@@ -4482,6 +4482,104 @@ class SolidWorksDocument:
             "draft_angle_deg": float(draft_angle_deg),
         }
 
+    def emboss(self, sketch: str, target_face: Any, thickness_mm: float = 0.0,
+               emboss_type: str = "emboss", reverse: bool = False,
+               method: int = 0, mesh_factor: float = 1.0,
+               name: str = "Emboss") -> Dict[str, Any]:
+        """Wrap/emboss a sketch contour onto a target face (best-effort COM call).
+
+        *sketch* is a finished sketch name; *target_face* is a face id/name.
+        """
+        self._select_last_sketch()
+        self.clear_selection()
+        try:
+            self._select_feature_by_name(str(sketch), False, 0, "SKETCH")
+        except Exception:
+            raise SolidWorksError(f"cannot select emboss sketch {sketch!r}")
+        try:
+            if isinstance(target_face, str):
+                self.ext.SelectByID2(str(target_face), "FACE", 0, 0, 0, True, 2, None, 0)
+            else:
+                raise SolidWorksError(f"unsupported emboss target face type: {type(target_face).__name__}")
+        except Exception as exc:
+            raise SolidWorksError(f"cannot select emboss target face: {exc}") from exc
+        thickness = float(thickness_mm)
+        emboss_type = str(emboss_type or "emboss").lower()
+        if emboss_type not in {"emboss", "deboss"}:
+            raise UnsupportedGeometry(f"emboss type {emboss_type!r} is not supported")
+        type_flag = 0 if emboss_type == "emboss" else 1
+        fn = getattr(self.fm, "InsertWrapFeature2", None)
+        if fn is None:
+            fn = getattr(self.fm, "InsertWrapFeature", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks wrap/emboss feature is not available on this build "
+                "(InsertWrapFeature2 missing)"
+            )
+        feat = None
+        try:
+            if fn.__name__ == "InsertWrapFeature2":
+                feat = fn(type_flag, mm_to_m(thickness), bool(reverse),
+                          int(method), float(mesh_factor))
+            else:
+                feat = fn(type_flag, mm_to_m(thickness), bool(reverse))
+        except Exception:
+            feat = None
+        if feat is None:
+            raise SolidWorksError(
+                "SolidWorks could not create the emboss/wrap feature"
+            )
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {
+            "feature": str(name),
+            "sketch": str(sketch),
+            "thickness_mm": float(thickness),
+            "type": emboss_type,
+        }
+
+    def delete_face(self, face: Any, refill: bool = True,
+                    name: str = "DeleteFace") -> Dict[str, Any]:
+        """Delete a face (best-effort COM call: EditDeleteFace).
+
+        *face* is a face id or name.
+        """
+        self.clear_selection()
+        try:
+            if isinstance(face, str):
+                self.ext.SelectByID2(str(face), "FACE", 0, 0, 0, False, 0, None, 0)
+            else:
+                raise SolidWorksError(f"unsupported delete-face target type: {type(face).__name__}")
+        except Exception as exc:
+            raise SolidWorksError(f"cannot select face for delete: {exc}") from exc
+        fn = getattr(self.fm, "EditDeleteFace", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks delete-face is not available on this build "
+                "(EditDeleteFace missing)"
+            )
+        feat = None
+        try:
+            feat = fn(bool(refill))
+        except Exception:
+            feat = None
+        if feat is None:
+            raise SolidWorksError(
+                "SolidWorks could not delete the face"
+            )
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {
+            "feature": str(name),
+            "refill": bool(refill),
+        }
+
     # -- verification ------------------------------------------------------
     def _solid_bodies(self) -> List[Any]:
         try:

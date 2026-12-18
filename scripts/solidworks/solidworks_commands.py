@@ -30,7 +30,7 @@ from solidworks_api import (
 KERNEL = "solidworks"
 
 #: Bumped whenever a command's parameters, tiers or semantics change.
-MANIFEST_VERSION = 9
+MANIFEST_VERSION = 10
 
 
 class CommandError(SolidWorksError):
@@ -303,8 +303,6 @@ _UNSUPPORTED: Dict[str, str] = {
     # solid.draft implemented in W2b (best-effort: COM draft call; needs a SolidWorks machine)
     # solid.sweep / solid.loft / solid.rib implemented in W3 (remote-gated: COM signatures need real-SW verification)
     "solid.boundary_fill": "boundary features are scheduled for W3",
-    "solid.emboss": "wrap/emboss is an E-tier feature and is not enabled",
-    "solid.remove": "delete-face is scheduled for W3",
     "solid.replace_face": "replace-face is scheduled for W3",
     "solid.box": "primitive boxes are not translated yet; draw a rectangle and extrude",
     "solid.cylinder": "primitive cylinders are not translated yet; draw a circle and extrude",
@@ -1963,6 +1961,49 @@ def _solid_rib(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any
         draft_angle_deg=context.angle(params.get("draft_angle", 0.0), "draft angle"),
         symmetric=bool(params.get("symmetric", False)),
                 name=context.feature_name(params.get("name"), "Rib"),
+    )
+    return result
+
+
+# --- W3 emboss/wrap (best-effort: COM wrap call; needs a SolidWorks machine) ---
+
+@command("solid.emboss", "medium",
+         "Wrap/emboss a sketch contour onto a target face (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"sketch": "finished sketch name", "face": "face id or name",
+                 "thickness": "mm|expression (default 0)",
+                 "type": "emboss|deboss (default emboss)",
+                 "reverse": "bool (default false)", "name": "str (optional)"},
+         required=("sketch", "face"),
+         needs=("body",))
+def _solid_emboss(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    sketch = _required(params, "sketch")
+    face = _required(params, "face")
+    thickness = context.length(params.get("thickness", 0.0), "thickness") if params.get("thickness") is not None else 0.0
+    result = context.modeller.emboss(
+        sketch=str(sketch),
+        target_face=face,
+        thickness_mm=thickness,
+        emboss_type=str(params.get("type", "emboss")),
+        reverse=bool(params.get("reverse", False)),
+        name=context.feature_name(params.get("name"), "Emboss"),
+    )
+    return result
+
+
+# --- W3 delete face (best-effort: COM delete-face call; needs a SolidWorks machine) ---
+
+@command("solid.remove", "medium",
+         "Delete a face (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"face": "face id or name", "refill": "bool (default true)",
+                 "name": "str (optional)"},
+         required=("face",),
+         needs=("body",))
+def _solid_remove(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    face = _required(params, "face")
+    result = context.modeller.delete_face(
+        face=face,
+        refill=bool(params.get("refill", True)),
+        name=context.feature_name(params.get("name"), "DeleteFace"),
     )
     return result
 
