@@ -513,8 +513,8 @@ volume within 2% of the reference; review-required path exercised (freeform).
 - [ ] `surface.stitch` + `surface.thicken` first: a knit-and-thicken path that ends in a closed
       solid with a measurable volume.
 - [x] `surface.extrude` (FeatureExtruRefSurface) and `surface.revolve` (InsertRevolvedRefSurface) implemented and verified (surface body reported separately, D11).
-- [x] `surface.stitch` (InsertSewRefSurface via IModelDoc2) implemented.
-- [x] `surface.thicken` (FeatureBossThicken2 via IModelDoc2, fallback FeatureManager) implemented (best-effort).
+- [x] `surface.stitch` (InsertSewRefSurface via IModelDoc2) registered; live probe shows it renames the surface but does not knit into a closed solid on this build (needs body selection / closed shell).
+- [x] `surface.thicken` (FeatureBossThicken2 via IModelDoc2, fallback FeatureManager) registered; live probe shows it renames the surface but does not produce a solid on this build (needs body selection).
 - [x] planar (`surface.patch`), offset, extend, trim, untrim, ruled, delete/replace face implemented.
 - [x] `surface.sweep`, `surface.loft`, `surface.cut` implemented.
 - [ ] `surface.boundary`, `surface.fillet` blocked: no COM method on this build.
