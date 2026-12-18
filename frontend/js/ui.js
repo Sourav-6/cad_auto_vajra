@@ -28,7 +28,7 @@ export function initResizableLayout() {
     const vh = localStorage.getItem('solidflow.layout.viewport_h');
     const ch = localStorage.getItem('solidflow.layout.console_h');
     if (sw) root.style.setProperty('--sidebar-w', `${Math.min(560, Math.max(270, Number(sw)))}px`);
-    if (hw) root.style.setProperty('--history-rail-w', `${Math.min(520, Math.max(260, Number(hw)))}px`);
+    if (hw) root.style.setProperty('--history-rail-w', `${Math.min(760, Math.max(280, Number(hw)))}px`);
     if (vh) root.style.setProperty('--viewport-h', `${Math.min(820, Math.max(260, Number(vh)))}px`);
     if (ch) root.style.setProperty('--console-h', `${Math.min(500, Math.max(80, Number(ch)))}px`);
   } catch (e) {}
@@ -67,12 +67,20 @@ export function initResizableLayout() {
   bindDrag(rightCol, (mv) => {
     const mainRect = document.querySelector('main')?.getBoundingClientRect();
     if (!mainRect) return;
-    const w = Math.round(Math.min(520, Math.max(260, mainRect.right - mv.clientX - 24)));
+    const maxW = Math.min(760, Math.max(360, Math.round(mainRect.width - 360)));
+    const w = Math.round(Math.min(maxW, Math.max(280, mainRect.right - mv.clientX - 24)));
     root.style.setProperty('--history-rail-w', `${w}px`);
-    try { localStorage.setItem('solidflow.layout.history_w', String(w)); } catch (e) {}
+    try {
+      localStorage.setItem('solidflow.layout.history_w', String(w));
+      localStorage.setItem('solidflow.layout.history_wide', w >= 480 ? '1' : '0');
+    } catch (e) {}
   }, () => {
-    root.style.setProperty('--history-rail-w', '340px');
-    try { localStorage.removeItem('solidflow.layout.history_w'); } catch (e) {}
+    root.style.setProperty('--history-rail-w', '350px');
+    try {
+      localStorage.removeItem('solidflow.layout.history_w');
+      localStorage.setItem('solidflow.layout.history_wide', '0');
+    } catch (e) {}
+    document.getElementById('historyRail')?.classList.remove('is-rail-wide');
   });
 
   const vSplit = document.getElementById('viewportSplitter');

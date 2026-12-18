@@ -17,12 +17,12 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./css/tokens.css?v=20261218c">
-  <link rel="stylesheet" href="./css/buttons.css?v=20261218c">
-  <link rel="stylesheet" href="./css/layout.css?v=20261218c">
-  <link rel="stylesheet" href="./css/viewport.css?v=20261218c">
-  <link rel="stylesheet" href="./css/components.css?v=20261218c">
-  <link rel="stylesheet" href="./css/history_rail.css?v=20261218c">
+  <link rel="stylesheet" href="./css/tokens.css?v=20261218d">
+  <link rel="stylesheet" href="./css/buttons.css?v=20261218d">
+  <link rel="stylesheet" href="./css/layout.css?v=20261218d">
+  <link rel="stylesheet" href="./css/viewport.css?v=20261218d">
+  <link rel="stylesheet" href="./css/components.css?v=20261218d">
+  <link rel="stylesheet" href="./css/history_rail.css?v=20261218d">
 </head>
 <body>
 
@@ -72,12 +72,11 @@
             </div>
           </div>
         </div>
-        <button type="button" class="btn btn-sm btn-magnetic" id="btnHistoryRailToggle" onclick="toggleHistoryRail()" title="Toggle Clarification History & Measurement Analytics (Alt+H)" aria-pressed="true" aria-controls="historyRail">
+        <button type="button" class="btn btn-sm btn-magnetic" id="btnHistoryRailToggle" onclick="toggleHistoryRail()" title="Toggle Session Chat, Checkpoints & Verification Analytics (Alt+H)" aria-pressed="false" aria-controls="historyRail">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="3" y="3" width="18" height="18" rx="2"/>
-            <line x1="15" y1="3" x2="15" y2="21"/>
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
           </svg>
-          <span id="historyRailToggleLabel">Log &amp; Metrics</span>
+          <span id="historyRailToggleLabel">Chat &amp; Analytics</span>
           <span class="rail-head-badge" id="historyRailHeaderBadge">0</span>
         </button>
         <button type="button" class="btn btn-sm cmdk-trigger btn-magnetic" id="btnCmdPalette" onclick="openCommandPalette()" title="Open Command Palette (Ctrl+K)">
@@ -783,65 +782,138 @@
 
     <div class="col-splitter right-col-splitter" id="rightColSplitter" role="separator" aria-orientation="vertical" title="Drag to resize history panel · Double-click to reset"></div>
 
-    <aside class="history-rail" id="historyRail" aria-label="Clarification History and Measurement Analytics">
+    <aside class="history-rail" id="historyRail" aria-label="Session Chat Timeline and Verification Analytics">
       <section class="surface-card history-rail-card">
         <div class="history-rail-head">
           <div class="history-rail-title-wrap">
             <div class="history-rail-title">
-              <span>Clarifications &amp; Analytics</span>
+              <span id="historyRailTitleText">Session Chat</span>
               <span class="rail-head-badge" id="historyRailCountBadge">0</span>
             </div>
             <div class="history-rail-sub" id="historyRailSessionTitle">No active session selected</div>
           </div>
           <div class="history-rail-head-actions">
-            <button type="button" class="btn btn-sm btn-ghost" style="padding:3px 7px; font-size:10.5px;" onclick="loadSessionHistory()" title="Refresh session history & analytics">Refresh</button>
-            <button type="button" class="btn btn-sm btn-ghost" style="padding:3px 7px; font-size:10.5px;" onclick="toggleHistoryRail(false)" title="Collapse right rail (Alt+H)" aria-label="Collapse right rail">×</button>
+            <button type="button" class="btn btn-sm rail-toggle-pill" id="btnAnalyticsToggle" onclick="toggleAnalyticsPanel()" title="Toggle Verification Logs & Identified Measurements Dashboard" aria-pressed="false" aria-controls="railAnalyticsPane">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="18" y1="20" x2="18" y2="10"/>
+                <line x1="12" y1="20" x2="12" y2="4"/>
+                <line x1="6" y1="20" x2="6" y2="14"/>
+              </svg>
+              <span>Analytics</span>
+              <span class="rail-count-pill" id="railAnalyticsToggleBadge">0</span>
+            </button>
+            <button type="button" class="btn btn-sm btn-ghost rail-icon-btn" id="btnRailWidthToggle" onclick="toggleRailWidthPreset()" title="Toggle Wide / Compact dashboard width" aria-pressed="false">↔</button>
+            <button type="button" class="btn btn-sm btn-ghost rail-icon-btn" onclick="loadSessionHistory()" title="Refresh chat timeline & analytics">↻</button>
+            <button type="button" class="btn btn-sm btn-ghost rail-icon-btn" onclick="toggleHistoryRail(false)" title="Collapse panel (Alt+H)" aria-label="Collapse panel">×</button>
           </div>
         </div>
 
-        <div class="history-rail-scroll scroll-shadow-y" id="historyRailScroll">
-          <div class="rail-section" id="railAnalyticsSection">
-            <div class="rail-section-head">
-              <span class="rail-section-label">Measurements &amp; Analytics</span>
-              <span class="rail-entry-status" id="railAnalyticsStatus" style="font-size:10.5px; color:var(--ink-muted);">—</span>
-            </div>
-            <div id="railAnalyticsBody"></div>
-          </div>
-
-          <div class="rail-divider"></div>
-
-          <div class="rail-section" id="railVerificationSection">
-            <div class="rail-section-head">
-              <span class="rail-section-label">Verification Logs</span>
-              <span class="rail-count-pill" id="railVerCountBadge">0</span>
-            </div>
-            <div class="rail-sublist" id="railVerificationList"></div>
-          </div>
-
-          <div class="rail-divider"></div>
-
-          <div class="rail-section" id="railMeasurementsSection">
-            <div class="rail-section-head">
-              <span class="rail-section-label">Measurements Log</span>
-              <span class="rail-count-pill" id="railMeasCountBadge">0</span>
-            </div>
-            <div class="rail-sublist" id="railMeasurementsList"></div>
-          </div>
-
-          <div class="rail-divider"></div>
-
-          <div class="rail-section" id="railTimelineSection">
-            <div class="rail-section-head">
-              <span class="rail-section-label">Interaction &amp; Clarification Log</span>
-              <span class="rail-count-pill" id="railTimelineCountBadge">0</span>
-            </div>
-            <div class="history-filter-pills" id="historyFilterPills" role="group" aria-label="Filter history events">
+        <!-- Primary Minimal View: Conversational Chat & Checkpoints Timeline -->
+        <div class="rail-pane" id="railChatPane">
+          <div class="chat-filter-bar">
+            <div class="history-filter-pills" id="historyFilterPills" role="group" aria-label="Filter timeline">
               <button type="button" class="history-filter-btn active" data-hfilter="all" onclick="setHistoryFilter('all', this)">All</button>
               <button type="button" class="history-filter-btn" data-hfilter="doubts" onclick="setHistoryFilter('doubts', this)">Doubts</button>
-              <button type="button" class="history-filter-btn" data-hfilter="responses" onclick="setHistoryFilter('responses', this)">Responses</button>
-              <button type="button" class="history-filter-btn" data-hfilter="builds" onclick="setHistoryFilter('builds', this)">Builds</button>
+              <button type="button" class="history-filter-btn" data-hfilter="checkpoints" onclick="setHistoryFilter('checkpoints', this)">Checkpoints</button>
+              <button type="button" class="history-filter-btn" data-hfilter="verified" onclick="setHistoryFilter('verified', this)">Verified</button>
+              <button type="button" class="history-filter-btn" data-hfilter="responses" onclick="setHistoryFilter('responses', this)">Replies</button>
             </div>
-            <div class="history-timeline" id="historyTimelineList"></div>
+            <span class="rail-count-pill" id="railTimelineCountBadge">0</span>
+          </div>
+
+          <div class="chat-feed-wrap">
+            <div class="chat-feed scroll-shadow-y" id="historyTimelineList"></div>
+            <button type="button" class="chat-jump-btn" id="btnChatJumpLatest" onclick="scrollChatToLatest()" hidden>↓ Latest</button>
+          </div>
+
+          <div class="chat-composer" id="railChatComposer">
+            <div class="chat-composer-head">
+              <span class="chat-ctx-pill" id="chatComposerContext">Prompt &amp; Clarification</span>
+              <div class="chat-composer-helpers">
+                <button type="button" class="history-action-btn" id="btnChatPopoutClarify" onclick="openClarificationModalFromChat()" hidden>Expand Table</button>
+                <button type="button" class="history-action-btn" id="btnChatUseSuggested" onclick="fillSuggestedChatReply()" hidden>Use Suggested</button>
+              </div>
+            </div>
+            <textarea id="railChatInput" class="form-control chat-composer-input" rows="2" placeholder="Reply to clarification, confirm dimensions, or add follow-up notes..."></textarea>
+            <div class="chat-composer-foot">
+              <span class="chat-composer-hint" id="chatComposerHint">Applies confirmation &amp; logs in timeline</span>
+              <div class="chat-composer-btns">
+                <button type="button" class="btn btn-sm" onclick="submitChatComposer(false)">Copy to Specs</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btnChatSend" onclick="submitChatComposer(true)">Send &amp; Build</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Toggled View: Resizable Verification & Identified Measurements Dashboard -->
+        <div class="rail-pane" id="railAnalyticsPane" hidden>
+          <div class="analytics-pane-subbar">
+            <div class="analytics-pane-status-row">
+              <span class="rail-section-label">Verification &amp; Analytics</span>
+              <span class="rail-entry-status" id="railAnalyticsStatus" style="font-size:10.5px; color:var(--ink-muted);">—</span>
+            </div>
+            <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px; font-size:10.5px;" onclick="toggleAnalyticsPanel(false)">← Chat</button>
+          </div>
+
+          <div class="history-rail-scroll scroll-shadow-y" id="historyRailScroll">
+            <div class="rail-section" id="railAnalyticsSection">
+              <div id="railAnalyticsBody"></div>
+            </div>
+
+            <div class="rail-divider"></div>
+
+            <div class="rail-section" id="railIdentMeasSection">
+              <div class="rail-section-head">
+                <span class="rail-section-label">Identified Measurements Analyzed</span>
+                <span class="rail-count-pill" id="railIdentMeasCountBadge">0</span>
+              </div>
+              <div class="meas-toolbar">
+                <input type="search" id="measTableSearchInput" class="form-control meas-search-input" placeholder="Filter dimension, part, check, unit..." autocomplete="off" spellcheck="false" oninput="setMeasurementTableSearch(this.value)" />
+                <div class="history-filter-pills" id="measTableFilterPills" role="group" aria-label="Filter analyzed measurements">
+                  <button type="button" class="history-filter-btn active" data-mcat="all" onclick="setMeasurementTableCategory('all', this)">All</button>
+                  <button type="button" class="history-filter-btn" data-mcat="evidence" onclick="setMeasurementTableCategory('evidence', this)">Dims</button>
+                  <button type="button" class="history-filter-btn" data-mcat="body" onclick="setMeasurementTableCategory('body', this)">Bodies</button>
+                  <button type="button" class="history-filter-btn" data-mcat="check" onclick="setMeasurementTableCategory('check', this)">Checks</button>
+                  <button type="button" class="history-filter-btn" data-mcat="issues" onclick="setMeasurementTableCategory('issues', this)">Issues</button>
+                </div>
+              </div>
+              <div class="meas-table-wrap">
+                <table class="meas-dashboard-table">
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Identified Item</th>
+                      <th>Source</th>
+                      <th>Nominal / Target</th>
+                      <th>Actual / Measured</th>
+                      <th>Tol / Delta</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="railIdentMeasTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="rail-divider"></div>
+
+            <div class="rail-section" id="railVerificationSection">
+              <div class="rail-section-head">
+                <span class="rail-section-label">Verification Logs</span>
+                <span class="rail-count-pill" id="railVerCountBadge">0</span>
+              </div>
+              <div class="rail-sublist" id="railVerificationList"></div>
+            </div>
+
+            <div class="rail-divider"></div>
+
+            <div class="rail-section" id="railMeasurementsSection">
+              <div class="rail-section-head">
+                <span class="rail-section-label">Measurements Log</span>
+                <span class="rail-count-pill" id="railMeasCountBadge">0</span>
+              </div>
+              <div class="rail-sublist" id="railMeasurementsList"></div>
+            </div>
           </div>
         </div>
       </section>
@@ -905,6 +977,6 @@
 
   <div class="toast-deck" id="toastDeck" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="./js/main.js?v=20261218c"></script>
+  <script type="module" src="./js/main.js?v=20261218d"></script>
 </body>
 </html>
