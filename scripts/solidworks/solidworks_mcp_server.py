@@ -170,8 +170,9 @@ class SolidWorksServer:
             return item
 
         return [
-            {"name": "new_design", "description": "Create a new SolidWorks part.",
-             "inputSchema": schema({"template": {"type": "string"}})},
+            {"name": "new_design", "description": "Create a new SolidWorks part or assembly.",
+             "inputSchema": schema({"template": {"type": "string"},
+                                    "type": {"type": "string", "enum": ["part", "assembly"]}})},
             {"name": "open", "description": "Open an existing SolidWorks part.",
              "inputSchema": schema({"path": {"type": "string"}}, ["path"])},
             {"name": "save", "description": "Save the open part as .sldprt.",
@@ -260,10 +261,15 @@ class SolidWorksServer:
     def _tool_new_design(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         session = self._get_session()
         template = arguments.get("template")
-        self._doc = session.new_part(template) if template else session.new_part()
+        doc_type = str(arguments.get("type") or "part").strip().lower()
+        if doc_type == "assembly":
+            self._doc = session.new_assembly(template)
+        else:
+            self._doc = session.new_part(template) if template else session.new_part()
         self._context = CommandContext(self._doc)
-        _log(f"new_design template={template or 'default'}")
-        return {"ok": True, "document": getattr(self._doc, "title", ""), "kernel": KERNEL}
+        _log(f"new_design type={doc_type} template={template or 'default'}")
+        return {"ok": True, "document": getattr(self._doc, "title", ""), "kernel": KERNEL,
+                "type": doc_type}
 
     def _tool_open(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         path = str(arguments.get("path") or "").strip()
@@ -289,10 +295,10 @@ class SolidWorksServer:
         if not path:
             raise CommandError("export needs a path")
         suffix = Path(path).suffix.lower()
-        if suffix not in {".step", ".stp"}:
+        if suffix not in {".step", ".stp", ".sldasm"}:
             raise UnsupportedCommand(
                 f"export {suffix or '(no extension)'} is not supported by the SolidWorks "
-                "backend yet; use .step"
+                "backend yet; use .step or .sldasm"
             )
         exported = self._doc.export(path)
         return {"ok": True, "path": exported}

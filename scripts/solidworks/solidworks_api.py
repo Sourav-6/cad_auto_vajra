@@ -53,6 +53,7 @@ SW_SEL_EDGES = 1
 SW_SEL_FACES = 2
 SW_CONSTRAINED_FULL = 3
 SW_DEFAULT_TEMPLATE_PART = 8
+SW_DEFAULT_TEMPLATE_ASSEMBLY = 9
 
 #: ``ModelDoc2.SketchAddConstraints`` relation flags, keyed by command wording.
 SW_CONSTRAINT_FLAGS = {
@@ -489,6 +490,43 @@ class SolidWorksSession:
         self._doc = SolidWorksDocument(self, doc)
         return self._doc
 
+    def new_assembly(self, template: Optional[str] = None) -> "SolidWorksDocument":
+        """Create a new SolidWorks assembly document."""
+        self.connect()
+
+        def create() -> Any:
+            selected = template or os.environ.get("SOLIDWORKS_ASSEMBLY_TEMPLATE") or None
+            if not selected:
+                # Try default assembly template
+                try:
+                    selected = self._app.GetUserPreferenceStringValue(9)  # SW_DEFAULT_TEMPLATE_ASSEMBLY
+                except Exception:
+                    selected = None
+            if not selected:
+                # Fall back to searching common template paths
+                for candidate in (
+                    r"C:\ProgramData\SOLIDWORKS\SOLIDWORKS 2026\templates\Assembly.asmdot",
+                    r"C:\ProgramData\SOLIDWORKS\SOLIDWORKS 2026\templates\asm.asmdot",
+                ):
+                    if os.path.exists(candidate):
+                        selected = candidate
+                        break
+            if not selected:
+                raise SolidWorksUnavailable(
+                    "no assembly template is configured; set SOLIDWORKS_ASSEMBLY_TEMPLATE or "
+                    "make a default assembly template in SolidWorks"
+                )
+            doc = self._app.NewDocument(str(selected), 0, 0, 0)
+            if doc is None:
+                raise SolidWorksError(
+                    f"SolidWorks could not create an assembly from template {selected!r}"
+                )
+            return doc
+
+        doc = self.call(create)
+        self._doc = SolidWorksDocument(self, doc)
+        return self._doc
+
     def open_part(self, path: os.PathLike[str] | str) -> "SolidWorksDocument":
         self.connect()
         target = str(Path(path))
@@ -825,6 +863,24 @@ class SolidWorksDocument:
         if not Path(target).exists() or Path(target).stat().st_size == 0:
             raise SolidWorksError(f"SolidWorks did not produce a screenshot at {target!r}")
         return target
+
+    def add_component(self, path: str, config: str = "Default",
+                      x_mm: float = 0.0, y_mm: float = 0.0,
+                      z_mm: float = 0.0) -> str:
+        """Add a component from a part file to the assembly."""
+        target = str(Path(path))
+        try:
+            comp = self.doc.AddComponent4(target, config, mm_to_m(x_mm), mm_to_m(y_mm),
+                                         mm_to_m(z_mm))
+        except Exception as exc:
+            raise SolidWorksError(f"SolidWorks could not add component {target!r}: {exc}") from exc
+        if comp is None:
+            raise SolidWorksError(f"SolidWorks could not add component {target!r}")
+        try:
+            name = str(getattr(comp, "Name", "") or "")
+        except Exception:
+            name = ""
+        return name or Path(target).stem
 
     # -- reference planes and sketches ------------------------------------
     def _base_plane_feature(self, plane: str) -> Any:

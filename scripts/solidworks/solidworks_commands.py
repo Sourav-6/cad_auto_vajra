@@ -30,7 +30,7 @@ from solidworks_api import (
 KERNEL = "solidworks"
 
 #: Bumped whenever a command's parameters, tiers or semantics change.
-MANIFEST_VERSION = 7
+MANIFEST_VERSION = 8
 
 
 class CommandError(SolidWorksError):
@@ -2123,3 +2123,18 @@ def _solid_draft(context: CommandContext, params: Dict[str, Any]) -> Dict[str, A
 
 
 
+
+
+@command("assembly.add_component", "medium", "Add a component from a part file to the assembly.",
+         params={"path": "str (.sldprt path)", "config": "str (default 'Default')",
+                 "x": "mm (optional)", "y": "mm (optional)", "z": "mm (optional)"},
+         required=("path",),
+         needs=("assembly",))
+def _assembly_add_component(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    path = str(_required(params, "path"))
+    config = str(params.get("config") or "Default")
+    x = float(params.get("x") or 0.0)
+    y = float(params.get("y") or 0.0)
+    z = float(params.get("z") or 0.0)
+    name = context.modeller.add_component(path, config, x, y, z)
+    return {"component": name, "path": path}
