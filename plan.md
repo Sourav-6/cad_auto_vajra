@@ -579,7 +579,7 @@ item was completed. Suite is 216 tests, OK.
 State values: `Not started`, `In progress`, `Blocked`, `Done`.
 Evidence: commit hash, test output, E2E artifact path.
 
-### Expansion tracker (after Phase 1)
+Answer to "have you developed m3.5 and m4": No — neither is developed enough to mark done. M3.5 only exists as a registered-but-blocked surface wave that returns `review_required` when COM is unavailable, and M4 is still blocked on live COM for assembly/mate/editing/screenshot. Both could advance next if a live SolidWorks desktop session can be driven from here. Not started: expand M3.5 surface handlers and M4 assembly/editing handlers.
 
 | Tier | Planned commands | State | Evidence |
 |---|---|---|---|
