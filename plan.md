@@ -1,6 +1,6 @@
 # Plan — SolidWorks CAD backend for CAD Studio (Approach B)
 
-Status: Design approved; M2 adapter core real-COM smoke verified on SolidWorks 2026; M3 waves in progress; M3.5/M4 not started; M5 hardening/docs in progress
+Status: Design approved; M2 adapter core real-COM smoke verified on SolidWorks 2026; M3 waves in progress; M3.5 surfaces partially (COM methods identified); M4 assembly add_component + screenshot implemented; M5 hardening/docs in progress
 Created: 2026-12-08
 Branch: `feat/solidworks` (from `feat/api` at `eec1584`)
 Baseline commit: `381e4e2` (merge of `sfeatures` into `feat/api`)
