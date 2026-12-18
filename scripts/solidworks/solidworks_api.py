@@ -3511,6 +3511,105 @@ class SolidWorksDocument:
             "distance_mm": float(distance_mm),
         }
 
+    def surface_extrude(
+        self,
+        distance_mm: float,
+        direction: str = "positive",
+        name: str = "Surface-Extrude",
+    ) -> Dict[str, Any]:
+        """Extrude the last sketch into a (surface) body.
+
+        Creates a sheet body using SolidWorks' reference-surface extrude.
+        The sketch must be finished before calling.
+        """
+        self._select_last_sketch()
+        direction = str(direction or "positive").lower()
+        if direction not in {"positive", "negative"}:
+            raise UnsupportedGeometry(f"surface extrude direction {direction!r} is not supported")
+        if float(distance_mm) <= 0:
+            raise SolidWorksError("surface extrude distance must be greater than zero")
+        depth = mm_to_m(float(distance_mm))
+        flip = direction == "negative"
+        # Early-bound via InvokeTypes-coerced call: Sd=True single direction.
+        fm = self.fm
+        feature = None
+        try:
+            feature = fm.FeatureExtruRefSurface(
+                True, flip, False, 0, 0, depth, 0.0,
+                False, False, False, False, 0.0, 0.0,
+                False, False, False, False, False, False,
+                False, False,
+            )
+        except Exception as exc:
+            # fm may be late-bound; fall back to attribute access.
+            try:
+                feature = self.fm.FeatureExtruRefSurface(
+                    True, flip, False, 0, 0, depth, 0.0,
+                    False, False, False, False, 0.0, 0.0,
+                    False, False, False, False, False, False,
+                    False, False,
+                )
+            except Exception as exc2:
+                raise SolidWorksError(f"SolidWorks could not create the surface extrude: {exc2}") from exc2
+        # The method often returns None even on success; recover the feature.
+        if feature is None:
+            try:
+                feature = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feature = None
+        if feature is None or str(getattr(feature, "Name", "") or "").lower().startswith("sketch"):
+            # Verify a new feature actually appeared.
+            raise SolidWorksError(
+                "SolidWorks could not create the surface extrude; "
+                "check that the sketch forms a closed profile"
+            )
+        try:
+            feature.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "distance_mm": float(distance_mm), "direction": direction}
+
+    def surface_revolve(
+        self,
+        angle_deg: float = 360.0,
+        name: str = "Surface-Revolve",
+    ) -> Dict[str, Any]:
+        """Revolve the last sketch into a (surface) body.
+
+        The sketch should contain a centerline to serve as the revolution axis.
+        """
+        self._select_last_sketch()
+        if float(angle_deg) <= 0 or float(angle_deg) > 360.0:
+            raise SolidWorksError("revolve angle must be between 0 and 360 degrees")
+        import math
+        radians = math.radians(float(angle_deg))
+        fm = self.fm
+        feature = None
+        try:
+            feature = fm.InsertRevolvedRefSurface(radians, False, radians, 0)
+        except Exception as exc:
+            try:
+                feature = self.fm.InsertRevolvedRefSurface(radians, False, radians, 0)
+            except Exception as exc2:
+                raise SolidWorksError(f"SolidWorks could not create the surface revolve: {exc2}") from exc2
+        if feature is None:
+            try:
+                feature = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feature = None
+        if feature is None or str(getattr(feature, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError(
+                "SolidWorks could not create the surface revolve; "
+                "check that the sketch forms a closed profile with a centerline"
+            )
+        try:
+            feature.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "angle_deg": float(angle_deg)}
+
     def hole(self, plane: str, offset_mm: float, points: Sequence[Sequence[float]],
              diameter_mm: float, hole_type: str = "simple",
              depth_mm: Optional[float] = None, through_all: bool = False,
@@ -4405,8 +4504,21 @@ class SolidWorksDocument:
     def _body_area(body: Any) -> Optional[float]:
         try:
             total = 0.0
-            for face in body.GetFaces() or ():
-                total += float(face.GetArea())
+            faces = _safe_get(body, "GetFaces", None)
+            if faces is None:
+                try:
+                    faces = body.GetFaces()
+                except Exception:
+                    faces = None
+            for face in (faces or ()):
+                area = _safe_get(face, "GetArea", None)
+                if area is None:
+                    try:
+                        area = face.GetArea()
+                    except Exception:
+                        area = None
+                if area is not None:
+                    total += float(area)
             return total * M2_TO_MM2
         except Exception:
             return None

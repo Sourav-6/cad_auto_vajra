@@ -30,7 +30,7 @@ from solidworks_api import (
 KERNEL = "solidworks"
 
 #: Bumped whenever a command's parameters, tiers or semantics change.
-MANIFEST_VERSION = 8
+MANIFEST_VERSION = 9
 
 
 class CommandError(SolidWorksError):
@@ -323,8 +323,6 @@ _UNSUPPORTED: Dict[str, str] = {
     "sketch.arc.tangent": "tangent and multi-tangent arcs are scheduled for W2",
     "sketch.circle.two_tangent": "tangent circles are scheduled for W2",
     "sketch.circle.three_tangent": "tangent circles are scheduled for W2",
-    "surface.extrude": "surfaces are gated on D11/D12 and scheduled for M3.5",
-    "surface.revolve": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.sweep": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.loft": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.boundary": "surfaces are gated on D11/D12 and scheduled for M3.5",
@@ -2138,3 +2136,35 @@ def _assembly_add_component(context: CommandContext, params: Dict[str, Any]) -> 
     z = float(params.get("z") or 0.0)
     name = context.modeller.add_component(path, config, x, y, z)
     return {"component": name, "path": path}
+
+
+@command("surface.extrude", "medium", "Extrude the last sketch into a surface body.",
+         params={"distance": "mm|expression", "direction": "positive|negative (default positive)",
+                 "name": "str (optional)"},
+         required=("distance",),
+         needs=("finished_sketch",))
+def _surface_extrude(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    distance = context.length(_required(params, "distance"), "extrude distance")
+    if distance <= 0:
+        raise CommandError("surface extrude distance must be greater than zero")
+    direction = str(params.get("direction") or "positive").lower()
+    if direction not in {"positive", "negative"}:
+        raise CommandError(f"surface extrude direction {direction!r} is not supported")
+    name = context.feature_name(params.get("name"), "Surface-Extrude")
+    result = context.modeller.surface_extrude(distance, direction, name)
+    result.setdefault("distance_mm", distance)
+    return result
+
+
+@command("surface.revolve", "medium", "Revolve the last sketch into a surface body (sketch needs a centerline).",
+         params={"angle": "deg|expression (default 360)", "name": "str (optional)"},
+         required=(),
+         needs=("finished_sketch",))
+def _surface_revolve(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    angle = context.angle(params.get("angle", 360.0), "revolve angle")
+    if angle <= 0 or angle > 360.0:
+        raise CommandError("revolve angle must be between 0 and 360 degrees")
+    name = context.feature_name(params.get("name"), "Surface-Revolve")
+    result = context.modeller.surface_revolve(angle, name)
+    result.setdefault("angle_deg", angle)
+    return result
