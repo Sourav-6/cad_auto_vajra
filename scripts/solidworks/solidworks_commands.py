@@ -30,7 +30,7 @@ from solidworks_api import (
 KERNEL = "solidworks"
 
 #: Bumped whenever a command's parameters, tiers or semantics change.
-MANIFEST_VERSION = 17
+MANIFEST_VERSION = 18
 
 
 class CommandError(SolidWorksError):
@@ -323,7 +323,6 @@ _UNSUPPORTED: Dict[str, str] = {
     "surface.loft": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.boundary": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.fillet": "surfaces are gated on D11/D12 and scheduled for M3.5",
-    "surface.thicken": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "form.prototype.*": "freeform is not supported by the SolidWorks backend",
 }
 
@@ -2372,5 +2371,26 @@ def _solid_replace_face(context: CommandContext, params: Dict[str, Any]) -> Dict
 def _surface_stitch(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
     result = context.modeller.surface_stitch(
         name=context.feature_name(params.get("name"), "Surface-Stitch"),
+    )
+    return result
+
+
+# --- M3.5 surface thicken (best-effort: tries IModelDoc2 + FeatureManager) ---
+
+@command("surface.thicken", "medium",
+         "Thicken a surface into a solid (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"thickness": "mm|expression", "direction": "int (default 0)",
+                 "face_index": "int (default 0)", "fill_volume": "bool (default false)",
+                 "name": "str (optional)"},
+         required=("thickness",),
+         needs=("body",))
+def _surface_thicken(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    thickness = context.length(_required(params, "thickness"), "thickness")
+    result = context.modeller.thicken(
+        thickness_mm=thickness,
+        direction=int(params.get("direction", 0)),
+        face_index=int(params.get("face_index", 0)),
+        fill_volume=bool(params.get("fill_volume", False)),
+        name=context.feature_name(params.get("name"), "Thicken"),
     )
     return result

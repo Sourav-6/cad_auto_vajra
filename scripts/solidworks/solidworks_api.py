@@ -3935,6 +3935,43 @@ class SolidWorksDocument:
         self._features.append(str(name))
         return {"feature": str(name)}
 
+    def thicken(self, thickness_mm: float, direction: int = 0, face_index: int = 0,
+                fill_volume: bool = False, name: str = "Thicken") -> Dict[str, Any]:
+        """Thicken a surface into a solid (best-effort: tries IModelDoc2 + FeatureManager methods)."""
+        thickness = mm_to_m(float(thickness_mm))
+        doc_fn = getattr(self.doc, "FeatureBossThicken2", None) or getattr(self.doc, "FeatureBossThicken", None)
+        fm_fn = getattr(self.fm, "FeatureBossThicken", None)
+        feat = None
+        # Try IModelDoc2 (simpler signature) first.
+        if doc_fn is not None:
+            try:
+                if "2" in getattr(doc_fn, "__name__", ""):
+                    feat = doc_fn(thickness, int(direction), int(face_index), bool(fill_volume))
+                else:
+                    feat = doc_fn(thickness, int(direction), int(face_index))
+            except Exception:
+                feat = None
+        # Fall back to FeatureManager.
+        if feat is None and fm_fn is not None:
+            try:
+                feat = fm_fn(thickness, int(direction), int(face_index),
+                             bool(fill_volume), True, False, True)
+            except Exception:
+                feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError("SolidWorks could not thicken the surface")
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "thickness_mm": float(thickness_mm)}
+
     def hole(self, plane: str, offset_mm: float, points: Sequence[Sequence[float]],
              diameter_mm: float, hole_type: str = "simple",
              depth_mm: Optional[float] = None, through_all: bool = False,
