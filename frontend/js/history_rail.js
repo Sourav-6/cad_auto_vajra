@@ -8,6 +8,10 @@ const RAIL_ANALYTICS_KEY = 'solidflow.layout.analytics_open';
 const RAIL_WIDE_KEY = 'solidflow.layout.history_wide';
 const RAIL_WIDTH_KEY = 'solidflow.layout.history_w';
 
+let _spotlightDoubtTimer = null;
+let _focusChatTimer = null;
+let _composerUnlockTimer = null;
+
 const CHAT_META = {
   build_started: { role: 'user', label: 'Specification Prompt', cls: 'is-prompt' },
   chat_message: { role: 'user', label: 'User Prompt', cls: 'is-prompt' },
@@ -207,12 +211,52 @@ export function toggleRailWidthPreset(force) {
   applyRailWidthState();
 }
 
-export function scrollChatToLatest() {
+export function scrollChatToLatest(behavior = 'auto') {
   const feed = document.getElementById('historyTimelineList');
   const jumpBtn = document.getElementById('btnChatJumpLatest');
   if (!feed) return;
-  feed.scrollTop = feed.scrollHeight;
+  if (behavior === 'smooth' && typeof feed.scrollTo === 'function') {
+    feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
+  } else {
+    feed.scrollTop = feed.scrollHeight;
+  }
   if (jumpBtn) jumpBtn.hidden = true;
+}
+
+export function revealActiveDoubtInChat({ focusInput = false, pulse = false } = {}) {
+  const feed = document.getElementById('historyTimelineList');
+  const activeRow = feed ? (feed.querySelector('.chat-row.is-active-doubt') || feed.querySelector('.chat-row-ai.is-doubt:last-of-type')) : null;
+  if (activeRow && typeof activeRow.scrollIntoView === 'function') {
+    activeRow.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    if (pulse) {
+      activeRow.classList.remove('is-just-arrived');
+      void activeRow.offsetWidth;
+      activeRow.classList.add('is-just-arrived');
+      clearTimeout(_spotlightDoubtTimer);
+      _spotlightDoubtTimer = setTimeout(() => activeRow.classList.remove('is-just-arrived'), 1200);
+    }
+  } else {
+    scrollChatToLatest(pulse ? 'smooth' : 'auto');
+  }
+  const composerEl = document.getElementById('railChatComposer');
+  if (pulse && composerEl && !composerEl.hidden) {
+    composerEl.classList.remove('is-unlocking');
+    void composerEl.offsetWidth;
+    composerEl.classList.add('is-unlocking');
+    clearTimeout(_composerUnlockTimer);
+    _composerUnlockTimer = setTimeout(() => composerEl.classList.remove('is-unlocking'), 750);
+  }
+  clearTimeout(_focusChatTimer);
+  if (focusInput && isClarificationActiveForRail() && state.historyRailOpen && !state.historyAnalyticsOpen) {
+    _focusChatTimer = setTimeout(() => {
+      const chatIn = document.getElementById('railChatInput');
+      const activeEl = document.activeElement;
+      const editingInline = activeEl && activeEl.classList && activeEl.classList.contains('clarify-table-input');
+      if (chatIn && !chatIn.disabled && !chatIn.readOnly && state.historyRailOpen && !state.historyAnalyticsOpen && !editingInline) {
+        chatIn.focus({ preventScroll: true });
+      }
+    }, 220);
+  }
 }
 
 export function clearHistoryRail() {
@@ -271,11 +315,24 @@ export function syncChatComposerState() {
   const inputEl = document.getElementById('railChatInput');
 
   const activeClarify = isClarificationActiveForRail();
+  const isBuilding = Boolean(state.activeBuildId) && !activeClarify;
   const session = getSession(state.historyJobId || state.activeSessionId);
   const canResume = Boolean(session && session.resumable);
 
-  if (composerEl) composerEl.hidden = !activeClarify;
-  if (lockedEl) lockedEl.hidden = activeClarify;
+  if (composerEl) {
+    composerEl.hidden = !activeClarify;
+    composerEl.setAttribute('aria-hidden', activeClarify ? 'false' : 'true');
+  }
+  if (lockedEl) {
+    lockedEl.hidden = activeClarify;
+    lockedEl.classList.toggle('is-building', isBuilding);
+    const lockMsg = lockedEl.querySelector('span:last-child, span');
+    if (lockMsg) {
+      lockMsg.textContent = isBuilding
+        ? 'Build in progress · Reply input unlocks automatically if a doubt appears.'
+        : 'No active doubt · Reply input unlocks when a clarification doubt appears.';
+    }
+  }
 
   if (inputEl) {
     inputEl.disabled = !activeClarify;
@@ -812,10 +869,32 @@ export function renderHistoryTimeline(events, filter = state.historyFilter) {
   const all = Array.isArray(events) ? events : [];
   const f = filter || 'all';
   const allowSet = FILTER_GROUPS[f] || null;
+  const activeClarify = isClarificationActiveForRail();
   const filtered = all.filter(ev => {
     if (!ev || !ev.kind) return false;
     return allowSet ? allowSet.has(ev.kind) : true;
   });
+
+  if (activeClarify && state.clarificationDoubtText && (f === 'all' || f === 'doubts')) {
+    const lastDoubtIdx = all.reduce((acc, ev, i) => (ev && ev.kind === 'clarification_requested' ? i : acc), -1);
+    const lastAckOrStartIdx = all.reduce((acc, ev, i) => (
+      ev && (ev.kind === 'clarification_submitted' || ev.kind === 'clarification_copied' || ev.kind === 'review_approved' || ev.kind === 'build_started') ? i : acc
+    ), -1);
+    const hasUnresolvedInList = lastDoubtIdx > lastAckOrStartIdx;
+    if (!hasUnresolvedInList) {
+      const draft = studioActions.getClarificationDraft?.();
+      filtered.push({
+        id: 'live_active_doubt',
+        kind: 'clarification_requested',
+        ts: new Date().toISOString(),
+        title: 'Clarification Needed',
+        doubt_text: state.clarificationDoubtText,
+        review_items: (draft && Array.isArray(draft.items)) ? draft.items : [],
+        engine: state.buildEngine || '',
+        is_live_doubt: true,
+      });
+    }
+  }
 
   if (!filtered.length) {
     const emptyMsg = !state.historyJobId && !state.activeSessionId
@@ -828,7 +907,6 @@ export function renderHistoryTimeline(events, filter = state.historyFilter) {
   }
 
   listEl.innerHTML = '';
-  const activeClarify = isClarificationActiveForRail();
   const lastClarifyIdx = filtered.reduce((acc, ev, idx) => (ev.kind === 'clarification_requested' ? idx : acc), -1);
 
   filtered.forEach((ev, idx) => {
@@ -927,6 +1005,9 @@ export function renderHistoryTimeline(events, filter = state.historyFilter) {
     // Inline interactive review table on the active clarification doubt bubble
     const revItems = Array.isArray(ev.review_items) ? ev.review_items.filter(Boolean) : [];
     const isCurrentBlocker = activeClarify && ev.kind === 'clarification_requested' && idx === lastClarifyIdx;
+    if (isCurrentBlocker) {
+      row.classList.add('is-active-doubt');
+    }
     if (revItems.length) {
       if (isCurrentBlocker) {
         const rBox = document.createElement('div');
@@ -1216,16 +1297,24 @@ export function initHistoryRail() {
   studioActions.onClarificationAction = (payload) => recordClarificationAction(payload);
   studioActions.toggleHistoryRail = (force) => toggleHistoryRail(force);
   studioActions.toggleAnalyticsPanel = (force) => toggleAnalyticsPanel(force);
+  studioActions.syncChatComposerState = () => syncChatComposerState();
   studioActions.onClarificationCleared = () => {
+    clearTimeout(_focusChatTimer);
     const chatIn = document.getElementById('railChatInput');
     if (chatIn) chatIn.value = '';
     syncChatComposerState();
     renderHistoryTimeline(state.historyEvents, state.historyFilter);
   };
   studioActions.onClarificationOpened = (payload) => {
-    if (payload && payload.fromBuild && !payload.forceDialog) {
+    const isBuildDoubt = Boolean(payload && payload.fromBuild && !payload.forceDialog);
+    const justArrived = Boolean(payload && payload.justArrived);
+    if (isBuildDoubt) {
       state.historyAnalyticsOpen = false;
       try { localStorage.setItem(RAIL_ANALYTICS_KEY, '0'); } catch (e) {}
+      if (state.historyFilter !== 'all' && state.historyFilter !== 'doubts') {
+        const allBtn = document.querySelector('#historyFilterPills .history-filter-btn[data-hfilter="all"]');
+        setHistoryFilter('all', allBtn);
+      }
       if (!state.historyRailOpen) {
         toggleHistoryRail(true);
       } else {
@@ -1238,11 +1327,20 @@ export function initHistoryRail() {
     }
     syncChatComposerState();
     if (payload && payload.jobId) {
+      if (state.historyJobId !== payload.jobId) {
+        state.historyJobId = payload.jobId;
+      }
+      renderHistoryTimeline(state.historyEvents, state.historyFilter);
       loadSessionHistory(payload.jobId, { quiet: true }).then(() => {
-        if (!state.historyAnalyticsOpen) requestAnimationFrame(() => scrollChatToLatest());
+        if (!state.historyAnalyticsOpen) {
+          requestAnimationFrame(() => revealActiveDoubtInChat({ focusInput: isBuildDoubt, pulse: justArrived }));
+        }
       });
     } else {
       renderHistoryTimeline(state.historyEvents, state.historyFilter);
+      if (isBuildDoubt && !state.historyAnalyticsOpen) {
+        requestAnimationFrame(() => revealActiveDoubtInChat({ focusInput: true, pulse: justArrived }));
+      }
     }
   };
 

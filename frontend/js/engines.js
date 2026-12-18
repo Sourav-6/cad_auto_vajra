@@ -1,4 +1,4 @@
-import { state, DEFAULT_BUILD_BTN_HTML, DEFAULT_STOP_BTN_HTML, getSession, kernelEngineBlockMessage, kernelLabel } from './state.js';
+import { studioActions, state, DEFAULT_BUILD_BTN_HTML, DEFAULT_STOP_BTN_HTML, getSession, kernelEngineBlockMessage, kernelLabel } from './state.js';
 import { appendLog, playTactileSound, syncSegmentGlide, updateAllGlideIndicators } from './feedback.js';
 
 export function applyKernelUiState() {
@@ -84,6 +84,7 @@ export function restoreBuildButton() {
   }
   state.activeBuildId = null;
   state.stopRequested = false;
+  studioActions.syncChatComposerState?.();
 }
 
 export function updateBuildButtonForSession() {

@@ -93,6 +93,12 @@ export function showClarificationModal(doubtText, options = {}) {
       }, 120);
     }
   }
+  const justArrived = Boolean(
+    options.fromBuild
+    && !options.forceDialog
+    && !options.repeatPrompt
+    && (!sameRequest || doubtChanged || !state.historyRailOpen || state.historyAnalyticsOpen)
+  );
   studioActions.onClarificationOpened?.({
     jobId: state.clarificationJobId,
     doubtText: text,
@@ -101,6 +107,7 @@ export function showClarificationModal(doubtText, options = {}) {
     template: inputEl ? inputEl.value : '',
     fromBuild: Boolean(options.fromBuild),
     forceDialog: Boolean(options.forceDialog),
+    justArrived,
   });
 }
 
@@ -521,7 +528,14 @@ export function presentNeedsInput(data) {
   const reviewItems = normalizeReviewItems(data);
   const jobId = String((data && (data.job_id || data.session_id || data.id)) || state.lastResumableJobId || state.activeSessionId || '');
   if (jobId) state.dismissedClarifications.delete(jobId);
-  showClarificationModal(summary, { jobId, reviewItems, data, reviewSummary: summary, fromBuild: true });
+  showClarificationModal(summary, {
+    jobId,
+    reviewItems,
+    data,
+    reviewSummary: summary,
+    fromBuild: true,
+    repeatPrompt: Boolean(data && data._repeatPrompt),
+  });
 }
 
 export function syncClarificationForSession(session) {
