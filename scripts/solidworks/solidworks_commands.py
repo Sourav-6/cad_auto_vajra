@@ -30,7 +30,7 @@ from solidworks_api import (
 KERNEL = "solidworks"
 
 #: Bumped whenever a command's parameters, tiers or semantics change.
-MANIFEST_VERSION = 11
+MANIFEST_VERSION = 12
 
 
 class CommandError(SolidWorksError):
@@ -324,7 +324,6 @@ _UNSUPPORTED: Dict[str, str] = {
     "surface.sweep": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.loft": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.boundary": "surfaces are gated on D11/D12 and scheduled for M3.5",
-    "surface.patch": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.offset": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.extend": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.trim": "surfaces are gated on D11/D12 and scheduled for M3.5",
@@ -2223,4 +2222,18 @@ def _timeline_roll_to(context: CommandContext, params: Dict[str, Any]) -> Dict[s
     feature = _required(params, "feature")
     location = int(params.get("location", 2))
     result = context.modeller.roll_to(feature=str(feature), location=location)
+    return result
+
+
+# --- M3.5 surface patch (best-effort: COM fill surface; needs a SolidWorks machine) ---
+
+@command("surface.patch", "medium",
+         "Create a filled/planar surface from the last sketch loop (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"resolution": "float (default 0.01)", "name": "str (optional)"},
+         required=(),
+         needs=("finished_sketch",))
+def _surface_patch(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    resolution = float(params.get("resolution", 0.01))
+    name = context.feature_name(params.get("name"), "Surface-Patch")
+    result = context.modeller.surface_patch(resolution=resolution, name=name)
     return result

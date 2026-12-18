@@ -3617,6 +3617,41 @@ class SolidWorksDocument:
         self._features.append(str(name))
         return {"feature": str(name), "angle_deg": float(angle_deg)}
 
+    def surface_patch(self, resolution: float = 0.01,
+                      name: str = "Surface-Patch") -> Dict[str, Any]:
+        """Create a filled (planar) surface from the last sketch loop (best-effort).
+
+        The sketch must be a closed loop. Uses InsertFillSurface.
+        """
+        self._select_last_sketch()
+        fn = getattr(self.fm, "InsertFillSurface", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks filled surface is not available on this build "
+                "(InsertFillSurface missing)"
+            )
+        feat = None
+        try:
+            feat = fn(float(resolution))
+        except Exception:
+            feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError(
+                "SolidWorks could not create the filled surface; "
+                "check that the sketch forms a closed loop"
+            )
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "resolution": float(resolution)}
+
     def hole(self, plane: str, offset_mm: float, points: Sequence[Sequence[float]],
              diameter_mm: float, hole_type: str = "simple",
              depth_mm: Optional[float] = None, through_all: bool = False,
