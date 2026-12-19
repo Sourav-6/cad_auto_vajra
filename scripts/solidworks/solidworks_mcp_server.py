@@ -46,7 +46,6 @@ PROTOCOL_VERSION = "2024-11-05"
 
 #: SolidCraft tools the bridges may still call that have no SolidWorks analogue.
 _SOLIDCRAFT_ONLY_TOOLS = {
-    "screenshot": "rendered viewport captures are a SolidCraft-only tool in this scaffold",
     "compare_picture": "image comparison is a SolidCraft-only tool in this scaffold",
 }
 
@@ -85,6 +84,8 @@ Supported commands (W1/W2 subset)
 Anything else (loft, sweep, hole wizard, shell, patterns, surfaces, freeform)
 fails with `not supported by the SolidWorks backend` and is marked
 `review_required`.  Do not replace an unsupported feature with a rough box.
+
+Screenshots are supported via `screenshot` (saves the current view as PNG).
 
 Workflow
 1. `new_design` or `open`, then `inspect_design`.
@@ -169,8 +170,9 @@ class SolidWorksServer:
             return item
 
         return [
-            {"name": "new_design", "description": "Create a new SolidWorks part.",
-             "inputSchema": schema({"template": {"type": "string"}})},
+            {"name": "new_design", "description": "Create a new SolidWorks part or assembly.",
+             "inputSchema": schema({"template": {"type": "string"},
+                                    "type": {"type": "string", "enum": ["part", "assembly"]}})},
             {"name": "open", "description": "Open an existing SolidWorks part.",
              "inputSchema": schema({"path": {"type": "string"}}, ["path"])},
             {"name": "save", "description": "Save the open part as .sldprt.",
@@ -207,6 +209,10 @@ class SolidWorksServer:
              "inputSchema": schema({"skill": {"type": "string"}})},
             {"name": "validate", "description": "Check that a closed solid exists.",
              "inputSchema": schema()},
+            {"name": "screenshot", "description": "Capture the current view as a PNG image.",
+             "inputSchema": schema({"view": {"type": "string"},
+                                    "width": {"type": "integer"},
+                                    "height": {"type": "integer"}})},
         ]
 
     def call_tool(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -255,10 +261,15 @@ class SolidWorksServer:
     def _tool_new_design(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         session = self._get_session()
         template = arguments.get("template")
-        self._doc = session.new_part(template) if template else session.new_part()
+        doc_type = str(arguments.get("type") or "part").strip().lower()
+        if doc_type == "assembly":
+            self._doc = session.new_assembly(template)
+        else:
+            self._doc = session.new_part(template) if template else session.new_part()
         self._context = CommandContext(self._doc)
-        _log(f"new_design template={template or 'default'}")
-        return {"ok": True, "document": getattr(self._doc, "title", ""), "kernel": KERNEL}
+        _log(f"new_design type={doc_type} template={template or 'default'}")
+        return {"ok": True, "document": getattr(self._doc, "title", ""), "kernel": KERNEL,
+                "type": doc_type}
 
     def _tool_open(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         path = str(arguments.get("path") or "").strip()
@@ -284,10 +295,10 @@ class SolidWorksServer:
         if not path:
             raise CommandError("export needs a path")
         suffix = Path(path).suffix.lower()
-        if suffix not in {".step", ".stp"}:
+        if suffix not in {".step", ".stp", ".sldasm"}:
             raise UnsupportedCommand(
                 f"export {suffix or '(no extension)'} is not supported by the SolidWorks "
-                "backend yet; use .step"
+                "backend yet; use .step or .sldasm"
             )
         exported = self._doc.export(path)
         return {"ok": True, "path": exported}
@@ -299,6 +310,40 @@ class SolidWorksServer:
         self._context = None
         _log("close_design")
         return {"ok": True, "closed": True}
+
+    def _tool_screenshot(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        self._require_document()
+        import base64
+        import os
+        import tempfile
+        view = str(arguments.get("view") or "iso").strip().lower()
+        # Try to set the named view before capturing.
+        try:
+            named = {"iso": "Isometric", "top": "Top", "front": "Front",
+                     "right": "Right", "back": "Back", "left": "Left",
+                     "bottom": "Bottom"}.get(view, view.title())
+            self._doc.call(lambda: self._doc.doc.ShowNamedView2(named, -1))
+        except Exception:
+            pass
+        try:
+            self._doc.call(lambda: self._doc.doc.ViewZoomToFit())
+        except Exception:
+            pass
+        fd, tmp_path = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        try:
+            saved = self._doc.call(lambda: self._doc.save_as_png(tmp_path))
+            if not os.path.exists(tmp_path) or os.path.getsize(tmp_path) == 0:
+                raise SolidWorksError("SolidWorks did not produce a screenshot")
+            with open(tmp_path, "rb") as fh:
+                data = base64.b64encode(fh.read()).decode("ascii")
+        finally:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        return {"content": [{"type": "image", "data": data,
+                            "mimeType": "image/png"}]}
 
     # -- modeling tools ----------------------------------------------------
     def _tool_batch(self, arguments: Dict[str, Any]) -> Dict[str, Any]:

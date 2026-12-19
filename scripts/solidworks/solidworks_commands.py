@@ -30,7 +30,7 @@ from solidworks_api import (
 KERNEL = "solidworks"
 
 #: Bumped whenever a command's parameters, tiers or semantics change.
-MANIFEST_VERSION = 7
+MANIFEST_VERSION = 20
 
 
 class CommandError(SolidWorksError):
@@ -303,9 +303,6 @@ _UNSUPPORTED: Dict[str, str] = {
     # solid.draft implemented in W2b (best-effort: COM draft call; needs a SolidWorks machine)
     # solid.sweep / solid.loft / solid.rib implemented in W3 (remote-gated: COM signatures need real-SW verification)
     "solid.boundary_fill": "boundary features are scheduled for W3",
-    "solid.emboss": "wrap/emboss is an E-tier feature and is not enabled",
-    "solid.remove": "delete-face is scheduled for W3",
-    "solid.replace_face": "replace-face is scheduled for W3",
     "solid.box": "primitive boxes are not translated yet; draw a rectangle and extrude",
     "solid.cylinder": "primitive cylinders are not translated yet; draw a circle and extrude",
     "form.surface": "freeform is not supported by the SolidWorks backend",
@@ -323,20 +320,8 @@ _UNSUPPORTED: Dict[str, str] = {
     "sketch.arc.tangent": "tangent and multi-tangent arcs are scheduled for W2",
     "sketch.circle.two_tangent": "tangent circles are scheduled for W2",
     "sketch.circle.three_tangent": "tangent circles are scheduled for W2",
-    "surface.extrude": "surfaces are gated on D11/D12 and scheduled for M3.5",
-    "surface.revolve": "surfaces are gated on D11/D12 and scheduled for M3.5",
-    "surface.sweep": "surfaces are gated on D11/D12 and scheduled for M3.5",
-    "surface.loft": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.boundary": "surfaces are gated on D11/D12 and scheduled for M3.5",
-    "surface.patch": "surfaces are gated on D11/D12 and scheduled for M3.5",
-    "surface.offset": "surfaces are gated on D11/D12 and scheduled for M3.5",
-    "surface.extend": "surfaces are gated on D11/D12 and scheduled for M3.5",
-    "surface.trim": "surfaces are gated on D11/D12 and scheduled for M3.5",
-    "surface.untrim": "surfaces are gated on D11/D12 and scheduled for M3.5",
-    "surface.ruled": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "surface.fillet": "surfaces are gated on D11/D12 and scheduled for M3.5",
-    "surface.stitch": "surfaces are gated on D11/D12 and scheduled for M3.5",
-    "surface.thicken": "surfaces are gated on D11/D12 and scheduled for M3.5",
     "form.prototype.*": "freeform is not supported by the SolidWorks backend",
 }
 
@@ -1969,6 +1954,49 @@ def _solid_rib(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any
     return result
 
 
+# --- W3 emboss/wrap (best-effort: COM wrap call; needs a SolidWorks machine) ---
+
+@command("solid.emboss", "medium",
+         "Wrap/emboss a sketch contour onto a target face (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"sketch": "finished sketch name", "face": "face id or name",
+                 "thickness": "mm|expression (default 0)",
+                 "type": "emboss|deboss (default emboss)",
+                 "reverse": "bool (default false)", "name": "str (optional)"},
+         required=("sketch", "face"),
+         needs=("body",))
+def _solid_emboss(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    sketch = _required(params, "sketch")
+    face = _required(params, "face")
+    thickness = context.length(params.get("thickness", 0.0), "thickness") if params.get("thickness") is not None else 0.0
+    result = context.modeller.emboss(
+        sketch=str(sketch),
+        target_face=face,
+        thickness_mm=thickness,
+        emboss_type=str(params.get("type", "emboss")),
+        reverse=bool(params.get("reverse", False)),
+        name=context.feature_name(params.get("name"), "Emboss"),
+    )
+    return result
+
+
+# --- W3 delete face (best-effort: COM delete-face call; needs a SolidWorks machine) ---
+
+@command("solid.remove", "medium",
+         "Delete a face (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"face": "face id or name", "refill": "bool (default true)",
+                 "name": "str (optional)"},
+         required=("face",),
+         needs=("body",))
+def _solid_remove(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    face = _required(params, "face")
+    result = context.modeller.delete_face(
+        face=face,
+        refill=bool(params.get("refill", True)),
+        name=context.feature_name(params.get("name"), "DeleteFace"),
+    )
+    return result
+
+
 # --- W2b hole wizard (best-effort: simple/counterbore/clearance via cut extrude) ---
 
 @command("solid.hole", "medium",
@@ -2123,3 +2151,280 @@ def _solid_draft(context: CommandContext, params: Dict[str, Any]) -> Dict[str, A
 
 
 
+
+
+@command("assembly.add_component", "medium", "Add a component from a part file to the assembly.",
+         params={"path": "str (.sldprt path)", "config": "str (default 'Default')",
+                 "x": "mm (optional)", "y": "mm (optional)", "z": "mm (optional)"},
+         required=("path",),
+         needs=("assembly",))
+def _assembly_add_component(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    path = str(_required(params, "path"))
+    config = str(params.get("config") or "Default")
+    x = float(params.get("x") or 0.0)
+    y = float(params.get("y") or 0.0)
+    z = float(params.get("z") or 0.0)
+    name = context.modeller.add_component(path, config, x, y, z)
+    return {"component": name, "path": path}
+
+
+@command("surface.extrude", "medium", "Extrude the last sketch into a surface body.",
+         params={"distance": "mm|expression", "direction": "positive|negative (default positive)",
+                 "name": "str (optional)"},
+         required=("distance",),
+         needs=("finished_sketch",))
+def _surface_extrude(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    distance = context.length(_required(params, "distance"), "extrude distance")
+    if distance <= 0:
+        raise CommandError("surface extrude distance must be greater than zero")
+    direction = str(params.get("direction") or "positive").lower()
+    if direction not in {"positive", "negative"}:
+        raise CommandError(f"surface extrude direction {direction!r} is not supported")
+    name = context.feature_name(params.get("name"), "Surface-Extrude")
+    result = context.modeller.surface_extrude(distance, direction, name)
+    result.setdefault("distance_mm", distance)
+    return result
+
+
+@command("surface.revolve", "medium", "Revolve the last sketch into a surface body (sketch needs a centerline).",
+         params={"angle": "deg|expression (default 360)", "name": "str (optional)"},
+         required=(),
+         needs=("finished_sketch",))
+def _surface_revolve(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    angle = context.angle(params.get("angle", 360.0), "revolve angle")
+    if angle <= 0 or angle > 360.0:
+        raise CommandError("revolve angle must be between 0 and 360 degrees")
+    name = context.feature_name(params.get("name"), "Surface-Revolve")
+    result = context.modeller.surface_revolve(angle, name)
+    result.setdefault("angle_deg", angle)
+    return result
+
+
+# --- M4 timeline (best-effort: COM roll call; needs a SolidWorks machine) ---
+
+@command("timeline.roll_to", "medium",
+         "Roll the feature tree to a named feature (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"feature": "feature name", "location": "int (default 2)",
+                 "name": "str (optional)"},
+         required=("feature",),
+         needs=("body",))
+def _timeline_roll_to(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    feature = _required(params, "feature")
+    location = int(params.get("location", 2))
+    result = context.modeller.roll_to(feature=str(feature), location=location)
+    return result
+
+
+# --- M3.5 surface patch (best-effort: COM fill surface; needs a SolidWorks machine) ---
+
+@command("surface.patch", "medium",
+         "Create a filled/planar surface from the last sketch loop (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"resolution": "float (default 0.01)", "name": "str (optional)"},
+         required=(),
+         needs=("finished_sketch",))
+def _surface_patch(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    resolution = float(params.get("resolution", 0.01))
+    name = context.feature_name(params.get("name"), "Surface-Patch")
+    result = context.modeller.surface_patch(resolution=resolution, name=name)
+    return result
+
+
+# --- M3.5 surface untrim (best-effort: COM call; needs a SolidWorks machine) ---
+
+@command("surface.untrim", "medium",
+         "Untrim a surface (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"face_untrim_type": "int (default 0)", "edge_untrim_type": "int (default 0)",
+                 "distance": "mm|expression (default 0)", "merge": "bool (default true)",
+                 "name": "str (optional)"},
+         required=(),
+         needs=("body",))
+def _surface_untrim(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    distance = context.length(params.get("distance", 0.0), "distance") if params.get("distance") is not None else 0.0
+    result = context.modeller.surface_untrim(
+        face_untrim_type=int(params.get("face_untrim_type", 0)),
+        edge_untrim_type=int(params.get("edge_untrim_type", 0)),
+        distance_mm=distance,
+        merge=bool(params.get("merge", True)),
+        name=context.feature_name(params.get("name"), "Surface-Untrim"),
+    )
+    return result
+
+
+# --- M3.5 surface ruled (best-effort: COM call; needs a SolidWorks machine) ---
+
+@command("surface.ruled", "medium",
+         "Create a ruled surface from an edge (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"edge": "edge id or name", "length": "mm|expression (default 10)",
+                 "type": "int (default 0)", "flip_pull": "bool (default false)",
+                 "flip_dir": "bool (default false)", "trim_and_sew": "bool (default false)",
+                 "angle": "deg|expression (default 0)", "name": "str (optional)"},
+         required=("edge",),
+         needs=("body",))
+def _surface_ruled(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    edge = _required(params, "edge")
+    length = context.length(params.get("length", 10.0), "length")
+    result = context.modeller.surface_ruled(
+        edge=edge,
+        length_mm=length,
+        ruled_type=int(params.get("type", 0)),
+        flip_pull=bool(params.get("flip_pull", False)),
+        flip_dir=bool(params.get("flip_dir", False)),
+        trim_and_sew=bool(params.get("trim_and_sew", False)),
+        angle_deg=context.angle(params.get("angle", 0.0), "angle"),
+        name=context.feature_name(params.get("name"), "Surface-Ruled"),
+    )
+    return result
+
+
+# --- M3.5 surface sweep (best-effort: COM call; needs a SolidWorks machine) ---
+
+@command("surface.sweep", "medium",
+         "Sweep a profile sketch into a surface (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"profile": "finished sketch name", "path": "sketch name or edge reference",
+                 "name": "str (optional)"},
+         required=("profile", "path"),
+         needs=("body",))
+def _surface_sweep(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    profile = _required(params, "profile")
+    path = _required(params, "path")
+    result = context.modeller.surface_sweep(
+        profile_sketch=str(profile), path=path,
+        name=context.feature_name(params.get("name"), "Surface-Sweep"),
+    )
+    return result
+
+
+# --- M3.5 surface trim (best-effort: COM call; needs a SolidWorks machine) ---
+
+@command("surface.trim", "medium",
+         "Trim surfaces (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"mutual": "bool (default true)", "split_system": "bool (default true)",
+                 "split_linear": "bool (default false)", "remove_picked": "bool (default false)",
+                 "sew": "bool (default true)", "name": "str (optional)"},
+         required=(),
+         needs=("body",))
+def _surface_trim(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    result = context.modeller.surface_trim(
+        mutual=bool(params.get("mutual", True)),
+        split_system=bool(params.get("split_system", True)),
+        split_linear=bool(params.get("split_linear", False)),
+        remove_picked=bool(params.get("remove_picked", False)),
+        sew=bool(params.get("sew", True)),
+        name=context.feature_name(params.get("name"), "Surface-Trim"),
+    )
+    return result
+
+
+# --- M3.5 surface offset/extend + replace face + stitch (IModelDoc2 methods) ---
+
+@command("surface.offset", "medium",
+         "Offset a surface (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"thickness": "mm|expression", "reverse": "bool (default false)",
+                 "name": "str (optional)"},
+         required=("thickness",),
+         needs=("body",))
+def _surface_offset(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    thickness = context.length(_required(params, "thickness"), "thickness")
+    result = context.modeller.surface_offset(
+        thickness_mm=thickness,
+        reverse=bool(params.get("reverse", False)),
+        name=context.feature_name(params.get("name"), "Surface-Offset"),
+    )
+    return result
+
+
+@command("surface.extend", "medium",
+         "Extend a surface (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"extend_linear": "bool (default true)", "end_condition": "int (default 0)",
+                 "distance": "mm|expression (default 0)", "name": "str (optional)"},
+         required=(),
+         needs=("body",))
+def _surface_extend(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    distance = context.length(params.get("distance", 0.0), "distance") if params.get("distance") is not None else 0.0
+    result = context.modeller.surface_extend(
+        extend_linear=bool(params.get("extend_linear", True)),
+        end_condition=int(params.get("end_condition", 0)),
+        distance_mm=distance,
+        name=context.feature_name(params.get("name"), "Surface-Extend"),
+    )
+    return result
+
+
+@command("solid.replace_face", "medium",
+         "Replace a face (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"name": "str (optional)"},
+         required=(),
+         needs=("body",))
+def _solid_replace_face(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    result = context.modeller.replace_face(
+        name=context.feature_name(params.get("name"), "ReplaceFace"),
+    )
+    return result
+
+
+@command("surface.stitch", "medium",
+         "Stitch/knit surfaces into a solid (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"name": "str (optional)"},
+         required=(),
+         needs=("body",))
+def _surface_stitch(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    result = context.modeller.surface_stitch(
+        name=context.feature_name(params.get("name"), "Surface-Stitch"),
+    )
+    return result
+
+
+# --- M3.5 surface thicken (best-effort: tries IModelDoc2 + FeatureManager) ---
+
+@command("surface.thicken", "medium",
+         "Thicken a surface into a solid (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"thickness": "mm|expression", "direction": "int (default 0)",
+                 "face_index": "int (default 0)", "fill_volume": "bool (default false)",
+                 "name": "str (optional)"},
+         required=("thickness",),
+         needs=("body",))
+def _surface_thicken(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    thickness = context.length(_required(params, "thickness"), "thickness")
+    result = context.modeller.thicken(
+        thickness_mm=thickness,
+        direction=int(params.get("direction", 0)),
+        face_index=int(params.get("face_index", 0)),
+        fill_volume=bool(params.get("fill_volume", False)),
+        name=context.feature_name(params.get("name"), "Thicken"),
+    )
+    return result
+
+
+# --- M3.5 surface loft (best-effort: IModelDoc2.InsertLoftRefSurface) ---
+
+@command("surface.loft", "medium",
+         "Loft profiles into a surface (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"closed": "bool (default false)", "keep_tangency": "bool (default true)",
+                 "force_non_rational": "bool (default false)", "name": "str (optional)"},
+         required=(),
+         needs=("body",))
+def _surface_loft(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    result = context.modeller.surface_loft(
+        closed=bool(params.get("closed", False)),
+        keep_tangency=bool(params.get("keep_tangency", True)),
+        force_non_rational=bool(params.get("force_non_rational", False)),
+        name=context.feature_name(params.get("name"), "Surface-Loft"),
+    )
+    return result
+
+
+# --- M3.5 surface cut (best-effort: IModelDoc2.InsertCutSurface) ---
+
+@command("surface.cut", "medium",
+         "Cut a surface with another surface (best-effort: COM call only; needs a SolidWorks machine).",
+         params={"flip": "bool (default false)", "keep_piece_index": "int (default 0)",
+                 "name": "str (optional)"},
+         required=(),
+         needs=("body",))
+def _surface_cut(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    result = context.modeller.surface_cut(
+        flip=bool(params.get("flip", False)),
+        keep_piece_index=int(params.get("keep_piece_index", 0)),
+        name=context.feature_name(params.get("name"), "Surface-Cut"),
+    )
+    return result
