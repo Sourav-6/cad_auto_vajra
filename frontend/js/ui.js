@@ -67,14 +67,12 @@ export function initResizableLayout() {
 
   const rightCol = document.getElementById('rightColSplitter');
   bindDrag(rightCol, (mv) => {
-    const mainRect = document.querySelector('main')?.getBoundingClientRect();
-    if (!mainRect) return;
-    const maxW = Math.min(760, Math.max(360, Math.round(mainRect.width - 360)));
-    const w = Math.round(Math.min(maxW, Math.max(280, mainRect.right - mv.clientX - 24)));
+    const maxW = Math.min(760, Math.max(360, Math.round(window.innerWidth - 48)));
+    const w = Math.round(Math.min(maxW, Math.max(310, window.innerWidth - 16 - mv.clientX)));
     root.style.setProperty('--history-rail-w', `${w}px`);
     try {
       localStorage.setItem('solidflow.layout.history_w', String(w));
-      localStorage.setItem('solidflow.layout.history_wide', w >= 480 ? '1' : '0');
+      localStorage.setItem('solidflow.layout.history_wide', w >= 500 ? '1' : '0');
     } catch (e) {}
   }, () => {
     root.style.setProperty('--history-rail-w', '350px');
@@ -271,12 +269,21 @@ export function initCommandPaletteAndHotkeys() {
       return;
     }
     if (event.key === 'Escape') {
+      const hadOverlay = Boolean(
+        document.getElementById('cmdPalette')?.classList.contains('open')
+        || !document.getElementById('stageContextMenu')?.hidden
+        || !document.getElementById('modelPickerPopover')?.hidden
+      );
       closeCommandPalette();
       closeStageContextMenu();
       toggleSysStatusPopover(false);
       toggleSessionHistory(false);
       closeModelPicker();
       if (state.loupeEnabled) toggleLoupe(false);
+      const activeTag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
+      if (!hadOverlay && state.historyRailOpen && activeTag !== 'textarea' && activeTag !== 'input') {
+        studioActions.toggleHistoryRail?.(false);
+      }
       return;
     }
     const tag = (event.target && event.target.tagName || '').toLowerCase();

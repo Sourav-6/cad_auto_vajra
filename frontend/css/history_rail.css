@@ -17,7 +17,7 @@
 }
 
 #btnHistoryRailToggle {
-  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease, box-shadow 200ms ease, transform 180ms var(--ease-out-expo);
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease, transform 200ms var(--ease-out-expo);
 }
 
 #btnHistoryRailToggle[aria-pressed="true"] {
@@ -27,91 +27,72 @@
   box-shadow: 0 0 0 1px var(--accent-border);
 }
 
-.right-col-splitter {
-  display: none;
-}
-
 .history-rail {
+  position: fixed;
+  top: var(--history-rail-top, 160px);
+  right: 16px;
+  bottom: 16px;
+  width: clamp(310px, var(--history-rail-w, 380px), calc(100vw - 32px));
+  max-width: 760px;
+  z-index: 50;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  contain: layout style;
+  transform-origin: calc(100% - 36px) top;
+  will-change: transform, opacity;
+  transition:
+    transform 380ms var(--ease-soothing-enter),
+    opacity 240ms ease,
+    width 300ms var(--ease-soothing-enter),
+    display 380ms allow-discrete;
 }
 
-@media (min-width: 1061px) {
-  body:not(.is-resizing-layout) main:not(.is-hydrating) {
-    transition: grid-template-columns 280ms var(--ease-out-expo), padding-right 280ms var(--ease-out-expo);
-  }
-  body.is-resizing-layout main,
-  body.is-resizing-layout .history-rail,
-  body.is-resizing-layout .history-rail-card,
-  body.is-resizing-layout .right-col-splitter,
-  main.is-hydrating,
-  main.is-hydrating .history-rail,
-  main.is-hydrating .history-rail-card,
-  main.is-hydrating .right-col-splitter {
-    transition: none !important;
-  }
-  .right-col-splitter {
-    display: flex;
-    overflow: hidden;
-    transition: opacity 180ms ease, visibility 0s linear;
-  }
-  main.is-history-collapsed .right-col-splitter {
+.history-rail .right-col-splitter {
+  position: absolute;
+  left: -6px;
+  top: 14px;
+  bottom: 14px;
+  width: 12px;
+  min-height: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+body.is-resizing-layout .history-rail,
+main.is-hydrating .history-rail {
+  transition: none !important;
+}
+
+main:not(.is-history-collapsed) .history-rail {
+  display: flex;
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  pointer-events: auto;
+  @starting-style {
     opacity: 0;
-    pointer-events: none;
-    visibility: hidden;
-    width: 0;
-    min-height: 0;
-    transition: opacity 120ms ease, visibility 0s linear 200ms;
+    transform: translate3d(24px, -10px, 0) scale(0.968);
   }
-  .history-rail {
-    position: sticky;
-    top: 76px;
-    height: clamp(480px, calc(100vh - 198px), 820px);
-    max-height: calc(100vh - 94px);
-    overflow: hidden;
-    transform-origin: right center;
-    opacity: 1;
-    visibility: visible;
-    transition: opacity 210ms ease, visibility 0s linear;
-  }
-  main.is-history-collapsed .history-rail {
-    opacity: 0;
-    visibility: hidden;
-    pointer-events: none;
-    transition: opacity 190ms ease, visibility 0s linear 280ms;
-  }
-  .history-rail-card {
-    opacity: 1;
-    transform: translateX(0) scale(1);
-    transform-origin: right center;
-    transition: transform 280ms var(--ease-out-expo), opacity 200ms ease, box-shadow 220ms ease;
-    will-change: transform, opacity;
-  }
-  main.is-history-collapsed .history-rail-card {
-    opacity: 0;
-    transform: translateX(20px) scale(0.985);
-    min-width: clamp(270px, var(--history-rail-w, 350px), 760px);
-  }
+}
+
+main:not(.is-history-collapsed) .history-rail .rail-pane-stage {
+  animation: railStageSettle 320ms var(--ease-out-expo) both;
+}
+
+main.is-history-collapsed .history-rail {
+  display: none;
+  opacity: 0;
+  transform: translate3d(20px, -8px, 0) scale(0.972);
+  pointer-events: none;
+  transition:
+    transform 210ms var(--ease-soothing-exit),
+    opacity 170ms ease,
+    display 210ms allow-discrete;
 }
 
 @media (min-width: 1061px) and (max-width: 1359px) {
-  main {
-    max-width: 100%;
-    padding: 0 14px;
-    gap: 0 4px;
-  }
-  main:not(.is-history-collapsed) {
-    grid-template-columns: clamp(256px, 21.5vw, var(--sidebar-w, 305px)) 10px minmax(0, 1fr) 10px clamp(270px, var(--history-rail-w, 325px), 52vw);
-  }
-  main.is-history-collapsed {
-    grid-template-columns: clamp(256px, 21.5vw, var(--sidebar-w, 320px)) 10px minmax(0, 1fr) 0px 0px;
-    padding-right: 6px;
-  }
-  main.is-history-collapsed .history-rail-card {
-    min-width: clamp(270px, var(--history-rail-w, 325px), 52vw);
-  }
   .brand-sub {
     display: none;
   }
@@ -130,56 +111,17 @@
   }
 }
 
-@media (min-width: 1360px) {
-  main {
-    max-width: 1920px;
-  }
-  main:not(.is-history-collapsed) {
-    grid-template-columns: var(--sidebar-w, 350px) 10px minmax(0, 1fr) 10px clamp(280px, var(--history-rail-w, 350px), 760px);
-  }
-  main.is-history-collapsed {
-    grid-template-columns: var(--sidebar-w, 350px) 10px minmax(0, 1fr) 0px 0px;
-    padding-right: 12px;
-  }
-  main.is-history-collapsed .history-rail-card {
-    min-width: clamp(280px, var(--history-rail-w, 350px), 760px);
-  }
-}
-
-@media (max-width: 1060px) {
+@media (max-width: 680px) {
   .history-rail {
-    position: fixed;
-    top: 68px;
-    right: 12px;
-    bottom: 12px;
-    width: min(380px, calc(100vw - 24px));
-    z-index: 60;
-    margin-top: 0;
-    max-height: none;
-    transform-origin: right center;
-    transition:
-      transform 280ms var(--ease-out-expo),
-      opacity 210ms ease,
-      display 280ms allow-discrete;
-    will-change: transform, opacity;
+    top: 64px;
+    left: 10px;
+    right: 10px;
+    bottom: 10px;
+    width: auto;
+    max-width: none;
   }
-  main:not(.is-history-collapsed) .history-rail {
-    display: flex;
-    opacity: 1;
-    transform: translateX(0) scale(1);
-    @starting-style {
-      opacity: 0;
-      transform: translateX(28px) scale(0.985);
-    }
-  }
-  main:not(.is-history-collapsed) .history-rail-card {
-    box-shadow: var(--shadow-popover);
-  }
-  main.is-history-collapsed .history-rail {
+  .history-rail .right-col-splitter {
     display: none;
-    opacity: 0;
-    transform: translateX(24px) scale(0.985);
-    pointer-events: none;
   }
 }
 
@@ -187,8 +129,21 @@
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
+  height: 100%;
   max-height: 100%;
   min-height: 0;
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-popover);
+  contain: layout paint;
+  transition: border-color 180ms ease;
+}
+
+.history-rail-card::before {
+  display: none;
+}
+
+.history-rail-card.has-active-doubt {
+  border-color: var(--warn-border);
 }
 
 .history-rail-head {
@@ -749,6 +704,7 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  contain: layout style paint;
 }
 
 .rail-pane {
@@ -759,26 +715,27 @@
   height: 100%;
   width: 100%;
   overflow: hidden;
+  contain: layout style paint;
   opacity: 1;
-  transform: translateX(0) scale(1);
+  transform: translate3d(0, 0, 0);
   transition:
-    opacity 200ms ease,
-    transform 260ms var(--ease-out-expo),
-    display 260ms allow-discrete;
+    opacity 220ms ease,
+    transform 300ms var(--ease-soothing-enter),
+    display 300ms allow-discrete;
   will-change: transform, opacity;
 }
 
 #railChatPane:not([hidden]) {
   @starting-style {
     opacity: 0;
-    transform: translateX(-16px) scale(0.99);
+    transform: translate3d(-14px, 0, 0);
   }
 }
 
 #railAnalyticsPane:not([hidden]) {
   @starting-style {
     opacity: 0;
-    transform: translateX(18px) scale(0.99);
+    transform: translate3d(14px, 0, 0);
   }
 }
 
@@ -788,7 +745,11 @@
   inset: 0;
   pointer-events: none;
   opacity: 0;
-  transform: translateX(-14px) scale(0.99);
+  transform: translate3d(-12px, 0, 0);
+  transition:
+    opacity 160ms ease,
+    transform 190ms var(--ease-soothing-exit),
+    display 190ms allow-discrete;
 }
 
 #railAnalyticsPane[hidden] {
@@ -797,7 +758,11 @@
   inset: 0;
   pointer-events: none;
   opacity: 0;
-  transform: translateX(16px) scale(0.99);
+  transform: translate3d(12px, 0, 0);
+  transition:
+    opacity 160ms ease,
+    transform 190ms var(--ease-soothing-exit),
+    display 190ms allow-discrete;
 }
 
 .analytics-pane-subbar {
@@ -1048,6 +1013,7 @@
   flex-direction: column;
   flex-shrink: 0;
   overflow: hidden;
+  contain: layout style;
 }
 
 .chat-composer {
@@ -1059,22 +1025,16 @@
   gap: 6px;
   flex-shrink: 0;
   overflow: hidden;
-  max-height: 260px;
   opacity: 1;
-  transform: translateY(0) scale(1);
+  transform: translate3d(0, 0, 0);
   transition:
     opacity 200ms ease,
-    transform 260ms var(--ease-spring-soft),
-    max-height 260ms var(--ease-out-expo),
-    padding 240ms var(--ease-out-expo),
+    transform 260ms var(--ease-soothing-enter),
     display 260ms allow-discrete;
   will-change: transform, opacity;
   @starting-style {
     opacity: 0;
-    max-height: 0;
-    padding-top: 0;
-    padding-bottom: 0;
-    transform: translateY(12px) scale(0.985);
+    transform: translate3d(0, 10px, 0);
   }
 }
 
@@ -1085,11 +1045,12 @@
 .chat-composer[hidden] {
   display: none;
   opacity: 0;
-  max-height: 0;
-  padding-top: 0;
-  padding-bottom: 0;
-  transform: translateY(10px) scale(0.985);
+  transform: translate3d(0, 8px, 0);
   pointer-events: none;
+  transition:
+    opacity 140ms ease,
+    transform 170ms var(--ease-soothing-exit),
+    display 170ms allow-discrete;
 }
 
 .chat-locked-bar {
@@ -1105,32 +1066,27 @@
   gap: 7px;
   flex-shrink: 0;
   overflow: hidden;
-  max-height: 64px;
   opacity: 1;
-  transform: translateY(0);
+  transform: translate3d(0, 0, 0);
   transition:
     opacity 180ms ease,
-    transform 220ms var(--ease-out-expo),
-    max-height 220ms var(--ease-out-expo),
-    padding 220ms var(--ease-out-expo),
+    transform 220ms var(--ease-soothing-enter),
     display 220ms allow-discrete;
   @starting-style {
     opacity: 0;
-    max-height: 0;
-    padding-top: 0;
-    padding-bottom: 0;
-    transform: translateY(4px);
+    transform: translate3d(0, 6px, 0);
   }
 }
 
 .chat-locked-bar[hidden] {
   display: none;
   opacity: 0;
-  max-height: 0;
-  padding-top: 0;
-  padding-bottom: 0;
-  transform: translateY(-4px);
+  transform: translate3d(0, -4px, 0);
   pointer-events: none;
+  transition:
+    opacity 130ms ease,
+    transform 150ms var(--ease-soothing-exit),
+    display 150ms allow-discrete;
 }
 
 .chat-lock-dot {
@@ -1249,6 +1205,11 @@
   border-bottom: 1px solid var(--border);
   color: var(--ink-secondary);
   vertical-align: top;
+}
+
+.meas-dashboard-table tbody tr {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 32px;
 }
 
 .meas-dashboard-table tbody tr:nth-child(odd) {

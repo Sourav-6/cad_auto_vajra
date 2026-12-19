@@ -1,7 +1,7 @@
 /* Modular Session Chat Timeline, Checkpoint Stream & Toggleable Verification/Measurements Dashboard */
 
 import { state, studioActions, getSession } from './state.js';
-import { appendLog, copyTextToClipboard, showToast, triggerHandoffReveal } from './feedback.js';
+import { appendLog, copyTextToClipboard, showToast } from './feedback.js';
 
 const RAIL_OPEN_KEY = 'solidflow.layout.history_open';
 const RAIL_ANALYTICS_KEY = 'solidflow.layout.analytics_open';
@@ -13,6 +13,44 @@ let _focusChatTimer = null;
 let _composerUnlockTimer = null;
 const _seenChatEventIds = new Set();
 let _seenChatSessionKey = '';
+let _historyDataRev = 0;
+let _lastAnalyticsSig = '';
+let _lastMeasTableSig = '';
+let _lastVerLogsSig = '';
+let _lastMeasLogsSig = '';
+let _lastRailTop = -1;
+let _anchorRafPending = false;
+let _anchorBound = false;
+
+function syncHistoryRailAnchor() {
+  if (!state.historyRailOpen || !document.documentElement?.style) return;
+  const anchorEl = document.getElementById('viewportCard') || document.querySelector('main');
+  let rawTop = 160;
+  if (anchorEl && typeof anchorEl.getBoundingClientRect === 'function') {
+    const rectTop = anchorEl.getBoundingClientRect().top;
+    if (Number.isFinite(rectTop) && rectTop > 20) rawTop = rectTop;
+  }
+  const topPx = Math.max(66, Math.min(220, Math.round(rawTop)));
+  if (topPx !== _lastRailTop) {
+    _lastRailTop = topPx;
+    document.documentElement.style.setProperty('--history-rail-top', `${topPx}px`);
+  }
+}
+
+function bindRailAnchorSync() {
+  if (_anchorBound || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  _anchorBound = true;
+  const scheduleSync = () => {
+    if (!state.historyRailOpen || _anchorRafPending) return;
+    _anchorRafPending = true;
+    requestAnimationFrame(() => {
+      _anchorRafPending = false;
+      syncHistoryRailAnchor();
+    });
+  };
+  window.addEventListener('scroll', scheduleSync, { passive: true });
+  window.addEventListener('resize', scheduleSync, { passive: true });
+}
 
 const CHAT_META = {
   build_started: { role: 'user', label: 'Specification Prompt', cls: 'is-prompt' },
@@ -147,10 +185,11 @@ export function applyAnalyticsPanelState() {
     if (titleText.textContent !== nextTitle) {
       titleText.textContent = nextTitle;
       titleText.classList.remove('is-swapping');
-      void titleText.offsetWidth;
-      titleText.classList.add('is-swapping');
-      clearTimeout(titleText._swapTimer);
-      titleText._swapTimer = setTimeout(() => titleText.classList.remove('is-swapping'), 250);
+      requestAnimationFrame(() => {
+        titleText.classList.add('is-swapping');
+        clearTimeout(titleText._swapTimer);
+        titleText._swapTimer = setTimeout(() => titleText.classList.remove('is-swapping'), 250);
+      });
     }
   }
 }
@@ -170,6 +209,7 @@ export function applyHistoryRailState() {
   const main = document.querySelector('main');
   const toggleBtn = document.getElementById('btnHistoryRailToggle');
   const open = Boolean(state.historyRailOpen);
+  if (open) syncHistoryRailAnchor();
   if (main) main.classList.toggle('is-history-collapsed', !open);
   if (toggleBtn) toggleBtn.setAttribute('aria-pressed', open ? 'true' : 'false');
   applyAnalyticsPanelState();
@@ -183,11 +223,14 @@ export function toggleHistoryRail(force) {
   applyHistoryRailState();
   if (next) {
     const targetId = state.activeSessionId || state.pendingSessionId || state.lastResumableJobId;
-    if (targetId && !state.historyEvents.length && !state.historyIdentifiedMeasurements.length) {
-      loadSessionHistory(targetId, { quiet: true });
-    } else if (!state.historyAnalyticsOpen) {
-      requestAnimationFrame(() => scrollChatToLatest());
-    }
+    requestAnimationFrame(() => {
+      if (!state.historyRailOpen) return;
+      if (targetId && !state.historyEvents.length && !state.historyIdentifiedMeasurements.length) {
+        loadSessionHistory(targetId, { quiet: true });
+      } else if (!state.historyAnalyticsOpen) {
+        scrollChatToLatest();
+      }
+    });
   }
 }
 
@@ -238,8 +281,13 @@ export function scrollChatToLatest(behavior = 'auto') {
 export function revealActiveDoubtInChat({ focusInput = false, pulse = false } = {}) {
   const feed = document.getElementById('historyTimelineList');
   const activeRow = feed ? (feed.querySelector('.chat-row.is-active-doubt') || feed.querySelector('.chat-row-ai.is-doubt:last-of-type')) : null;
-  if (activeRow && typeof activeRow.scrollIntoView === 'function') {
-    activeRow.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  if (activeRow && feed) {
+    const targetTop = Math.max(0, (activeRow.offsetTop || 0) - Math.max(0, (feed.clientHeight || 0) - (activeRow.offsetHeight || 0) - 14));
+    if (typeof feed.scrollTo === 'function') {
+      feed.scrollTo({ top: targetTop, behavior: 'smooth' });
+    } else {
+      feed.scrollTop = feed.scrollHeight;
+    }
     if (pulse) {
       activeRow.classList.remove('is-just-arrived');
       void activeRow.offsetWidth;
@@ -275,6 +323,7 @@ export function revealActiveDoubtInChat({ focusInput = false, pulse = false } = 
 
 export function clearHistoryRail() {
   ++state._historySeq;
+  ++_historyDataRev;
   _seenChatEventIds.clear();
   _seenChatSessionKey = '';
   state.historyJobId = null;
@@ -334,6 +383,8 @@ export function syncChatComposerState() {
   const isBuilding = Boolean(state.activeBuildId) && !activeClarify;
   const session = getSession(state.historyJobId || state.activeSessionId);
   const canResume = Boolean(session && session.resumable);
+  const railCard = document.querySelector('#historyRail .history-rail-card');
+  if (railCard) railCard.classList.toggle('has-active-doubt', activeClarify);
 
   if (composerEl) {
     composerEl.hidden = !activeClarify;
@@ -507,6 +558,9 @@ export function renderMeasurementsAnalytics(analytics, session = null) {
   const container = document.getElementById('railAnalyticsBody');
   const statusEl = document.getElementById('railAnalyticsStatus');
   if (!container) return;
+  const renderSig = `${_historyDataRev}::${state.historyJobId || ''}::${session ? `${session.status || ''}:${session.volume_mm3 ?? ''}` : 'none'}`;
+  if (_lastAnalyticsSig === renderSig) return;
+  _lastAnalyticsSig = renderSig;
 
   const targetVol = analytics && analytics.target_volume_mm3 != null
     ? analytics.target_volume_mm3
@@ -625,6 +679,9 @@ export function renderIdentifiedMeasurementsTable(rows) {
   const all = Array.isArray(rows) ? rows : [];
   const cat = state.historyTableCategory || 'all';
   const q = (state.historyTableSearch || '').toLowerCase();
+  const tableSig = `${_historyDataRev}::${all.length}::${cat}::${q}`;
+  if (_lastMeasTableSig === tableSig) return;
+  _lastMeasTableSig = tableSig;
 
   const filtered = all.filter(r => {
     if (!r) return false;
@@ -660,6 +717,7 @@ export function renderIdentifiedMeasurementsTable(rows) {
     return;
   }
 
+  const frag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : tbody;
   filtered.slice(0, 200).forEach(r => {
     const tr = document.createElement('tr');
     const st = String(r.status || 'identified').toLowerCase();
@@ -703,14 +761,18 @@ export function renderIdentifiedMeasurementsTable(rows) {
     stTd.appendChild(pill);
 
     tr.append(idTd, itemTd, srcTd, nomTd, actTd, delTd, stTd);
-    tbody.appendChild(tr);
+    frag.appendChild(tr);
   });
+  if (frag !== tbody) tbody.appendChild(frag);
 }
 
 export function renderVerificationLogs(logs) {
   const listEl = document.getElementById('railVerificationList');
   if (!listEl) return;
   const items = Array.isArray(logs) ? logs : [];
+  const verSig = `${_historyDataRev}::${state.historyJobId || ''}::${items.length}`;
+  if (_lastVerLogsSig === verSig) return;
+  _lastVerLogsSig = verSig;
   if (!items.length) {
     const msg = !state.historyJobId && !state.activeSessionId
       ? 'Select a session to inspect verification checks and QA reports.'
@@ -720,6 +782,7 @@ export function renderVerificationLogs(logs) {
   }
 
   listEl.innerHTML = '';
+  const verFrag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : listEl;
   items.forEach(item => {
     const card = document.createElement('div');
     card.className = 'rail-log-card';
@@ -791,14 +854,18 @@ export function renderVerificationLogs(logs) {
       card.appendChild(line);
     });
 
-    listEl.appendChild(card);
+    verFrag.appendChild(card);
   });
+  if (verFrag !== listEl) listEl.appendChild(verFrag);
 }
 
 export function renderMeasurementLogs(logs) {
   const listEl = document.getElementById('railMeasurementsList');
   if (!listEl) return;
   const items = Array.isArray(logs) ? logs : [];
+  const measSig = `${_historyDataRev}::${state.historyJobId || ''}::${items.length}`;
+  if (_lastMeasLogsSig === measSig) return;
+  _lastMeasLogsSig = measSig;
   if (!items.length) {
     const msg = !state.historyJobId && !state.activeSessionId
       ? 'Select a session to inspect part/body solid volumes and bounding boxes.'
@@ -808,6 +875,7 @@ export function renderMeasurementLogs(logs) {
   }
 
   listEl.innerHTML = '';
+  const measFrag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : listEl;
   [...items].reverse().forEach(m => {
     const card = document.createElement('div');
     card.className = 'rail-log-card';
@@ -862,8 +930,9 @@ export function renderMeasurementLogs(logs) {
       card.appendChild(bRow);
     });
 
-    listEl.appendChild(card);
+    measFrag.appendChild(card);
   });
+  if (measFrag !== listEl) listEl.appendChild(measFrag);
 }
 
 function bindChatScrollListener(feedEl) {
@@ -924,6 +993,7 @@ export function renderHistoryTimeline(events, filter = state.historyFilter) {
   }
 
   listEl.innerHTML = '';
+  const chatFrag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : listEl;
   const scopeKey = `${state.historyJobId || state.activeSessionId || 'none'}::${f}`;
   const isNewScope = scopeKey !== _seenChatSessionKey;
   if (isNewScope) {
@@ -979,7 +1049,7 @@ export function renderHistoryTimeline(events, filter = state.historyFilter) {
         pill.appendChild(tmSpan);
       }
       row.appendChild(pill);
-      listEl.appendChild(row);
+      chatFrag.appendChild(row);
       return;
     }
 
@@ -1139,8 +1209,9 @@ export function renderHistoryTimeline(events, filter = state.historyFilter) {
     if (actRow.children.length) bubble.appendChild(actRow);
 
     row.appendChild(bubble);
-    listEl.appendChild(row);
+    chatFrag.appendChild(row);
   });
+  if (chatFrag !== listEl) listEl.appendChild(chatFrag);
 
   if (wasNearBottom) {
     listEl.scrollTop = listEl.scrollHeight;
@@ -1195,6 +1266,7 @@ export async function loadSessionHistory(jobId = null, options = {}) {
     const data = await res.json();
     if (seq !== state._historySeq) return null;
     state.historyLoading = false;
+    ++_historyDataRev;
     if (!res.ok || !data || !data.ok) {
       state.historyEvents = [];
       state.historyVerificationLogs = [];
@@ -1223,13 +1295,11 @@ export async function loadSessionHistory(jobId = null, options = {}) {
     renderMeasurementLogs(state.historyMeasurementLogs);
     renderHistoryTimeline(state.historyEvents, state.historyFilter);
     syncChatComposerState();
-    if (!options.quiet) {
-      triggerHandoffReveal(document.getElementById('historyRail'));
-    }
     return data;
   } catch (err) {
     if (seq === state._historySeq) {
       state.historyLoading = false;
+      ++_historyDataRev;
       updateRailCounts();
       renderMeasurementsAnalytics(null, session);
       renderIdentifiedMeasurementsTable([]);
@@ -1270,6 +1340,7 @@ export async function recordClarificationAction(payload) {
     const data = await res.json();
     if (res.ok && data && data.ok) {
       if (state.historyJobId === payload.jobId || state.activeSessionId === payload.jobId) {
+        ++_historyDataRev;
         state.historyJobId = payload.jobId;
         state.historySessionPrompt = data.prompt || state.historySessionPrompt;
         state.historyEvents = Array.isArray(data.events) ? data.events : [];
@@ -1386,6 +1457,7 @@ export function initHistoryRail() {
 
   const mainEl = document.querySelector('main');
   if (mainEl) mainEl.classList.add('is-hydrating');
+  bindRailAnchorSync();
   applyHistoryRailState();
   if (mainEl) {
     requestAnimationFrame(() => requestAnimationFrame(() => mainEl.classList.remove('is-hydrating')));
