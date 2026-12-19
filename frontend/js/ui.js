@@ -68,7 +68,7 @@ export function initResizableLayout() {
   const rightCol = document.getElementById('rightColSplitter');
   bindDrag(rightCol, (mv) => {
     const maxW = Math.min(760, Math.max(360, Math.round(window.innerWidth - 48)));
-    const w = Math.round(Math.min(maxW, Math.max(310, window.innerWidth - 16 - mv.clientX)));
+    const w = Math.round(Math.min(maxW, Math.max(320, window.innerWidth - 12 - mv.clientX)));
     root.style.setProperty('--history-rail-w', `${w}px`);
     try {
       localStorage.setItem('solidflow.layout.history_w', String(w));

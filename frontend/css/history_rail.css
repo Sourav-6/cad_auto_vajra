@@ -29,10 +29,10 @@
 
 .history-rail {
   position: fixed;
-  top: var(--history-rail-top, 160px);
-  right: 16px;
-  bottom: 16px;
-  width: clamp(310px, var(--history-rail-w, 380px), calc(100vw - 32px));
+  top: 64px;
+  right: 12px;
+  bottom: 12px;
+  width: clamp(320px, var(--history-rail-w, 380px), calc(100vw - 24px));
   max-width: 760px;
   z-index: 50;
   min-width: 0;

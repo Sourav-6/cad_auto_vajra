@@ -18,39 +18,6 @@ let _lastAnalyticsSig = '';
 let _lastMeasTableSig = '';
 let _lastVerLogsSig = '';
 let _lastMeasLogsSig = '';
-let _lastRailTop = -1;
-let _anchorRafPending = false;
-let _anchorBound = false;
-
-function syncHistoryRailAnchor() {
-  if (!state.historyRailOpen || !document.documentElement?.style) return;
-  const anchorEl = document.getElementById('viewportCard') || document.querySelector('main');
-  let rawTop = 160;
-  if (anchorEl && typeof anchorEl.getBoundingClientRect === 'function') {
-    const rectTop = anchorEl.getBoundingClientRect().top;
-    if (Number.isFinite(rectTop) && rectTop > 20) rawTop = rectTop;
-  }
-  const topPx = Math.max(66, Math.min(220, Math.round(rawTop)));
-  if (topPx !== _lastRailTop) {
-    _lastRailTop = topPx;
-    document.documentElement.style.setProperty('--history-rail-top', `${topPx}px`);
-  }
-}
-
-function bindRailAnchorSync() {
-  if (_anchorBound || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
-  _anchorBound = true;
-  const scheduleSync = () => {
-    if (!state.historyRailOpen || _anchorRafPending) return;
-    _anchorRafPending = true;
-    requestAnimationFrame(() => {
-      _anchorRafPending = false;
-      syncHistoryRailAnchor();
-    });
-  };
-  window.addEventListener('scroll', scheduleSync, { passive: true });
-  window.addEventListener('resize', scheduleSync, { passive: true });
-}
 
 const CHAT_META = {
   build_started: { role: 'user', label: 'Specification Prompt', cls: 'is-prompt' },
@@ -209,7 +176,6 @@ export function applyHistoryRailState() {
   const main = document.querySelector('main');
   const toggleBtn = document.getElementById('btnHistoryRailToggle');
   const open = Boolean(state.historyRailOpen);
-  if (open) syncHistoryRailAnchor();
   if (main) main.classList.toggle('is-history-collapsed', !open);
   if (toggleBtn) toggleBtn.setAttribute('aria-pressed', open ? 'true' : 'false');
   applyAnalyticsPanelState();
@@ -1457,7 +1423,6 @@ export function initHistoryRail() {
 
   const mainEl = document.querySelector('main');
   if (mainEl) mainEl.classList.add('is-hydrating');
-  bindRailAnchorSync();
   applyHistoryRailState();
   if (mainEl) {
     requestAnimationFrame(() => requestAnimationFrame(() => mainEl.classList.remove('is-hydrating')));
