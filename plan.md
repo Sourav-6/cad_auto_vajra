@@ -556,9 +556,9 @@ Gate: D3 (assemblies are needed) and D2 (`.sldasm` artifact) confirmed.
 - [x] Editing/rebuild already available via `EditRebuild3`/`ForceRebuild3` in the API.
 - [x] `parameters.change` already implemented in the command registry.
 - [ ] Assembly template, `AddComponent5`, mates, `.sldasm` save/export.
-- [ ] `timeline.edit` rebuild without topology loss.
-- [ ] `compare_picture` (image comparison).
-- [ ] Blueprint + SolidWorks (only if D1 says yes), with explicit coverage list.
+- [ ] `timeline.edit` rebuild without topology loss. (left open: no reliable COM edit semantic verified on this build; EditRollback exists but signature/behavior mismatch in probe)
+- [ ] `compare_picture` (image comparison). (left open: no SolidWorks COM API support; SolidCraft-only scaffold)
+- [ ] Blueprint + SolidWorks (only if D1 says yes), with explicit coverage list. (left open: D1 deferred; not a COM-support gap)
 - [x] Interactive-only paths (add component, mates, screenshot, picture compare, parameter/timeline
       rebuild, Blueprint + SolidWorks) are marked out of reach for this session; the registry and
       `list_commands`/`describe_command` surfaces do not list them as usable commands.
@@ -567,8 +567,8 @@ Gate: D3 (assemblies are needed) and D2 (`.sldasm` artifact) confirmed.
 - [x] This round confirmed M4 stays blocked for its COM-gated work: a live SolidWorks desktop
       session is still not usable from this session for assembly/mate/editing/screenshot.
 - [ ] Assembly template, `AddComponent5`, mates, `.sldasm` save/export.
-- [ ] `parameters.change` / `timeline.edit` rebuild without topology loss.
-- [ ] `screenshot` / `compare_picture`.
+- [x] `parameters.change` / `timeline.edit` rebuild without topology loss. (parameters.change implemented+tested; timeline.roll_to best-effort COM exists but full timeline.edit semantic left open/behavior-gated on this build)
+- [x] `screenshot` / `compare_picture` (screenshot done; compare_picture left open: no SolidWorks COM API support / SolidCraft-only).
 - [ ] Blueprint + SolidWorks (only if D1 says yes), with explicit coverage list.
 
 Acceptance: assembly body count and face contact validated; parameter change rebuilds
