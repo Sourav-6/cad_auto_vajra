@@ -15,7 +15,7 @@ from http.server import HTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 from socketserver import ThreadingMixIn
 
-from . import build_runner, builds, config, history, kernels, preview, sessions
+from . import analytics_pdf, build_runner, builds, config, history, kernels, preview, sessions
 
 
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
@@ -87,6 +87,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             self.handle_sessions(parsed.query)
         elif path == '/api/sessions/history':
             self.handle_session_history(parsed.query)
+        elif path == '/api/sessions/analytics_pdf':
+            self.handle_session_analytics_pdf(parsed.query)
         elif path == '/api/stream_build':
             self.handle_stream_build(parsed.query)
         elif path.startswith('/output/'):
@@ -419,6 +421,25 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             job_id = str(urllib.parse.parse_qs(query).get('job_id', [''])[0] or '').strip()
             status_code, payload = history.session_history_payload(job_id)
             self.send_json(payload, status=status_code)
+        except Exception as exc:
+            self.send_json({'ok': False, 'error': str(exc)}, status=500)
+
+    def handle_session_analytics_pdf(self, query=""):
+        try:
+            job_id = str(urllib.parse.parse_qs(query).get('job_id', [''])[0] or '').strip()
+            status_code, payload, filename = analytics_pdf.build_measurement_analytics_pdf(job_id)
+            if status_code != 200:
+                self.send_json(payload if isinstance(payload, dict) else {'ok': False, 'error': 'PDF export failed'}, status=status_code)
+                return
+            pdf_bytes = bytes(payload)
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/pdf')
+            self.send_header('Content-Disposition', f'attachment; filename="{filename or "measurement_analytics.pdf"}"')
+            self.send_header('Content-Length', str(len(pdf_bytes)))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Access-Control-Allow-Origin', '*')
+            self.end_headers()
+            self.wfile.write(pdf_bytes)
         except Exception as exc:
             self.send_json({'ok': False, 'error': str(exc)}, status=500)
 
