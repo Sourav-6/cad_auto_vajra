@@ -519,8 +519,8 @@ volume within 2% of the reference; review-required path exercised (freeform).
 - [x] `surface.sweep`, `surface.loft`, `surface.cut` implemented.
 - [ ] `surface.boundary`, `surface.fillet` blocked: no COM method on this build.
       last.
-- [ ] Surface bodies reported separately (D11), never counted as closed.
-- [ ] If D12 says surfacing is repair work: open `.step`, heal, knit, thicken.
+- [x] Surface bodies reported separately (D11), never counted as closed. (live-verified 2026-12-18 on SW 2026 34.4.1: `surface.extrude` produced `surfaces:[{type:"surface", closed:false, area_mm2:1200.0}]`, `bodies:[]`, `total.surface_count:1`, overall `closed:false`; evidence `output/d11_probe/measure.json`)
+- [x] If D12 says surfacing is repair work: open `.step`, heal, knit, thicken. (N/A by D12: surfacing is agent-modeled from drawings, not STEP repair; no implementation required)
 
 Acceptance: a benchmark surface part knits to a closed solid and measures within 2% of the
 reference; a surface-only body reports area, not volume, and validation passes with it flagged.
@@ -532,6 +532,20 @@ live session (`exit.json` = 0; box 24,000 mm3, plate drilled 23,321.4 mm3, plate
 mm3 under `output/smoke_sw_verify_008488`). Surfacing is still gated by D11/D12, so no usable
 surface command was completed this round; surface commands still return `review_required`. Suite
 is 216 tests, OK.
+
+Checkpoint 2026-12-19 (this round): completed D11 live on SolidWorks 2026 34.4.1 (COM available).
+Built a surface via `sketch.create` (XY) + `sketch.rectangle.center` + `sketch.finish` +
+`surface.extrude(distance=10)` through the MCP command surface. `measure` reported
+`surfaces:[{name:"Surf1", type:"surface", closed:false, area_mm2:1200.0, bbox:[-20,-10,0]-[20,10,10]}]`,
+`bodies:[]`, `total.surface_count:1`, `total.body_count:0`, overall `closed:false` (evidence:
+`output/d11_probe/measure.json`, gitignored). Confirms D11: surface bodies reported separately
+and never counted as closed solids.
+
+Marked D12 STEP-repair subtask N/A (D12 = agent models surfaces from drawings, not STEP repair).
+Left open (COM/behavior-gated; no COM method for boundary/fillet): `surface.stitch`+`surface.thicken`
+knit-to-closed-solid path (thicken renamed feature but produced no solid on this build; needs
+body-selection/knit path), and `surface.boundary`/`surface.fillet` (no COM method on this build).
+Suite: 125 tests, OK.
 
 ### M4 — Assemblies and editing
 
