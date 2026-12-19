@@ -45,6 +45,12 @@
   --accent-border: rgba(26, 125, 67, 0.36);
   --accent-glow: rgba(26, 125, 67, 0.22);
 
+  --velvet: #53267A;
+  --velvet-hover: #3E1A5E;
+  --velvet-soft: rgba(83, 38, 122, 0.09);
+  --velvet-border: rgba(83, 38, 122, 0.30);
+  --velvet-glow: rgba(83, 38, 122, 0.30);
+
   --ok-text: #15733D;
   --ok-bg: #ECFBF2;
   --ok-border: #A6E5C0;
