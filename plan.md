@@ -629,7 +629,56 @@ Integration (machine with SolidWorks):
 - API engine + SolidWorks E2E with a local fake OpenAI endpoint (same pattern as the existing
   `tests/test_api_agent_bridge.py` E2E).
 - Codex engine + SolidWorks E2E.
-- Resume after stop; verify checkpoint does not contain secrets.
+- Resume after stop; verify checkpoint does not contain secrets.
+
+### SW machine verification runbook (blocked M3.5/M4)
+
+Run this on a Windows machine with SolidWorks 2026 installed and an interactive desktop session (SolidWorks cannot run headless). Use the same repo branch/commit as this workspace.
+
+1. **Prereqs**
+   - 64-bit Python matching SolidWorks bitness + `pip install pywin32` (confirm: `python -c "import win32com.client; print('ok')"`).
+   - SolidWorks 2026 installed; default part template available (typical: `C:\ProgramData\SolidWorks\SOLIDWORKS 2026\templates\Part.prtdot`).
+   - From repo root, confirm baseline tests pass:
+     ```powershell
+     python -m unittest discover -s tests
+     ```
+
+2. **Probe adapter / COM attach (sanity)**
+   ```powershell
+   python scripts/solidworks/smoke_solidworks.py --probe
+   ```
+   Pass: prints SolidWorks version + template + adapter version and exits 0. If it fails with "SolidWorks unavailable"/pywin32/template errors, fix environment before continuing.
+
+3. **Real COM smoke baseline (M2/M3 evidence)**
+   ```powershell
+   python scripts/solidworks/smoke_solidworks.py --case all --output-dir output/smoke_sw_verify_manual
+   python scripts/solidworks/smoke_solidworks.py --case wave-a --output-dir output/smoke_sw_verify_manual
+   python scripts/solidworks/smoke_solidworks.py --case wave-b --output-dir output/smoke_sw_verify_manual
+   ```
+   Notes: `--case all` has a known parametric-plate dimension COM hang on this build (see plan notes). If it hangs, record it and run the individual cases.
+   Pass: exit 0 and `output/smoke_sw_verify_manual/report.json` shows expected volumes / 1 closed body (box 24000 mm^3; drilled/filleted plate per report; wave-a ~23485.0 mm^3; wave-b ~38038.2 mm^3) and `.sldprt`/`.step` artifacts exist.
+
+4. **M3.5 blocked checks (run on SW machine)**
+   - **D11 (surfaces reported separately, never closed):** via MCP/batch run a surface-creating command (e.g. `surface.extrude` or `surface.patch`) then `measure`.
+     Pass: `surfaces[]` entries have `type:"surface"`, `closed:false`, and `area_mm2`; solid `bodies[]` remain separate; overall `closed` reflects solid bodies only (a surface-only model must not be reported as a closed solid).
+   - **`surface.stitch` + `surface.thicken` -> closed solid:** build a closed surface set, run `surface.stitch` then `surface.thicken` (use the COM/body-selection path that works on this SW build), then `measure`.
+     Pass: >=1 closed solid body, `total.volume_mm3 > 0`, measured volume within tolerance. Record the exact command sequence/signatures that worked. If it fails, capture COM error + body/surface counts.
+   - **`surface.boundary` / `surface.fillet`:** confirm blocked on this SW build (no COM method).
+     Pass: explicit `UnsupportedCommand`/`review_required` or clear "not available" COM error. Only mark supported if a real method exists and a measured smoke passes.
+   - **STEP repair (open .step, heal, knit, thicken):** not required by D12 (decision: model surfaces from drawings). Do not implement unless D12 is reopened.
+
+5. **M4 blocked/partial checks (run on SW machine)**
+   - **Assembly + component + `.sldasm` save/export:** start MCP server (`python scripts/solidworks/solidworks_mcp_server.py --mcp`), call `new_design {type:"assembly"}`, then `assembly.add_component` with an existing `.sldprt`, then `save` to `.sldasm` and `export` (`.step` where supported).
+     Pass: component inserted, files written, reopen/export has no COM error. (Mates not implemented yet; add/verify only after implementing.)
+   - **`parameters.change` / rebuild without topology loss:** build a parametric part, run `parameters.change` (or `timeline.edit` when implemented), rebuild, then `measure`.
+     Pass: rebuild succeeds, expected volume/body count/closed state preserved, no lost features. Record before/after measures.
+   - **`compare_picture`:** currently SolidCraft-only in MCP server. Before implementing, define expected behavior (screenshot/reference diff). On SW machine, verify using `screenshot` captures and deterministic comparison.
+   - **Blueprint + SolidWorks:** deferred by D1; do not enable unless D1 is reopened.
+
+6. **Evidence to capture (update plan.md before marking done)**
+   - Keep outputs under `output/smoke_sw_verify_manual/` (report.json, `.sldprt`/`.step`) and note SW version/build.
+   - For each blocked item record pass/fail, exact command payload/signature, and measured result in `plan.md` (M3.5/M4 rows + change log).
+   - Re-run `python -m unittest discover -s tests` before committing.
 
 Regression:
 
