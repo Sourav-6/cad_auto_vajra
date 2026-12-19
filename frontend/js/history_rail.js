@@ -986,7 +986,7 @@ export function renderVerificationLogs(logs) {
     if (item.closed !== null && item.closed !== undefined) {
       specCells.push({ label: 'Shell', val: item.closed ? 'Watertight' : 'Open', cls: item.closed ? 'is-ok' : 'is-warn' });
     }
-    if (chks.length) {
+    if (chks.length && specCells.length > 0) {
       specCells.push({
         label: 'Checks Score',
         val: `${passInCard} / ${chks.length} pass`,
