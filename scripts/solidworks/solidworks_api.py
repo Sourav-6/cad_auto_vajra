@@ -527,15 +527,20 @@ class SolidWorksSession:
         self._doc = SolidWorksDocument(self, doc)
         return self._doc
 
-    def open_part(self, path: os.PathLike[str] | str) -> "SolidWorksDocument":
+    def open_document(self, path: os.PathLike[str] | str,
+                      doc_type: Optional[int] = None) -> "SolidWorksDocument":
+        """Open a native document, inferring part vs assembly from the suffix."""
         self.connect()
         target = str(Path(path))
+        if doc_type is None:
+            doc_type = (SW_DOC_ASSEMBLY if Path(target).suffix.lower() == ".sldasm"
+                        else SW_DOC_PART)
 
         def open_doc() -> Any:
             errors = []
             for name, args in (
-                ("OpenDoc6", (target, SW_DOC_PART, SW_OPEN_SILENT, "", 0, 0)),
-                ("OpenDoc", (target, SW_DOC_PART)),
+                ("OpenDoc6", (target, doc_type, SW_OPEN_SILENT, "", 0, 0)),
+                ("OpenDoc", (target, doc_type)),
             ):
                 fn = getattr(self._app, name, None)
                 if not callable(fn):
@@ -552,6 +557,10 @@ class SolidWorksSession:
 
         self._doc = SolidWorksDocument(self, self.call(open_doc))
         return self._doc
+
+    def open_part(self, path: os.PathLike[str] | str) -> "SolidWorksDocument":
+        """Open a `.sldprt` document (kept for existing callers)."""
+        return self.open_document(path, SW_DOC_PART)
 
     def close_document(self) -> None:
         """Close the adapter-owned document without saving it."""
@@ -835,6 +844,7 @@ class SolidWorksDocument:
         raise SolidWorksError("SolidWorks SaveAs failed: " + " | ".join(errors))
 
     def save(self, path: os.PathLike[str] | str) -> str:
+        """Save the open document natively (`.sldprt` part or `.sldasm` assembly)."""
         target = str(Path(path))
         Path(target).parent.mkdir(parents=True, exist_ok=True)
         result = self._save_as(target, SW_SAVE_SILENT)
@@ -850,6 +860,7 @@ class SolidWorksDocument:
         return target
 
     def export(self, path: os.PathLike[str] | str) -> str:
+        """Export as STEP (`.step`/`.stp`) or a native copy (`.sldprt`/`.sldasm`)."""
         target = str(Path(path))
         Path(target).parent.mkdir(parents=True, exist_ok=True)
         result = self._save_as(target, SW_SAVE_SILENT | SW_SAVE_COPY)

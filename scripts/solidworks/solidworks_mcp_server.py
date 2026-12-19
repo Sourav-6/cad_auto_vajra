@@ -49,6 +49,13 @@ _SOLIDCRAFT_ONLY_TOOLS = {
     "compare_picture": "image comparison is a SolidCraft-only tool in this scaffold",
 }
 
+#: Native SolidWorks document formats accepted by `save`.
+_NATIVE_SAVE_SUFFIXES = {".sldprt", ".sldasm"}
+
+#: Formats accepted by `export`.  Native suffixes are saved as a copy so the
+#: open document remains the original; STEP suffixes use the same SaveAs path.
+_EXPORT_SUFFIXES = {".step", ".stp", *_NATIVE_SAVE_SUFFIXES}
+
 #: Tools that touch the COM document; they run on the session's STA worker thread.
 _DOCUMENT_TOOLS = {
     "batch",
@@ -95,8 +102,9 @@ Workflow
    has missed, even when the feature reported success.
 4. Fillets and chamfers select edges by world point; use `body_topology` when a
    pick is not obvious.
-5. `save` writes `.sldprt`; `export` writes `.step` (the only export enabled in
-   this scaffold).
+5. `save` writes a native document (`.sldprt` for a part, `.sldasm` for an
+   assembly); `export` writes `.step`/`.stp` or a native copy (`.sldprt` or
+   `.sldasm`).
 
 Verification
 - `measure` returns `{total: {volume_mm3}, bodies: [{volume_mm3, closed, bbox}],
@@ -173,11 +181,11 @@ class SolidWorksServer:
             {"name": "new_design", "description": "Create a new SolidWorks part or assembly.",
              "inputSchema": schema({"template": {"type": "string"},
                                     "type": {"type": "string", "enum": ["part", "assembly"]}})},
-            {"name": "open", "description": "Open an existing SolidWorks part.",
+            {"name": "open", "description": "Open an existing SolidWorks part or assembly.",
              "inputSchema": schema({"path": {"type": "string"}}, ["path"])},
-            {"name": "save", "description": "Save the open part as .sldprt.",
+            {"name": "save", "description": "Save the open document as .sldprt or .sldasm.",
              "inputSchema": schema({"path": {"type": "string"}}, ["path"])},
-            {"name": "export", "description": "Export the open part as STEP.",
+            {"name": "export", "description": "Export the open document as STEP (.step/.stp) or native (.sldprt/.sldasm).",
              "inputSchema": schema({"path": {"type": "string"}}, ["path"])},
             {"name": "close_design", "description": "Close the adapter-owned part.",
              "inputSchema": schema()},
@@ -276,7 +284,8 @@ class SolidWorksServer:
         if not path:
             raise CommandError("open needs a path")
         session = self._get_session()
-        self._doc = session.open_part(path)
+        opener = getattr(session, "open_document", None) or session.open_part
+        self._doc = opener(path)
         self._context = CommandContext(self._doc)
         _log(f"open path={path}")
         return {"ok": True, "document": getattr(self._doc, "title", ""), "path": path}
@@ -286,8 +295,14 @@ class SolidWorksServer:
         path = str(arguments.get("path") or "").strip()
         if not path:
             raise CommandError("save needs a path")
+        suffix = Path(path).suffix.lower()
+        if suffix not in _NATIVE_SAVE_SUFFIXES:
+            raise UnsupportedCommand(
+                f"save {suffix or '(no extension)'} is not supported by the SolidWorks "
+                "backend yet; use .sldprt or .sldasm"
+            )
         saved = self._doc.save(path)
-        return {"ok": True, "path": saved}
+        return {"ok": True, "path": saved, "format": suffix}
 
     def _tool_export(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         self._require_document()
@@ -295,13 +310,13 @@ class SolidWorksServer:
         if not path:
             raise CommandError("export needs a path")
         suffix = Path(path).suffix.lower()
-        if suffix not in {".step", ".stp", ".sldasm"}:
+        if suffix not in _EXPORT_SUFFIXES:
             raise UnsupportedCommand(
                 f"export {suffix or '(no extension)'} is not supported by the SolidWorks "
-                "backend yet; use .step or .sldasm"
+                "backend yet; use .step, .sldprt, or .sldasm"
             )
         exported = self._doc.export(path)
-        return {"ok": True, "path": exported}
+        return {"ok": True, "path": exported, "format": suffix}
 
     def _tool_close_design(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         session = self._get_session()

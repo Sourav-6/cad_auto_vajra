@@ -76,7 +76,7 @@ before.
 | Kernel | Backend | Artifacts | Prerequisites |
 | --- | --- | --- | --- |
 | `solidcraft` (default) | `solidcraft-cli mcp` (stdio) | `.sc` + `.step` | SolidCraft CLI installed at `C:\Program Files\SolidCraft\solidcraft-cli.exe` or on `PATH` |
-| `solidworks` | `python scripts/solidworks/solidworks_mcp_server.py --mcp` (stdio) | `.sldprt` + `.step` | SolidWorks 2026 installed and registered; `pywin32`/`win32com` importable; interactive desktop (SolidWorks cannot run headless) |
+| `solidworks` | `python scripts/solidworks/solidworks_mcp_server.py --mcp` (stdio) | `.sldprt` / `.sldasm` + `.step` | SolidWorks 2026 installed and registered; `pywin32`/`win32com` importable; interactive desktop (SolidWorks cannot run headless) |
 
 ### SolidWorks prerequisites
 
@@ -133,7 +133,8 @@ Exit codes: `0` pass, `2` SolidWorks/pywin32 unavailable, `1` geometry/assertion
   as `review_required`; it is never approximated.
 - Surfaces (when the M3.5 wave lands) are reported in a separate `surfaces` list and are never
   counted as closed solid bodies.
-- Assemblies (`.sldasm`) are scheduled for M4, not v1.
+- Assembly documents can be created, saved and exported as `.sldasm`; component insertion and
+  mates are still M4 work (no reliable COM path on this build).
 - Real SolidWorks 2026 smoke verified (34.4.1): `--case all`, wave-a, and wave-b pass
   (`output/smoke_sw_verify_*`).
 - Best-effort commands (W1c3 sketch offset/project/trim/fillet/chamfer, W2b Hole Wizard

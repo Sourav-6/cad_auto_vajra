@@ -555,7 +555,8 @@ Gate: D3 (assemblies are needed) and D2 (`.sldasm` artifact) confirmed.
       and returns base64-encoded image data. Removed from `_SOLIDCRAFT_ONLY_TOOLS`.
 - [x] Editing/rebuild already available via `EditRebuild3`/`ForceRebuild3` in the API.
 - [x] `parameters.change` already implemented in the command registry.
-- [ ] Assembly template, `AddComponent5`, mates, `.sldasm` save/export.
+- [x] Assembly template + native `.sldasm` save/export/open: live-verified on SW 2026 34.4.1 (`output/native_formats_probe/`: save, native copy export, STEP export, reopen).
+- [ ] `AddComponent5` component insertion and mates: left open (AddComponent5/4 returned no component on this build; no reliable COM path verified).
 - [ ] `timeline.edit` rebuild without topology loss. (left open: no reliable COM edit semantic verified on this build; EditRollback exists but signature/behavior mismatch in probe)
 - [ ] `compare_picture` (image comparison). (left open: no SolidWorks COM API support; SolidCraft-only scaffold)
 - [ ] Blueprint + SolidWorks (only if D1 says yes), with explicit coverage list. (left open: D1 deferred; not a COM-support gap)
@@ -566,7 +567,8 @@ Gate: D3 (assemblies are needed) and D2 (`.sldasm` artifact) confirmed.
       assembly/mate/editing/screenshot work still needs a live SolidWorks desktop session from here.
 - [x] This round confirmed M4 stays blocked for its COM-gated work: a live SolidWorks desktop
       session is still not usable from this session for assembly/mate/editing/screenshot.
-- [ ] Assembly template, `AddComponent5`, mates, `.sldasm` save/export.
+- [x] Assembly template + native `.sldasm` save/export/open: live-verified on SW 2026 34.4.1 (`output/native_formats_probe/`: save, native copy export, STEP export, reopen).
+- [ ] `AddComponent5` component insertion and mates: left open (AddComponent5/4 returned no component on this build; no reliable COM path verified).
 - [x] `parameters.change` / `timeline.edit` rebuild without topology loss. (parameters.change implemented+tested; timeline.roll_to best-effort COM exists but full timeline.edit semantic left open/behavior-gated on this build)
 - [x] `screenshot` / `compare_picture` (screenshot done; compare_picture left open: no SolidWorks COM API support / SolidCraft-only).
 - [ ] Blueprint + SolidWorks (only if D1 says yes), with explicit coverage list.
@@ -682,7 +684,7 @@ Run this on a Windows machine with SolidWorks 2026 installed and an interactive 
    - **STEP repair (open .step, heal, knit, thicken):** not required by D12 (decision: model surfaces from drawings). Do not implement unless D12 is reopened.
 
 5. **M4 blocked/partial checks (run on SW machine)**
-   - **Assembly + component + `.sldasm` save/export:** start MCP server (`python scripts/solidworks/solidworks_mcp_server.py --mcp`), call `new_design {type:"assembly"}`, then `assembly.add_component` with an existing `.sldprt`, then `save` to `.sldasm` and `export` (`.step` where supported).
+   - **Assembly + component + `.sldasm` save/export:** start MCP server (`python scripts/solidworks/solidworks_mcp_server.py --mcp`), call `new_design {type:"assembly"}`, then `assembly.add_component` with an existing `.sldprt`, then `save` to `.sldasm` and `export` (`.step` where supported). Native save/export/reopen verified without components; component insertion remains blocked.
      Pass: component inserted, files written, reopen/export has no COM error. (Mates not implemented yet; add/verify only after implementing.)
    - **`parameters.change` / rebuild without topology loss:** build a parametric part, run `parameters.change` (or `timeline.edit` when implemented), rebuild, then `measure`.
      Pass: rebuild succeeds, expected volume/body count/closed state preserved, no lost features. Record before/after measures.
