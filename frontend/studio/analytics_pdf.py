@@ -6,7 +6,6 @@ import html
 import io
 import re
 import time
-from pathlib import Path
 from typing import Any
 
 from . import history, sessions

@@ -7,7 +7,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import config, sessions
+from . import sessions
 
 
 INTERACTIONS_FILENAME = 'interactions.json'

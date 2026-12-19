@@ -927,13 +927,6 @@ main.is-history-collapsed .history-rail {
   text-align: right;
 }
 
-.rail-log-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
 .rail-log-title {
   font-size: 11px;
   font-weight: 700;
@@ -974,28 +967,6 @@ main.is-history-collapsed .history-rail {
   color: var(--err-text);
   background: var(--err-bg);
   border-color: var(--err-border);
-}
-
-.rail-body-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 10.5px;
-  color: var(--ink-secondary);
-  padding: 2px 6px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-}
-
-.rail-check-line {
-  font-size: 10.5px;
-  color: var(--ink-secondary);
-  display: flex;
-  align-items: baseline;
-  gap: 5px;
-  line-height: 1.35;
 }
 
 .rail-check-badge {
