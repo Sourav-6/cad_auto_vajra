@@ -5,7 +5,7 @@ import { appendLog, applyConsoleSearchFilter, applyTheme, clearConsoleSearch, co
 import { applyPreviewTransform, clearAllCommittedScales, closeStageContextMenu, commitCrispImageScale, copyLastStageCoords, getActiveTransformKey, getPaneState, hasVisibleViewportImage, hidePdfCrispTile, initStageInspectionTools, refresh3dPreview, resetActivePaneZoom, resetZoom, schedulePdfCrispRender, setViewportMode, startViewportLoop, syncWipeStatesIfNeeded, toggleLoupe, updateCoords, updateOnionOpacity, zoom, zoomAt, zoomToPreset } from './viewport.js';
 import { applyPreset, clearAllAttachments, clearFileSelection, clearPresetActive, handleFilesSelected, initDropzone, navSheet, renderAttachmentsTray, selectPreview } from './attachments.js';
 import { applyClarification, closeClarificationModal } from './clarification.js';
-import { copyHistoryEventText, fillSuggestedChatReply, initHistoryRail, loadSessionHistory, openClarificationModalFromChat, reuseHistoryResponse, scrollChatToLatest, setHistoryFilter, setMeasurementTableCategory, setMeasurementTableSearch, submitChatComposer, toggleAnalyticsPanel, toggleHistoryRail, toggleRailWidthPreset } from './history_rail.js';
+import { copyHistoryEventText, downloadMeasurementAnalyticsPdf, fillSuggestedChatReply, initHistoryRail, loadSessionHistory, openClarificationModalFromChat, reuseHistoryResponse, scrollChatToLatest, setHistoryFilter, setMeasurementTableCategory, setMeasurementTableSearch, submitChatComposer, toggleAnalyticsPanel, toggleHistoryRail, toggleRailWidthPreset } from './history_rail.js';
 import { applyKernelUiState, closeModelPicker, initModelPicker, loadApiOptions, loadCodexOptions, onCodexModelChanged, pingOpenCode, refreshStatus, setEngine, setKernel, setPace, switchAgentTab, toggleCodexParamsDrawer, toggleModelPicker, toggleSysStatusPopover, updateCodexParamsSummary } from './engines.js';
 import { approveReview, clearSessionSearch, initSessionSearch, loadSessions, startNewSession, toggleSessionHistory, toggleSessionSearch } from './sessions.js';
 import { copyChatGPTSystemPrompt, executeChatGPTCode, loadExampleChatGPTCode, stopBuild, triggerBuild, triggerBuildIfIdle } from './builds.js';
@@ -28,6 +28,7 @@ Object.assign(window, {
   copyChatGPTSystemPrompt,
   copyLastStageCoords,
   copyMetricVolume,
+  downloadMeasurementAnalyticsPdf,
   executeChatGPTCode,
   fillSuggestedChatReply,
   getActiveTransformKey,

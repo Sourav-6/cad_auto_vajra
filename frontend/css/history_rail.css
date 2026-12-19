@@ -767,6 +767,7 @@ main.is-history-collapsed .history-rail {
 
 .analytics-pane-subbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -781,6 +782,46 @@ main.is-history-collapsed .history-rail {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex: 1 1 auto;
+}
+
+.analytics-pane-status-row .rail-section-label {
+  white-space: nowrap;
+}
+
+.analytics-pane-status-row .rail-entry-status {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.analytics-pane-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.rail-pdf-btn {
+  padding: 3px 9px;
+  font-size: 10.5px;
+  font-weight: 700;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  white-space: nowrap;
+}
+
+.rail-pdf-btn:hover:not(:disabled) {
+  border-color: var(--accent-border);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.rail-pdf-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* Chat & Checkpoints Interface */

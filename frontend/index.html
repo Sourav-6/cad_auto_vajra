@@ -17,12 +17,12 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./css/tokens.css?v=20261219a">
-  <link rel="stylesheet" href="./css/buttons.css?v=20261219a">
-  <link rel="stylesheet" href="./css/layout.css?v=20261219a">
-  <link rel="stylesheet" href="./css/viewport.css?v=20261219a">
-  <link rel="stylesheet" href="./css/components.css?v=20261219a">
-  <link rel="stylesheet" href="./css/history_rail.css?v=20261219a">
+  <link rel="stylesheet" href="./css/tokens.css?v=20261219b">
+  <link rel="stylesheet" href="./css/buttons.css?v=20261219b">
+  <link rel="stylesheet" href="./css/layout.css?v=20261219b">
+  <link rel="stylesheet" href="./css/viewport.css?v=20261219b">
+  <link rel="stylesheet" href="./css/components.css?v=20261219b">
+  <link rel="stylesheet" href="./css/history_rail.css?v=20261219b">
 </head>
 <body>
 
@@ -860,7 +860,10 @@
               <span class="rail-section-label">Verification &amp; Analytics</span>
               <span class="rail-entry-status" id="railAnalyticsStatus" style="font-size:10.5px; color:var(--ink-muted);">—</span>
             </div>
-            <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px; font-size:10.5px;" onclick="toggleAnalyticsPanel(false)">← Chat</button>
+            <div class="analytics-pane-actions">
+              <button type="button" class="btn btn-sm rail-pdf-btn" id="btnDownloadAnalyticsPdf" onclick="downloadMeasurementAnalyticsPdf()" title="Download black &amp; white tabular Measurement Analytics PDF" disabled>Download PDF</button>
+              <button type="button" class="btn btn-sm btn-ghost" style="padding:2px 8px; font-size:10.5px;" onclick="toggleAnalyticsPanel(false)">← Chat</button>
+            </div>
           </div>
 
           <div class="history-rail-scroll scroll-shadow-y" id="historyRailScroll">
@@ -986,6 +989,6 @@
 
   <div class="toast-deck" id="toastDeck" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="./js/main.js?v=20261219a"></script>
+  <script type="module" src="./js/main.js?v=20261219b"></script>
 </body>
 </html>

@@ -134,6 +134,7 @@ export function getCommandPaletteItems() {
     { group: 'Console', label: 'Toggle Console Collapse', run: () => toggleConsoleCollapse() },
     { group: 'History', label: 'Toggle Session Chat & Checkpoints Panel', kbd: 'Alt+H', run: () => studioActions.toggleHistoryRail?.() },
     { group: 'History', label: 'Toggle Verification & Measurements Analytics Dashboard', run: () => studioActions.toggleAnalyticsPanel?.() },
+    { group: 'Analytics', label: 'Download Measurement Analytics Report (B&W PDF)', run: () => studioActions.downloadMeasurementAnalyticsPdf?.() },
     { group: 'Files', label: 'Open Output Folder', run: () => openOutputDirectory() },
   ];
   const approveBtn = document.getElementById('btnApproveReview');

@@ -135,6 +135,12 @@ function updateRailCounts() {
   if (tlBadge) tlBadge.textContent = String(evCount);
   if (identBadge) identBadge.textContent = String(identCount);
   if (analyticsToggleBadge) analyticsToggleBadge.textContent = String(identCount || (verCount + measCount));
+
+  const pdfBtn = document.getElementById('btnDownloadAnalyticsPdf');
+  const activeJob = String(state.historyJobId || state.activeSessionId || '').trim();
+  if (pdfBtn && !pdfBtn.dataset.downloading) {
+    pdfBtn.disabled = !activeJob;
+  }
 }
 
 export function applyAnalyticsPanelState() {
@@ -1213,6 +1219,78 @@ export function reuseHistoryResponse(eventId) {
   }
 }
 
+function parseDownloadFilename(contentDisposition, fallbackName) {
+  const header = String(contentDisposition || '');
+  const utf8Match = header.match(/filename\*=UTF-8''([^;]+)/i);
+  if (utf8Match && utf8Match[1]) {
+    try { return decodeURIComponent(utf8Match[1].trim()); } catch (e) {}
+  }
+  const plainMatch = header.match(/filename="?([^";]+)"?/i);
+  if (plainMatch && plainMatch[1]) {
+    return plainMatch[1].trim();
+  }
+  return fallbackName;
+}
+
+export async function downloadMeasurementAnalyticsPdf(jobId = null) {
+  const targetId = String(jobId || state.historyJobId || state.activeSessionId || state.pendingSessionId || state.lastResumableJobId || '').trim();
+  if (!targetId) {
+    showToast('Select or run a session first to download Measurement Analytics PDF.', 'warning', 2600);
+    return false;
+  }
+  const btn = document.getElementById('btnDownloadAnalyticsPdf');
+  const prevLabel = btn ? btn.textContent : '';
+  if (btn) {
+    btn.dataset.downloading = '1';
+    btn.disabled = true;
+    btn.textContent = 'Generating…';
+  }
+  try {
+    const res = await fetch(`/api/sessions/analytics_pdf?job_id=${encodeURIComponent(targetId)}`);
+    if (!res.ok) {
+      let errMsg = `HTTP ${res.status}`;
+      try {
+        const errData = await res.json();
+        if (errData && errData.error) errMsg = errData.error;
+      } catch (e) {}
+      throw new Error(errMsg);
+    }
+    const ctype = String(res.headers.get('content-type') || '').toLowerCase();
+    if (!ctype.includes('application/pdf')) {
+      throw new Error(`Unexpected response type: ${ctype || 'unknown'}`);
+    }
+    const blob = await res.blob();
+    if (!blob || blob.size === 0) {
+      throw new Error('Generated PDF was empty');
+    }
+    const safeFallback = `${targetId.replace(/[^a-zA-Z0-9._-]+/g, '_')}_measurement_analytics.pdf`;
+    const filename = parseDownloadFilename(res.headers.get('content-disposition'), safeFallback);
+    const blobUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = filename;
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+    appendLog(`[ANALYTICS] Downloaded B&W Measurement Analytics PDF: ${filename}`, 'info');
+    showToast(`Downloaded ${filename}`, 'success', 2600);
+    return true;
+  } catch (err) {
+    const msg = err && err.message ? err.message : 'PDF download failed';
+    appendLog(`[ANALYTICS] PDF export failed: ${msg}`, 'warning');
+    showToast(`Measurement PDF failed: ${msg}`, 'warning', 3200);
+    return false;
+  } finally {
+    if (btn) {
+      delete btn.dataset.downloading;
+      btn.textContent = prevLabel || 'Download PDF';
+    }
+    updateRailCounts();
+  }
+}
+
 export async function loadSessionHistory(jobId = null, options = {}) {
   const targetId = String(jobId || state.activeSessionId || state.pendingSessionId || state.lastResumableJobId || '').trim();
   const titleEl = document.getElementById('historyRailSessionTitle');
@@ -1226,6 +1304,7 @@ export async function loadSessionHistory(jobId = null, options = {}) {
   const seq = ++state._historySeq;
   state.historyJobId = targetId;
   state.historyLoading = true;
+  updateRailCounts();
 
   try {
     const res = await fetch(`/api/sessions/history?job_id=${encodeURIComponent(targetId)}`);
@@ -1371,6 +1450,7 @@ export function initHistoryRail() {
   studioActions.onClarificationAction = (payload) => recordClarificationAction(payload);
   studioActions.toggleHistoryRail = (force) => toggleHistoryRail(force);
   studioActions.toggleAnalyticsPanel = (force) => toggleAnalyticsPanel(force);
+  studioActions.downloadMeasurementAnalyticsPdf = (jobId) => downloadMeasurementAnalyticsPdf(jobId);
   studioActions.syncChatComposerState = () => syncChatComposerState();
   studioActions.onClarificationCleared = () => {
     clearTimeout(_focusChatTimer);
