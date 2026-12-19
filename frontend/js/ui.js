@@ -67,14 +67,12 @@ export function initResizableLayout() {
 
   const rightCol = document.getElementById('rightColSplitter');
   bindDrag(rightCol, (mv) => {
-    const mainRect = document.querySelector('main')?.getBoundingClientRect();
-    if (!mainRect) return;
-    const maxW = Math.min(760, Math.max(360, Math.round(mainRect.width - 360)));
-    const w = Math.round(Math.min(maxW, Math.max(280, mainRect.right - mv.clientX - 24)));
+    const maxW = Math.min(760, Math.max(360, Math.round(window.innerWidth - 48)));
+    const w = Math.round(Math.min(maxW, Math.max(320, window.innerWidth - 12 - mv.clientX)));
     root.style.setProperty('--history-rail-w', `${w}px`);
     try {
       localStorage.setItem('solidflow.layout.history_w', String(w));
-      localStorage.setItem('solidflow.layout.history_wide', w >= 480 ? '1' : '0');
+      localStorage.setItem('solidflow.layout.history_wide', w >= 500 ? '1' : '0');
     } catch (e) {}
   }, () => {
     root.style.setProperty('--history-rail-w', '350px');
@@ -117,7 +115,7 @@ export function getCommandPaletteItems() {
   const items = [
     { group: 'Build', label: state.activeBuildId ? 'Stop Active Build' : 'Build / Continue Current Model', kbd: 'Ctrl+Enter', run: () => (state.activeBuildId ? stopBuild() : triggerBuild()) },
     { group: 'Session', label: 'New Build Session', kbd: '+ New', run: () => startNewSession({ askName: true }) },
-    { group: 'Theme', label: getCurrentTheme() === 'dark' ? 'Switch to Light Mode (Navy · Cream · Coral)' : 'Switch to Dark Mode (Black · White · Lime)', run: () => toggleTheme() },
+    { group: 'Theme', label: getCurrentTheme() === 'dark' ? 'Switch to Light Mode (Pearl · Python Green · Violet Velvet)' : 'Switch to Dark Mode (Black · White · Lime)', run: () => toggleTheme() },
     { group: 'Audio', label: state.sfxEnabled ? 'Mute Tactile Micro-Clicks (SFX)' : 'Enable Tactile Micro-Clicks (SFX)', run: () => toggleSfx() },
     { group: 'Viewport', label: 'View: 2D Drawing Only', kbd: '1', run: () => setViewportMode('2d') },
     { group: 'Viewport', label: 'View: 3D SolidCraft Render Only', kbd: '2', run: () => setViewportMode('3d') },
@@ -136,6 +134,10 @@ export function getCommandPaletteItems() {
     { group: 'Console', label: 'Toggle Console Collapse', run: () => toggleConsoleCollapse() },
     { group: 'History', label: 'Toggle Session Chat & Checkpoints Panel', kbd: 'Alt+H', run: () => studioActions.toggleHistoryRail?.() },
     { group: 'History', label: 'Toggle Verification & Measurements Analytics Dashboard', run: () => studioActions.toggleAnalyticsPanel?.() },
+    { group: 'Analytics', label: 'View Verification Logs (Full Height)', run: () => { studioActions.toggleAnalyticsPanel?.(true); studioActions.setAnalyticsView?.('verification'); } },
+    { group: 'Analytics', label: 'View Measurements Log (Full Height)', run: () => { studioActions.toggleAnalyticsPanel?.(true); studioActions.setAnalyticsView?.('measurements'); } },
+    { group: 'Analytics', label: 'View All Analytics Sections', run: () => { studioActions.toggleAnalyticsPanel?.(true); studioActions.setAnalyticsView?.('all'); } },
+    { group: 'Analytics', label: 'Download Measurement Analytics Report (B&W PDF)', run: () => studioActions.downloadMeasurementAnalyticsPdf?.() },
     { group: 'Files', label: 'Open Output Folder', run: () => openOutputDirectory() },
   ];
   const approveBtn = document.getElementById('btnApproveReview');
@@ -271,12 +273,21 @@ export function initCommandPaletteAndHotkeys() {
       return;
     }
     if (event.key === 'Escape') {
+      const hadOverlay = Boolean(
+        document.getElementById('cmdPalette')?.classList.contains('open')
+        || !document.getElementById('stageContextMenu')?.hidden
+        || !document.getElementById('modelPickerPopover')?.hidden
+      );
       closeCommandPalette();
       closeStageContextMenu();
       toggleSysStatusPopover(false);
       toggleSessionHistory(false);
       closeModelPicker();
       if (state.loupeEnabled) toggleLoupe(false);
+      const activeTag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
+      if (!hadOverlay && state.historyRailOpen && activeTag !== 'textarea' && activeTag !== 'input') {
+        studioActions.toggleHistoryRail?.(false);
+      }
       return;
     }
     const tag = (event.target && event.target.tagName || '').toLowerCase();
