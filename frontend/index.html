@@ -17,12 +17,12 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./css/tokens.css?v=20261219c">
-  <link rel="stylesheet" href="./css/buttons.css?v=20261219c">
-  <link rel="stylesheet" href="./css/layout.css?v=20261219c">
-  <link rel="stylesheet" href="./css/viewport.css?v=20261219c">
-  <link rel="stylesheet" href="./css/components.css?v=20261219c">
-  <link rel="stylesheet" href="./css/history_rail.css?v=20261219c">
+  <link rel="stylesheet" href="./css/tokens.css?v=20261219d">
+  <link rel="stylesheet" href="./css/buttons.css?v=20261219d">
+  <link rel="stylesheet" href="./css/layout.css?v=20261219d">
+  <link rel="stylesheet" href="./css/viewport.css?v=20261219d">
+  <link rel="stylesheet" href="./css/components.css?v=20261219d">
+  <link rel="stylesheet" href="./css/history_rail.css?v=20261219d">
 </head>
 <body>
 
@@ -919,10 +919,18 @@
 
             <div class="rail-section" id="railVerificationSection">
               <div class="rail-section-head">
-                <span class="rail-section-label">Verification Logs</span>
-                <span class="rail-count-pill" id="railVerCountBadge">0</span>
+                <div class="rail-head-left">
+                  <span class="rail-section-label">Verification Logs</span>
+                  <span class="rail-count-pill" id="railVerCountBadge">0</span>
+                </div>
+                <button type="button" class="rail-focus-btn" id="btnFocusVerLogs">Full Height</button>
               </div>
               <div class="log-summary-strip" id="railVerificationOverview" hidden></div>
+              <div class="history-filter-pills ver-filter-pills" id="verLogFilterPills" role="group" aria-label="Filter verification reports" hidden>
+                <button type="button" class="history-filter-btn active" data-vfilter="all">All Reports</button>
+                <button type="button" class="history-filter-btn" data-vfilter="issues">Attention / Review</button>
+                <button type="button" class="history-filter-btn" data-vfilter="passed">Passed</button>
+              </div>
               <div class="rail-sublist" id="railVerificationList"></div>
             </div>
 
@@ -930,8 +938,11 @@
 
             <div class="rail-section" id="railMeasurementsSection">
               <div class="rail-section-head">
-                <span class="rail-section-label">Measurements Log</span>
-                <span class="rail-count-pill" id="railMeasCountBadge">0</span>
+                <div class="rail-head-left">
+                  <span class="rail-section-label">Measurements Log</span>
+                  <span class="rail-count-pill" id="railMeasCountBadge">0</span>
+                </div>
+                <button type="button" class="rail-focus-btn" id="btnFocusMeasLogs">Full Height</button>
               </div>
               <div class="log-summary-strip" id="railMeasurementsOverview" hidden></div>
               <div class="rail-sublist" id="railMeasurementsList"></div>
@@ -1000,6 +1011,6 @@
 
   <div class="toast-deck" id="toastDeck" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="./js/main.js?v=20261219c"></script>
+  <script type="module" src="./js/main.js?v=20261219d"></script>
 </body>
 </html>

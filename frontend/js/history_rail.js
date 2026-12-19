@@ -19,6 +19,7 @@ let _lastAnalyticsSig = '';
 let _lastMeasTableSig = '';
 let _lastVerLogsSig = '';
 let _lastMeasLogsSig = '';
+let _verLogFilter = 'all';
 
 const CHAT_META = {
   build_started: { role: 'user', label: 'Specification Prompt', cls: 'is-prompt' },
@@ -67,6 +68,103 @@ function fmtSignedVol(value) {
   if (value == null || !Number.isFinite(num)) return '—';
   const sign = num > 0 ? '+' : '';
   return `${sign}${num.toLocaleString(undefined, { maximumFractionDigits: 1 })} mm³`;
+}
+
+function fmtArea(value) {
+  const num = Number(value);
+  if (value == null || !Number.isFinite(num)) return '—';
+  return `${num.toLocaleString(undefined, { maximumFractionDigits: 1 })} mm²`;
+}
+
+function renderLogSummaryKpis(overviewEl, kpis) {
+  if (!overviewEl) return;
+  if (!Array.isArray(kpis) || !kpis.length) {
+    overviewEl.hidden = true;
+    overviewEl.innerHTML = '';
+    return;
+  }
+  overviewEl.hidden = false;
+  overviewEl.innerHTML = kpis.map(k => `
+    <div class="rail-kpi">
+      <span class="rail-kpi-label">${escapeHtml(k.label)}</span>
+      <span class="rail-kpi-val ${k.cls || ''}">${escapeHtml(k.val)}</span>
+    </div>
+  `).join('');
+}
+
+function createStructuredLogCard({
+  orderLabel,
+  title,
+  subBits = [],
+  statusLabel = 'INFO',
+  statusCls = '',
+  toneCls = '',
+  defaultOpen = true,
+  toggleHint = '',
+}) {
+  const card = document.createElement('div');
+  card.className = `rail-log-card is-structured ${toneCls} ${defaultOpen ? '' : 'is-collapsed'}`.replace(/\s+/g, ' ').trim();
+
+  const head = document.createElement('div');
+  head.className = 'vlog-head';
+
+  const titleBlock = document.createElement('div');
+  titleBlock.className = 'vlog-title-block';
+
+  const titleRow = document.createElement('div');
+  titleRow.className = 'vlog-title-row';
+  if (orderLabel) {
+    const idxChip = document.createElement('span');
+    idxChip.className = 'vlog-index-chip';
+    idxChip.textContent = orderLabel;
+    titleRow.appendChild(idxChip);
+  }
+  const titleEl = document.createElement('span');
+  titleEl.className = 'rail-log-title';
+  titleEl.textContent = title || 'Record';
+  titleEl.title = title || '';
+  titleRow.appendChild(titleEl);
+  titleBlock.appendChild(titleRow);
+
+  if (subBits.length) {
+    const subline = document.createElement('div');
+    subline.className = 'vlog-subline';
+    subline.textContent = subBits.join(' · ');
+    titleBlock.appendChild(subline);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'vlog-head-actions';
+
+  const pill = document.createElement('span');
+  pill.className = `rail-status-pill ${statusCls}`.trim();
+  pill.textContent = statusLabel;
+  actions.appendChild(pill);
+
+  const body = document.createElement('div');
+  body.className = 'vlog-body';
+  body.hidden = !defaultOpen;
+
+  const toggleBtn = document.createElement('button');
+  toggleBtn.type = 'button';
+  toggleBtn.className = 'vlog-toggle-btn';
+  const syncToggleLabel = (isOpen) => {
+    toggleBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    toggleBtn.textContent = isOpen ? '▴' : (toggleHint ? `▾ ${toggleHint}` : '▾');
+    toggleBtn.title = isOpen ? 'Collapse details' : 'Expand details';
+  };
+  syncToggleLabel(defaultOpen);
+  toggleBtn.addEventListener('click', () => {
+    const nextOpen = body.hidden;
+    body.hidden = !nextOpen;
+    card.classList.toggle('is-collapsed', !nextOpen);
+    syncToggleLabel(nextOpen);
+  });
+  actions.appendChild(toggleBtn);
+
+  head.append(titleBlock, actions);
+  card.append(head, body);
+  return { card, body };
 }
 
 function fmtTokens(value) {
@@ -161,6 +259,18 @@ export function applyAnalyticsViewState() {
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-selected', active ? 'true' : 'false');
   });
+  const verFocusBtn = document.getElementById('btnFocusVerLogs');
+  if (verFocusBtn) {
+    const isVerFocused = view === 'verification';
+    verFocusBtn.textContent = isVerFocused ? 'Show All Views' : 'Full Height';
+    verFocusBtn.setAttribute('aria-pressed', isVerFocused ? 'true' : 'false');
+  }
+  const measFocusBtn = document.getElementById('btnFocusMeasLogs');
+  if (measFocusBtn) {
+    const isMeasFocused = view === 'measurements';
+    measFocusBtn.textContent = isMeasFocused ? 'Show All Views' : 'Full Height';
+    measFocusBtn.setAttribute('aria-pressed', isMeasFocused ? 'true' : 'false');
+  }
 }
 
 export function setAnalyticsView(view, btn = null) {
@@ -331,8 +441,12 @@ export function revealActiveDoubtInChat({ focusInput = false, pulse = false } = 
 export function clearHistoryRail() {
   ++state._historySeq;
   ++_historyDataRev;
+  _verLogFilter = 'all';
   _seenChatEventIds.clear();
   _seenChatSessionKey = '';
+  document.querySelectorAll('#verLogFilterPills .history-filter-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.vfilter === 'all');
+  });
   state.historyJobId = null;
   state.historySessionPrompt = '';
   state.historyEvents = [];
@@ -775,12 +889,18 @@ export function renderIdentifiedMeasurementsTable(rows) {
 
 export function renderVerificationLogs(logs) {
   const listEl = document.getElementById('railVerificationList');
+  const overviewEl = document.getElementById('railVerificationOverview');
+  const filterPillsEl = document.getElementById('verLogFilterPills');
   if (!listEl) return;
+
   const items = Array.isArray(logs) ? logs : [];
-  const verSig = `${_historyDataRev}::${state.historyJobId || ''}::${items.length}`;
+  const verSig = `${_historyDataRev}::${state.historyJobId || ''}::${items.length}::${_verLogFilter}`;
   if (_lastVerLogsSig === verSig) return;
   _lastVerLogsSig = verSig;
+
   if (!items.length) {
+    renderLogSummaryKpis(overviewEl, []);
+    if (filterPillsEl) filterPillsEl.hidden = true;
     const msg = !state.historyJobId && !state.activeSessionId
       ? 'Select a session to inspect verification checks and QA reports.'
       : 'No verification reports or automated checks recorded yet.';
@@ -788,78 +908,237 @@ export function renderVerificationLogs(logs) {
     return;
   }
 
+  let totalChecks = 0;
+  let passedChecks = 0;
+  let failedChecks = 0;
+  let totalFindings = 0;
+  items.forEach(it => {
+    const chks = Array.isArray(it.checks) ? it.checks : [];
+    totalChecks += chks.length;
+    chks.forEach(c => {
+      const cs = String(c.status || '').toLowerCase();
+      if (cs === 'passed' || cs === 'ok') passedChecks++;
+      else if (cs === 'failed' || cs === 'fail') failedChecks++;
+    });
+    totalFindings += (Array.isArray(it.findings) ? it.findings.length : 0) + (Array.isArray(it.review_items) ? it.review_items.length : 0);
+  });
+
+  renderLogSummaryKpis(overviewEl, [
+    { label: 'Reports', val: String(items.length) },
+    {
+      label: 'Checks Passed',
+      val: totalChecks ? `${passedChecks} / ${totalChecks}` : '0 / 0',
+      cls: totalChecks ? (failedChecks > 0 ? 'is-err' : (passedChecks === totalChecks ? 'is-ok' : 'is-warn')) : '',
+    },
+    { label: 'Findings / Review', val: String(totalFindings), cls: totalFindings > 0 ? 'is-warn' : 'is-ok' },
+    { label: 'Failed Checks', val: String(failedChecks), cls: failedChecks > 0 ? 'is-err' : 'is-ok' },
+  ]);
+
+  if (filterPillsEl) {
+    filterPillsEl.hidden = items.length <= 1;
+    filterPillsEl.querySelectorAll('.history-filter-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.vfilter === _verLogFilter);
+    });
+  }
+
+  const filtered = items.filter(it => {
+    const st = String(it.status || 'info').toLowerCase();
+    if (_verLogFilter === 'issues') return st !== 'passed' && st !== 'info';
+    if (_verLogFilter === 'passed') return st === 'passed';
+    return true;
+  });
+
   listEl.innerHTML = '';
+  if (!filtered.length) {
+    listEl.innerHTML = `<div class="history-empty">${escapeHtml('No verification reports match this status filter.')}</div>`;
+    return;
+  }
+
   const verFrag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : listEl;
-  items.forEach(item => {
-    const card = document.createElement('div');
-    card.className = 'rail-log-card';
+  filtered.forEach((item, idx) => {
     const st = String(item.status || 'info').toLowerCase();
     const stCls = st === 'passed' ? 'is-ok' : (st === 'failed' || st === 'err' ? 'is-err' : (st === 'review_required' || st === 'warn' ? 'is-warn' : ''));
+    const toneCls = st === 'passed' ? 'tone-ok' : (st === 'failed' || st === 'err' ? 'tone-err' : (st === 'review_required' || st === 'warn' ? 'tone-warn' : 'tone-info'));
     const stLabel = st.replace(/_/g, ' ').toUpperCase();
 
-    const head = document.createElement('div');
-    head.className = 'rail-log-head';
-    const title = document.createElement('span');
-    title.className = 'rail-log-title';
-    title.textContent = item.title || item.source || 'Verification';
-    const pill = document.createElement('span');
-    pill.className = `rail-status-pill ${stCls}`.trim();
-    pill.textContent = stLabel;
-    head.append(title, pill);
-    card.appendChild(head);
+    const chks = Array.isArray(item.checks) ? item.checks : [];
+    const findings = Array.isArray(item.findings) ? item.findings : [];
+    const assumptions = Array.isArray(item.assumptions) ? item.assumptions : [];
+    const reviewItems = Array.isArray(item.review_items) ? item.review_items : [];
+    const subBits = [item.source || '', fmtTimeShort(item.ts)].filter(Boolean);
+    const expandAllByDefault = filtered.length <= 3 || idx === 0 || st !== 'passed';
 
-    const metaBits = [];
-    if (item.source) metaBits.push(item.source);
-    if (item.volume_mm3 != null) metaBits.push(fmtVol(item.volume_mm3));
-    if (item.body_count != null) metaBits.push(`${item.body_count} bodies`);
-    if (item.ts) metaBits.push(fmtTimeShort(item.ts));
-    if (metaBits.length) {
-      const mRow = document.createElement('div');
-      mRow.className = 'history-entry-meta';
-      metaBits.forEach(b => {
-        const sp = document.createElement('span');
-        sp.className = 'history-entry-pill';
-        sp.textContent = b;
-        mRow.appendChild(sp);
+    const { card, body } = createStructuredLogCard({
+      orderLabel: `#${idx + 1}`,
+      title: item.title || item.source || 'Verification Report',
+      subBits,
+      statusLabel: stLabel,
+      statusCls: stCls,
+      toneCls,
+      defaultOpen: expandAllByDefault,
+      toggleHint: chks.length ? `${chks.length} checks` : 'details',
+    });
+
+    const passInCard = chks.filter(c => ['passed', 'ok'].includes(String(c.status || '').toLowerCase())).length;
+    const specCells = [];
+    if (item.volume_mm3 != null) specCells.push({ label: 'Measured Vol', val: fmtVol(item.volume_mm3) });
+    if (item.body_count != null) specCells.push({ label: 'Bodies', val: String(item.body_count) });
+    if (item.closed !== null && item.closed !== undefined) {
+      specCells.push({ label: 'Shell', val: item.closed ? 'Watertight' : 'Open', cls: item.closed ? 'is-ok' : 'is-warn' });
+    }
+    if (chks.length) {
+      specCells.push({
+        label: 'Checks Score',
+        val: `${passInCard} / ${chks.length} pass`,
+        cls: passInCard === chks.length ? 'is-ok' : 'is-warn',
       });
-      card.appendChild(mRow);
+    }
+    if (specCells.length) {
+      const mGrid = document.createElement('div');
+      mGrid.className = 'vlog-metrics-grid';
+      specCells.forEach(sc => {
+        const cell = document.createElement('div');
+        cell.className = 'vlog-metric-cell';
+        cell.innerHTML = `<span class="vlog-metric-label">${escapeHtml(sc.label)}</span><span class="vlog-metric-val ${sc.cls || ''}">${escapeHtml(sc.val)}</span>`;
+        mGrid.appendChild(cell);
+      });
+      body.appendChild(mGrid);
     }
 
     if (item.summary) {
-      const sumEl = document.createElement('div');
-      sumEl.className = 'history-entry-body';
-      sumEl.textContent = item.summary;
-      card.appendChild(sumEl);
+      const sumBox = document.createElement('div');
+      sumBox.className = `vlog-callout ${st === 'passed' ? '' : 'is-warn'}`.trim();
+      sumBox.innerHTML = `<span class="vlog-callout-label">Engineering Summary</span><div class="vlog-callout-text">${escapeHtml(item.summary)}</div>`;
+      body.appendChild(sumBox);
     }
 
-    (item.checks || []).slice(0, 6).forEach(chk => {
-      const cStatus = String(chk.status || 'unchecked').toLowerCase();
-      const isPass = cStatus === 'passed' || cStatus === 'ok';
-      const isFail = cStatus === 'failed' || cStatus === 'fail';
-      const line = document.createElement('div');
-      line.className = 'rail-check-line';
-      const mark = document.createElement('span');
-      mark.className = `rail-check-badge ${isPass ? 'is-ok' : (isFail ? 'is-err' : 'is-warn')}`;
-      mark.textContent = isPass ? '[PASS]' : (isFail ? '[FAIL]' : '[WARN]');
-      const txt = document.createElement('span');
-      const expAct = [chk.expected != null ? `exp ${chk.expected}` : '', chk.actual != null ? `act ${chk.actual}` : ''].filter(Boolean).join(', ');
-      txt.textContent = [chk.id || 'check', expAct, chk.detail].filter(Boolean).join(' · ');
-      line.append(mark, txt);
-      card.appendChild(line);
-    });
+    if (chks.length) {
+      const subhead = document.createElement('div');
+      subhead.className = 'vlog-subhead';
+      subhead.innerHTML = `<span class="rail-section-label">Automated Checks (${chks.length})</span><span class="vlog-val-chip">${passInCard}/${chks.length} passed</span>`;
+      body.appendChild(subhead);
 
-    (item.findings || []).slice(0, 4).forEach(f => {
-      const line = document.createElement('div');
-      line.className = 'rail-check-line';
-      line.innerHTML = `<span class="rail-check-badge is-warn">!</span><span>${escapeHtml(f)}</span>`;
-      card.appendChild(line);
-    });
-    (item.assumptions || []).slice(0, 3).forEach(a => {
-      const line = document.createElement('div');
-      line.className = 'rail-check-line';
-      line.innerHTML = `<span class="rail-check-badge">•</span><span>${escapeHtml(a)}</span>`;
-      card.appendChild(line);
-    });
+      const chkList = document.createElement('div');
+      chkList.className = 'vlog-check-list';
+      const initialLimit = 10;
+      const extraRows = [];
+
+      chks.forEach((chk, cIdx) => {
+        const cStatus = String(chk.status || 'unchecked').toLowerCase();
+        const isPass = cStatus === 'passed' || cStatus === 'ok';
+        const isFail = cStatus === 'failed' || cStatus === 'fail';
+
+        const row = document.createElement('div');
+        row.className = `vlog-check-row ${isFail ? 'is-fail' : (!isPass ? 'is-warn' : '')}`.trim();
+        if (cIdx >= initialLimit) {
+          row.hidden = true;
+          extraRows.push(row);
+        }
+
+        const top = document.createElement('div');
+        top.className = 'vlog-check-top';
+
+        const idWrap = document.createElement('div');
+        idWrap.className = 'vlog-check-id-wrap';
+        const mark = document.createElement('span');
+        mark.className = `rail-check-badge ${isPass ? 'is-ok' : (isFail ? 'is-err' : 'is-warn')}`;
+        mark.textContent = isPass ? '[PASS]' : (isFail ? '[FAIL]' : '[WARN]');
+        const nameEl = document.createElement('span');
+        nameEl.className = 'vlog-check-name';
+        nameEl.textContent = chk.id || `check_${cIdx + 1}`;
+        idWrap.append(mark, nameEl);
+        top.appendChild(idWrap);
+
+        if (chk.expected != null || chk.actual != null) {
+          const ea = document.createElement('div');
+          ea.className = 'vlog-check-expact';
+          if (chk.expected != null) {
+            const expChip = document.createElement('span');
+            expChip.className = 'vlog-val-chip';
+            expChip.textContent = `Exp: ${chk.expected}`;
+            ea.appendChild(expChip);
+          }
+          if (chk.actual != null) {
+            const actChip = document.createElement('span');
+            actChip.className = 'vlog-val-chip';
+            actChip.textContent = `Act: ${chk.actual}`;
+            ea.appendChild(actChip);
+          }
+          top.appendChild(ea);
+        }
+        row.appendChild(top);
+
+        if (chk.detail) {
+          const detEl = document.createElement('div');
+          detEl.className = 'vlog-check-detail';
+          detEl.textContent = chk.detail;
+          row.appendChild(detEl);
+        }
+        chkList.appendChild(row);
+      });
+      body.appendChild(chkList);
+
+      if (extraRows.length) {
+        const moreBtn = document.createElement('button');
+        moreBtn.type = 'button';
+        moreBtn.className = 'vlog-expand-btn';
+        moreBtn.textContent = `Show all ${chks.length} checks (+${extraRows.length} more)`;
+        moreBtn.addEventListener('click', () => {
+          const showingAll = !extraRows[0].hidden;
+          extraRows.forEach(r => { r.hidden = showingAll; });
+          moreBtn.textContent = showingAll
+            ? `Show all ${chks.length} checks (+${extraRows.length} more)`
+            : `Show fewer checks`;
+        });
+        body.appendChild(moreBtn);
+      }
+    }
+
+    if (reviewItems.length) {
+      const revBox = document.createElement('div');
+      revBox.className = 'vlog-callout is-warn';
+      revBox.innerHTML = `<span class="vlog-callout-label">Review Items (${reviewItems.length})</span>`;
+      const ul = document.createElement('ul');
+      ul.className = 'vlog-list-items';
+      reviewItems.forEach(rv => {
+        const li = document.createElement('li');
+        const bits = [rv.evidence ? `Evidence: ${rv.evidence}` : '', rv.issue ? `Issue: ${rv.issue}` : '', rv.action ? `Action: ${rv.action}` : ''].filter(Boolean).join(' · ');
+        li.textContent = [rv.item || 'Review item', bits].filter(Boolean).join(' — ');
+        ul.appendChild(li);
+      });
+      revBox.appendChild(ul);
+      body.appendChild(revBox);
+    }
+
+    if (findings.length) {
+      const fBox = document.createElement('div');
+      fBox.className = 'vlog-callout is-warn';
+      fBox.innerHTML = `<span class="vlog-callout-label">Findings (${findings.length})</span>`;
+      const ul = document.createElement('ul');
+      ul.className = 'vlog-list-items';
+      findings.forEach(f => {
+        const li = document.createElement('li');
+        li.textContent = f;
+        ul.appendChild(li);
+      });
+      fBox.appendChild(ul);
+      body.appendChild(fBox);
+    }
+
+    if (assumptions.length) {
+      const aBox = document.createElement('div');
+      aBox.className = 'vlog-callout is-muted';
+      aBox.innerHTML = `<span class="vlog-callout-label">Assumptions (${assumptions.length})</span>`;
+      const ul = document.createElement('ul');
+      ul.className = 'vlog-list-items';
+      assumptions.forEach(a => {
+        const li = document.createElement('li');
+        li.textContent = a;
+        ul.appendChild(li);
+      });
+      aBox.appendChild(ul);
+      body.appendChild(aBox);
+    }
 
     verFrag.appendChild(card);
   });
@@ -868,12 +1147,16 @@ export function renderVerificationLogs(logs) {
 
 export function renderMeasurementLogs(logs) {
   const listEl = document.getElementById('railMeasurementsList');
+  const overviewEl = document.getElementById('railMeasurementsOverview');
   if (!listEl) return;
+
   const items = Array.isArray(logs) ? logs : [];
   const measSig = `${_historyDataRev}::${state.historyJobId || ''}::${items.length}`;
   if (_lastMeasLogsSig === measSig) return;
   _lastMeasLogsSig = measSig;
+
   if (!items.length) {
+    renderLogSummaryKpis(overviewEl, []);
     const msg = !state.historyJobId && !state.activeSessionId
       ? 'Select a session to inspect part/body solid volumes and bounding boxes.'
       : 'No solid measurements recorded yet.';
@@ -881,61 +1164,125 @@ export function renderMeasurementLogs(logs) {
     return;
   }
 
+  const ordered = [...items].reverse();
+  const latest = ordered[0] || {};
+  const shellText = latest.closed === true
+    ? `Watertight${latest.body_count != null ? ` (${latest.body_count})` : ''}`
+    : (latest.closed === false ? 'Open Sheet' : (latest.body_count != null ? `${latest.body_count} bodies` : 'Measured'));
+
+  renderLogSummaryKpis(overviewEl, [
+    { label: 'Snapshots', val: String(items.length) },
+    { label: 'Latest Volume', val: fmtVol(latest.volume_mm3), cls: latest.volume_mm3 != null ? 'is-accent' : '' },
+    { label: 'Latest Area', val: fmtArea(latest.area_mm2) },
+    { label: 'Latest Shell', val: shellText, cls: latest.closed === true ? 'is-ok' : (latest.closed === false ? 'is-warn' : '') },
+  ]);
+
   listEl.innerHTML = '';
   const measFrag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : listEl;
-  [...items].reverse().forEach(m => {
-    const card = document.createElement('div');
-    card.className = 'rail-log-card';
+  ordered.forEach((m, idx) => {
+    const isLatest = idx === 0;
+    const statusLabel = m.closed === true ? 'WATERTIGHT' : (m.closed === false ? 'OPEN' : (m.volume_mm3 != null ? 'MEASURED' : 'LOG'));
+    const statusCls = m.closed === true ? 'is-ok' : (m.closed === false ? 'is-warn' : '');
+    const toneCls = m.closed === true ? 'tone-ok' : (m.closed === false ? 'tone-warn' : 'tone-info');
+    const subBits = [
+      m.source || '',
+      m.part_number && m.part_number !== m.label ? `PN: ${m.part_number}` : '',
+      fmtTimeShort(m.ts),
+    ].filter(Boolean);
+    const bodies = Array.isArray(m.bodies) ? m.bodies : [];
 
-    const head = document.createElement('div');
-    head.className = 'rail-log-head';
-    const title = document.createElement('span');
-    title.className = 'rail-log-title';
-    title.textContent = m.part_number || m.label || m.source || 'Measurement';
-    const pill = document.createElement('span');
-    if (m.closed === true) {
-      pill.className = 'rail-status-pill is-ok';
-      pill.textContent = 'WATERTIGHT';
-    } else if (m.closed === false) {
-      pill.className = 'rail-status-pill is-warn';
-      pill.textContent = 'OPEN';
-    } else {
-      pill.className = 'rail-status-pill';
-      pill.textContent = m.volume_mm3 != null ? 'MEASURED' : 'LOG';
-    }
-    head.append(title, pill);
-    card.appendChild(head);
-
-    const pills = [];
-    if (m.volume_mm3 != null) pills.push(`Vol: ${fmtVol(m.volume_mm3)}`);
-    if (m.area_mm2 != null) pills.push(`Area: ${Number(m.area_mm2).toLocaleString(undefined, { maximumFractionDigits: 0 })} mm²`);
-    if (m.body_count != null) pills.push(`${m.body_count} ${m.body_count === 1 ? 'body' : 'bodies'}`);
-    if (m.source) pills.push(m.source);
-    if (m.ts) pills.push(fmtTimeShort(m.ts));
-    if (pills.length) {
-      const mRow = document.createElement('div');
-      mRow.className = 'history-entry-meta';
-      pills.forEach(p => {
-        const sp = document.createElement('span');
-        sp.className = 'history-entry-pill';
-        sp.textContent = p;
-        mRow.appendChild(sp);
-      });
-      card.appendChild(mRow);
-    }
-
-    (m.bodies || []).slice(0, 6).forEach(b => {
-      const bRow = document.createElement('div');
-      bRow.className = 'rail-body-row';
-      const left = document.createElement('span');
-      left.textContent = b.name || 'Body';
-      const right = document.createElement('span');
-      right.style.fontFamily = "'JetBrains Mono', monospace";
-      const dimTxt = Array.isArray(b.bbox) && b.bbox.length === 3 ? ` · ${b.bbox.map(v => Number(v).toFixed(1)).join('×')}` : '';
-      right.textContent = `${fmtVol(b.volume_mm3)}${dimTxt}`;
-      bRow.append(left, right);
-      card.appendChild(bRow);
+    const { card, body } = createStructuredLogCard({
+      orderLabel: isLatest ? '#1 LATEST' : `#${idx + 1}`,
+      title: m.part_number || m.label || m.source || 'Measurement Snapshot',
+      subBits,
+      statusLabel,
+      statusCls,
+      toneCls,
+      defaultOpen: idx < 3 || m.closed === false,
+      toggleHint: bodies.length ? `${bodies.length} bodies` : fmtVol(m.volume_mm3),
     });
+
+    const specGrid = document.createElement('div');
+    specGrid.className = 'mlog-spec-grid';
+    [
+      { label: 'Total Volume', val: fmtVol(m.volume_mm3), cls: m.volume_mm3 != null ? 'is-ok' : '' },
+      { label: 'Surface Area', val: fmtArea(m.area_mm2) },
+      { label: 'Solid Bodies', val: m.body_count != null ? String(m.body_count) : (bodies.length ? String(bodies.length) : '—') },
+      { label: 'Topology / Ops', val: m.features != null ? `${m.features} features` : (m.closed === true ? 'Closed Solid' : (m.closed === false ? 'Open Shell' : '—')) },
+    ].forEach(sp => {
+      const cell = document.createElement('div');
+      cell.className = 'vlog-metric-cell';
+      cell.innerHTML = `<span class="vlog-metric-label">${escapeHtml(sp.label)}</span><span class="vlog-metric-val ${sp.cls || ''}">${escapeHtml(sp.val)}</span>`;
+      specGrid.appendChild(cell);
+    });
+    body.appendChild(specGrid);
+
+    if (bodies.length) {
+      const subhead = document.createElement('div');
+      subhead.className = 'vlog-subhead';
+      subhead.innerHTML = `<span class="rail-section-label">Solid Bodies &amp; Envelopes (${bodies.length})</span>`;
+      body.appendChild(subhead);
+
+      const hasAnyArea = bodies.some(b => b && b.area_mm2 != null);
+      const wrap = document.createElement('div');
+      wrap.className = 'mlog-bodies-wrap';
+      const tbl = document.createElement('table');
+      tbl.className = 'mlog-bodies-table';
+      const thead = document.createElement('thead');
+      thead.innerHTML = `<tr><th>Body / Part</th><th>Envelope (mm)</th><th class="mlog-num-right">Volume</th>${hasAnyArea ? '<th class="mlog-num-right">Area</th>' : ''}</tr>`;
+      const tbody = document.createElement('tbody');
+
+      const initialLimit = 10;
+      const extraBodyRows = [];
+      bodies.forEach((b, bIdx) => {
+        const tr = document.createElement('tr');
+        if (bIdx >= initialLimit) {
+          tr.hidden = true;
+          extraBodyRows.push(tr);
+        }
+        const nameTd = document.createElement('td');
+        const shellTag = b.closed === true ? ' · closed' : (b.closed === false ? ' · open' : '');
+        nameTd.textContent = `${b.name || `Body ${bIdx + 1}`}${shellTag}`;
+
+        const bboxTd = document.createElement('td');
+        bboxTd.className = 'mlog-num';
+        bboxTd.textContent = (Array.isArray(b.bbox) && b.bbox.length === 3)
+          ? b.bbox.map(v => Number(v).toFixed(1)).join(' × ')
+          : '—';
+
+        const volTd = document.createElement('td');
+        volTd.className = 'mlog-num mlog-num-right';
+        volTd.textContent = fmtVol(b.volume_mm3);
+
+        tr.append(nameTd, bboxTd, volTd);
+        if (hasAnyArea) {
+          const areaTd = document.createElement('td');
+          areaTd.className = 'mlog-num mlog-num-right';
+          areaTd.textContent = fmtArea(b.area_mm2);
+          tr.appendChild(areaTd);
+        }
+        tbody.appendChild(tr);
+      });
+
+      tbl.append(thead, tbody);
+      wrap.appendChild(tbl);
+      body.appendChild(wrap);
+
+      if (extraBodyRows.length) {
+        const moreBtn = document.createElement('button');
+        moreBtn.type = 'button';
+        moreBtn.className = 'vlog-expand-btn';
+        moreBtn.textContent = `Show all ${bodies.length} bodies (+${extraBodyRows.length} more)`;
+        moreBtn.addEventListener('click', () => {
+          const showingAll = !extraBodyRows[0].hidden;
+          extraBodyRows.forEach(r => { r.hidden = showingAll; });
+          moreBtn.textContent = showingAll
+            ? `Show all ${bodies.length} bodies (+${extraBodyRows.length} more)`
+            : `Show fewer bodies`;
+        });
+        body.appendChild(moreBtn);
+      }
+    }
 
     measFrag.appendChild(card);
   });
@@ -1481,6 +1828,31 @@ export function initHistoryRail() {
         e.preventDefault();
         submitChatComposer(true);
       }
+    });
+  }
+
+  const verFocusBtn = document.getElementById('btnFocusVerLogs');
+  if (verFocusBtn && !verFocusBtn.dataset.bound) {
+    verFocusBtn.dataset.bound = '1';
+    verFocusBtn.addEventListener('click', () => {
+      setAnalyticsView(state.analyticsView === 'verification' ? 'all' : 'verification', verFocusBtn);
+    });
+  }
+  const measFocusBtn = document.getElementById('btnFocusMeasLogs');
+  if (measFocusBtn && !measFocusBtn.dataset.bound) {
+    measFocusBtn.dataset.bound = '1';
+    measFocusBtn.addEventListener('click', () => {
+      setAnalyticsView(state.analyticsView === 'measurements' ? 'all' : 'measurements', measFocusBtn);
+    });
+  }
+  const verFilterWrap = document.getElementById('verLogFilterPills');
+  if (verFilterWrap && !verFilterWrap.dataset.bound) {
+    verFilterWrap.dataset.bound = '1';
+    verFilterWrap.addEventListener('click', (event) => {
+      const btn = event.target && event.target.closest ? event.target.closest('.history-filter-btn[data-vfilter]') : null;
+      if (!btn) return;
+      _verLogFilter = btn.dataset.vfilter || 'all';
+      renderVerificationLogs(state.historyVerificationLogs);
     });
   }
 
