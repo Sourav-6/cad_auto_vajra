@@ -552,10 +552,10 @@ main.is-history-collapsed .history-rail {
 .rail-sublist {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  max-height: 250px;
-  overflow-y: auto;
-  padding-right: 2px;
+  gap: 10px;
+  max-height: none;
+  overflow: visible;
+  padding-right: 0;
 }
 
 .rail-log-card {
@@ -822,6 +822,67 @@ main.is-history-collapsed .history-rail {
 .rail-pdf-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.analytics-view-bar {
+  padding: 6px 13px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-surface);
+  flex-shrink: 0;
+}
+
+.analytics-view-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.analytics-view-pills .history-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.analytics-tab-count {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  opacity: 0.85;
+}
+
+#railAnalyticsPane[data-aview="table"] #railVerificationSection,
+#railAnalyticsPane[data-aview="table"] #railMeasurementsSection,
+#railAnalyticsPane[data-aview="table"] .rail-divider {
+  display: none;
+}
+
+#railAnalyticsPane[data-aview="table"] .meas-table-wrap {
+  max-height: none;
+}
+
+#railAnalyticsPane[data-aview="verification"] #railAnalyticsSection,
+#railAnalyticsPane[data-aview="verification"] #railIdentMeasSection,
+#railAnalyticsPane[data-aview="verification"] #railMeasurementsSection,
+#railAnalyticsPane[data-aview="verification"] .rail-divider {
+  display: none;
+}
+
+#railAnalyticsPane[data-aview="measurements"] #railAnalyticsSection,
+#railAnalyticsPane[data-aview="measurements"] #railIdentMeasSection,
+#railAnalyticsPane[data-aview="measurements"] #railVerificationSection,
+#railAnalyticsPane[data-aview="measurements"] .rail-divider {
+  display: none;
+}
+
+.log-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.history-rail.is-rail-wide .log-summary-strip,
+.history-rail.is-rail-wide .rail-kpi-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 /* Chat & Checkpoints Interface */
@@ -1215,7 +1276,7 @@ main.is-history-collapsed .history-rail {
   border-radius: var(--radius-md);
   background: var(--bg-subtle);
   overflow: auto;
-  max-height: 290px;
+  max-height: clamp(260px, 38vh, 380px);
 }
 
 .meas-dashboard-table {

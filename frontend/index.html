@@ -17,12 +17,12 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./css/tokens.css?v=20261219b">
-  <link rel="stylesheet" href="./css/buttons.css?v=20261219b">
-  <link rel="stylesheet" href="./css/layout.css?v=20261219b">
-  <link rel="stylesheet" href="./css/viewport.css?v=20261219b">
-  <link rel="stylesheet" href="./css/components.css?v=20261219b">
-  <link rel="stylesheet" href="./css/history_rail.css?v=20261219b">
+  <link rel="stylesheet" href="./css/tokens.css?v=20261219c">
+  <link rel="stylesheet" href="./css/buttons.css?v=20261219c">
+  <link rel="stylesheet" href="./css/layout.css?v=20261219c">
+  <link rel="stylesheet" href="./css/viewport.css?v=20261219c">
+  <link rel="stylesheet" href="./css/components.css?v=20261219c">
+  <link rel="stylesheet" href="./css/history_rail.css?v=20261219c">
 </head>
 <body>
 
@@ -866,6 +866,15 @@
             </div>
           </div>
 
+          <div class="analytics-view-bar" id="analyticsViewBar">
+            <div class="history-filter-pills analytics-view-pills" id="analyticsViewPills" role="tablist" aria-label="Analytics sections view">
+              <button type="button" class="history-filter-btn active" role="tab" aria-selected="true" data-aview="all" onclick="setAnalyticsView('all', this)">All Views</button>
+              <button type="button" class="history-filter-btn" role="tab" aria-selected="false" data-aview="table" onclick="setAnalyticsView('table', this)">Summary &amp; Table</button>
+              <button type="button" class="history-filter-btn" role="tab" aria-selected="false" data-aview="verification" onclick="setAnalyticsView('verification', this)">Verification <span class="analytics-tab-count" id="analyticsTabVerCount">0</span></button>
+              <button type="button" class="history-filter-btn" role="tab" aria-selected="false" data-aview="measurements" onclick="setAnalyticsView('measurements', this)">Measurements <span class="analytics-tab-count" id="analyticsTabMeasCount">0</span></button>
+            </div>
+          </div>
+
           <div class="history-rail-scroll scroll-shadow-y" id="historyRailScroll">
             <div class="rail-section" id="railAnalyticsSection">
               <div id="railAnalyticsBody"></div>
@@ -913,6 +922,7 @@
                 <span class="rail-section-label">Verification Logs</span>
                 <span class="rail-count-pill" id="railVerCountBadge">0</span>
               </div>
+              <div class="log-summary-strip" id="railVerificationOverview" hidden></div>
               <div class="rail-sublist" id="railVerificationList"></div>
             </div>
 
@@ -923,6 +933,7 @@
                 <span class="rail-section-label">Measurements Log</span>
                 <span class="rail-count-pill" id="railMeasCountBadge">0</span>
               </div>
+              <div class="log-summary-strip" id="railMeasurementsOverview" hidden></div>
               <div class="rail-sublist" id="railMeasurementsList"></div>
             </div>
           </div>
@@ -989,6 +1000,6 @@
 
   <div class="toast-deck" id="toastDeck" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="./js/main.js?v=20261219b"></script>
+  <script type="module" src="./js/main.js?v=20261219c"></script>
 </body>
 </html>

@@ -5,6 +5,7 @@ import { appendLog, copyTextToClipboard, showToast } from './feedback.js';
 
 const RAIL_OPEN_KEY = 'solidflow.layout.history_open';
 const RAIL_ANALYTICS_KEY = 'solidflow.layout.analytics_open';
+const RAIL_ANALYTICS_VIEW_KEY = 'solidflow.layout.analytics_view';
 const RAIL_WIDE_KEY = 'solidflow.layout.history_wide';
 const RAIL_WIDTH_KEY = 'solidflow.layout.history_w';
 
@@ -127,11 +128,15 @@ function updateRailCounts() {
   const tlBadge = document.getElementById('railTimelineCountBadge');
   const identBadge = document.getElementById('railIdentMeasCountBadge');
   const analyticsToggleBadge = document.getElementById('railAnalyticsToggleBadge');
+  const tabVerBadge = document.getElementById('analyticsTabVerCount');
+  const tabMeasBadge = document.getElementById('analyticsTabMeasCount');
 
   if (headerBadge) headerBadge.textContent = String(headerTotal);
   if (railBadge) railBadge.textContent = String(headerTotal);
   if (verBadge) verBadge.textContent = String(verCount);
   if (measBadge) measBadge.textContent = String(measCount);
+  if (tabVerBadge) tabVerBadge.textContent = String(verCount);
+  if (tabMeasBadge) tabMeasBadge.textContent = String(measCount);
   if (tlBadge) tlBadge.textContent = String(evCount);
   if (identBadge) identBadge.textContent = String(identCount);
   if (analyticsToggleBadge) analyticsToggleBadge.textContent = String(identCount || (verCount + measCount));
@@ -140,6 +145,35 @@ function updateRailCounts() {
   const activeJob = String(state.historyJobId || state.activeSessionId || '').trim();
   if (pdfBtn && !pdfBtn.dataset.downloading) {
     pdfBtn.disabled = !activeJob;
+  }
+}
+
+export function applyAnalyticsViewState() {
+  const analyticsPane = document.getElementById('railAnalyticsPane');
+  const valid = ['all', 'table', 'verification', 'measurements'];
+  const view = valid.includes(state.analyticsView) ? state.analyticsView : 'all';
+  state.analyticsView = view;
+  if (analyticsPane) {
+    analyticsPane.dataset.aview = view;
+  }
+  document.querySelectorAll('#analyticsViewPills .history-filter-btn').forEach(btn => {
+    const active = btn.dataset.aview === view;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+}
+
+export function setAnalyticsView(view, btn = null) {
+  const valid = ['all', 'table', 'verification', 'measurements'];
+  const next = valid.includes(view) ? view : 'all';
+  state.analyticsView = next;
+  try { localStorage.setItem(RAIL_ANALYTICS_VIEW_KEY, next); } catch (e) {}
+  applyAnalyticsViewState();
+  if (btn && typeof btn.blur === 'function') btn.blur();
+  const scrollEl = document.getElementById('historyRailScroll');
+  if (scrollEl) scrollEl.scrollTop = 0;
+  if (!state.historyAnalyticsOpen) {
+    toggleAnalyticsPanel(true);
   }
 }
 
@@ -153,6 +187,7 @@ export function applyAnalyticsPanelState() {
   if (chatPane) chatPane.hidden = on;
   if (analyticsPane) analyticsPane.hidden = !on;
   if (analyticsBtn) analyticsBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  applyAnalyticsViewState();
   if (titleText) {
     const nextTitle = on ? 'Verification & Analytics' : 'Session Chat';
     if (titleText.textContent !== nextTitle) {
@@ -1415,6 +1450,10 @@ export function initHistoryRail() {
     state.historyRailOpen = savedOpen === '1';
     const savedAnalytics = localStorage.getItem(RAIL_ANALYTICS_KEY);
     state.historyAnalyticsOpen = savedAnalytics === '1';
+    const savedAnalyticsView = localStorage.getItem(RAIL_ANALYTICS_VIEW_KEY);
+    if (['all', 'table', 'verification', 'measurements'].includes(savedAnalyticsView)) {
+      state.analyticsView = savedAnalyticsView;
+    }
     const savedWide = localStorage.getItem(RAIL_WIDE_KEY);
     state.historyRailWide = savedWide === '1';
     const savedW = localStorage.getItem(RAIL_WIDTH_KEY);
@@ -1450,6 +1489,7 @@ export function initHistoryRail() {
   studioActions.onClarificationAction = (payload) => recordClarificationAction(payload);
   studioActions.toggleHistoryRail = (force) => toggleHistoryRail(force);
   studioActions.toggleAnalyticsPanel = (force) => toggleAnalyticsPanel(force);
+  studioActions.setAnalyticsView = (view, btn) => setAnalyticsView(view, btn);
   studioActions.downloadMeasurementAnalyticsPdf = (jobId) => downloadMeasurementAnalyticsPdf(jobId);
   studioActions.syncChatComposerState = () => syncChatComposerState();
   studioActions.onClarificationCleared = () => {

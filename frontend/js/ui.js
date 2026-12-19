@@ -134,6 +134,9 @@ export function getCommandPaletteItems() {
     { group: 'Console', label: 'Toggle Console Collapse', run: () => toggleConsoleCollapse() },
     { group: 'History', label: 'Toggle Session Chat & Checkpoints Panel', kbd: 'Alt+H', run: () => studioActions.toggleHistoryRail?.() },
     { group: 'History', label: 'Toggle Verification & Measurements Analytics Dashboard', run: () => studioActions.toggleAnalyticsPanel?.() },
+    { group: 'Analytics', label: 'View Verification Logs (Full Height)', run: () => { studioActions.toggleAnalyticsPanel?.(true); studioActions.setAnalyticsView?.('verification'); } },
+    { group: 'Analytics', label: 'View Measurements Log (Full Height)', run: () => { studioActions.toggleAnalyticsPanel?.(true); studioActions.setAnalyticsView?.('measurements'); } },
+    { group: 'Analytics', label: 'View All Analytics Sections', run: () => { studioActions.toggleAnalyticsPanel?.(true); studioActions.setAnalyticsView?.('all'); } },
     { group: 'Analytics', label: 'Download Measurement Analytics Report (B&W PDF)', run: () => studioActions.downloadMeasurementAnalyticsPdf?.() },
     { group: 'Files', label: 'Open Output Folder', run: () => openOutputDirectory() },
   ];

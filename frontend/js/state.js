@@ -105,6 +105,7 @@ export const state = {
   historyRailOpen: false,
   historyAnalyticsOpen: false,
   historyRailWide: false,
+  analyticsView: 'all',
   historyTableCategory: 'all',
   historyTableSearch: '',
   historyLoading: false,
