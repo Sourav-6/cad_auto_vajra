@@ -115,7 +115,7 @@ export function getCommandPaletteItems() {
   const items = [
     { group: 'Build', label: state.activeBuildId ? 'Stop Active Build' : 'Build / Continue Current Model', kbd: 'Ctrl+Enter', run: () => (state.activeBuildId ? stopBuild() : triggerBuild()) },
     { group: 'Session', label: 'New Build Session', kbd: '+ New', run: () => startNewSession({ askName: true }) },
-    { group: 'Theme', label: getCurrentTheme() === 'dark' ? 'Switch to Light Mode (Navy · Cream · Coral)' : 'Switch to Dark Mode (Black · White · Lime)', run: () => toggleTheme() },
+    { group: 'Theme', label: getCurrentTheme() === 'dark' ? 'Switch to Light Mode (Pearl · Python Green · Violet Velvet)' : 'Switch to Dark Mode (Black · White · Lime)', run: () => toggleTheme() },
     { group: 'Audio', label: state.sfxEnabled ? 'Mute Tactile Micro-Clicks (SFX)' : 'Enable Tactile Micro-Clicks (SFX)', run: () => toggleSfx() },
     { group: 'Viewport', label: 'View: 2D Drawing Only', kbd: '1', run: () => setViewportMode('2d') },
     { group: 'Viewport', label: 'View: 3D SolidCraft Render Only', kbd: '2', run: () => setViewportMode('3d') },

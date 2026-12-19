@@ -12,83 +12,83 @@
     1.001 90%, 1
   );
   --ease-soothing-exit: cubic-bezier(0.32, 0.04, 0.22, 1);
-  --spotlight-color: rgba(232, 93, 74, 0.055);
-  --bg-surface-fade: rgba(255, 253, 249, 0);
-  --scroll-shadow-edge: rgba(15, 35, 71, 0.16);
-  /* Light Mode: Navy + Cream + Coral */
-  --bg-canvas: #F8F3EA;
-  --bg-surface: #FFFDF9;
-  --bg-subtle: #F3ECE0;
-  --bg-muted: #EAE1D2;
+  --spotlight-color: rgba(83, 38, 122, 0.06);
+  --bg-surface-fade: rgba(255, 255, 255, 0);
+  --scroll-shadow-edge: rgba(31, 19, 48, 0.16);
+  /* Light Mode: White Pearl + Python Green + Violet Velvet */
+  --bg-canvas: #F7F6FA;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #F1EFF7;
+  --bg-muted: #E8E4F1;
 
-  --border: #DFD5C5;
-  --border-strong: #C9BBA7;
-  --border-hover: #0F2347;
+  --border: #E0DBEB;
+  --border-strong: #CBC2DD;
+  --border-hover: #53267A;
 
-  --header-bg: rgba(255, 253, 249, 0.90);
-  --session-bar-bg: rgba(248, 243, 234, 0.92);
+  --header-bg: rgba(255, 255, 255, 0.92);
+  --session-bar-bg: rgba(247, 246, 250, 0.94);
 
-  --ink-primary: #0F2347;
-  --ink-secondary: #2B3F63;
-  --ink-muted: #5A6B86;
-  --ink-faint: #8996AA;
+  --ink-primary: #1F1330;
+  --ink-secondary: #3E2D57;
+  --ink-muted: #695982;
+  --ink-faint: #978AAF;
 
-  --brand-mark-bg: #0F2347;
-  --brand-mark-ink: #FFFDF9;
-  --brand-mark-shadow: 0 2px 8px rgba(15, 35, 71, 0.22);
+  --brand-mark-bg: #4B236E;
+  --brand-mark-ink: #FFFFFF;
+  --brand-mark-shadow: 0 2px 9px rgba(75, 35, 110, 0.26);
 
-  --accent: #E85D4A;
-  --accent-top: #F26E5B;
-  --accent-hover: #D44734;
-  --accent-ink: #FFFDF9;
-  --accent-soft: rgba(232, 93, 74, 0.11);
-  --accent-border: rgba(232, 93, 74, 0.36);
-  --accent-glow: rgba(232, 93, 74, 0.24);
+  --accent: #1A7D43;
+  --accent-top: #239652;
+  --accent-hover: #146335;
+  --accent-ink: #FFFFFF;
+  --accent-soft: rgba(26, 125, 67, 0.10);
+  --accent-border: rgba(26, 125, 67, 0.36);
+  --accent-glow: rgba(26, 125, 67, 0.22);
 
-  --ok-text: #15803D;
-  --ok-bg: #EEFBF3;
-  --ok-border: #B6ECC9;
+  --ok-text: #15733D;
+  --ok-bg: #ECFBF2;
+  --ok-border: #A6E5C0;
 
-  --warn-text: #B45309;
-  --warn-bg: #FFF8E7;
-  --warn-border: #F6DC97;
+  --warn-text: #9E4B0A;
+  --warn-bg: #FFF9EB;
+  --warn-border: #F5D78A;
 
-  --err-text: #C23321;
-  --err-bg: #FFF1EE;
-  --err-border: #F9C5BD;
+  --err-text: #B81D3D;
+  --err-bg: #FFF0F4;
+  --err-border: #F5BCCB;
 
-  --stage-bg: #F6EFE3;
-  --stage-dot: #CCBFAB;
-  --card-selected-bg: rgba(232, 93, 74, 0.06);
-  --thumb-bg: #FFFDF9;
-  --tab-hover-bg: rgba(15, 35, 71, 0.045);
-  --tab-active-bg: #FFFDF9;
-  --chip-active-bg: #0F2347;
-  --chip-active-ink: #FFFDF9;
-  --segment-hover-bg: rgba(255, 253, 249, 0.72);
-  --segment-active-shadow: 0 1px 3px rgba(15, 35, 71, 0.12), 0 0 0 1px rgba(15, 35, 71, 0.06);
+  --stage-bg: #F2F0F7;
+  --stage-dot: #C9C1DA;
+  --card-selected-bg: rgba(26, 125, 67, 0.065);
+  --thumb-bg: #FFFFFF;
+  --tab-hover-bg: rgba(75, 35, 110, 0.055);
+  --tab-active-bg: #FFFFFF;
+  --chip-active-bg: #4B236E;
+  --chip-active-ink: #FFFFFF;
+  --segment-hover-bg: rgba(255, 255, 255, 0.78);
+  --segment-active-shadow: 0 1px 3px rgba(31, 19, 48, 0.13), 0 0 0 1px rgba(75, 35, 110, 0.10);
 
-  --modal-backdrop: rgba(15, 35, 71, 0.48);
-  --modal-head-bg: #FFF5EA;
-  --modal-title-ink: #9A3412;
+  --modal-backdrop: rgba(24, 13, 40, 0.50);
+  --modal-head-bg: #F3EEF9;
+  --modal-title-ink: #4B236E;
 
-  --hud-bg: rgba(15, 35, 71, 0.92);
-  --hud-ink: #FFFDF9;
-  --console-bg: #0A162D;
-  --console-bar-bg: #10203E;
-  --console-border: #1D3561;
-  --console-text: #F4EFE6;
-  --console-muted: #98A9C6;
-  --log-accent: #FF8F7D;
+  --hud-bg: rgba(36, 18, 56, 0.92);
+  --hud-ink: #FFFFFF;
+  --console-bg: #130B20;
+  --console-bar-bg: #1C112E;
+  --console-border: #332152;
+  --console-text: #F7F5FB;
+  --console-muted: #A99BC4;
+  --log-accent: #5EEB97;
 
   --radius-sm: 4px;
   --radius-md: 5px;
   --radius-lg: 7px;
 
-  --shadow-sm: 0 1px 2px rgba(15, 35, 71, 0.05);
-  --shadow-hover: 0 4px 12px -4px rgba(15, 35, 71, 0.14);
-  --shadow-card: 0 1px 2px rgba(15, 35, 71, 0.05), 0 0 0 1px rgba(15, 35, 71, 0.02);
-  --shadow-popover: 0 16px 36px -12px rgba(15, 35, 71, 0.26);
+  --shadow-sm: 0 1px 2px rgba(31, 19, 48, 0.05);
+  --shadow-hover: 0 4px 12px -4px rgba(31, 19, 48, 0.15);
+  --shadow-card: 0 1px 2px rgba(31, 19, 48, 0.05), 0 0 0 1px rgba(75, 35, 110, 0.03);
+  --shadow-popover: 0 16px 36px -12px rgba(31, 19, 48, 0.28);
 }
 
 html[data-theme="dark"] {

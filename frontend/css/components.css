@@ -698,7 +698,7 @@
   width: 178px;
   border-color: var(--log-accent);
   background: rgba(255, 255, 255, 0.09);
-  box-shadow: 0 0 0 2px rgba(132, 225, 25, 0.18);
+  box-shadow: 0 0 0 2px var(--accent-glow);
   color: var(--console-text);
 }
 
