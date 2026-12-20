@@ -1253,20 +1253,6 @@ def _sketch_chamfer(context: CommandContext, params: Dict[str, Any]) -> Dict[str
     }
 
 
-def _resolve_sketch_direction(context: CommandContext, value: Any, *, name: str) -> Tuple[float, float] | None:
-    if value is None:
-        return None
-    if isinstance(value, str):
-        # line id reference
-        resolver = getattr(context.modeller, "sketch_line_direction", None)
-        if resolver is None:
-            raise CommandError(f"{name}: direction line references are not supported by this backend")
-        return resolver(value)
-    if isinstance(value, (list, tuple)) and len(value) == 2:
-        return (float(value[0]), float(value[1]))
-    raise CommandError(f"{name} must be a [x,y] vector or a sketch line id")
-
-
 @command("sketch.pattern.rectangular", "cheap",
          "Copy sketch entities in a rectangular grid (linear pattern).",
          params={"entities": "[curve/point ids]", "count": "int (>=1)", "spacing": "mm|expression",

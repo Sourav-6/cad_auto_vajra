@@ -39,8 +39,8 @@ def _prepare_agent_job(
     resume_job_dir = None
     prev_cp = None
     if resume_job:
-        cand_dir = (jobs_root / resume_job).resolve()
-        if cand_dir.is_relative_to(jobs_root) and (cand_dir / 'checkpoint.json').is_file():
+        cand_dir = sessions._resolve_session_dir(resume_job)
+        if cand_dir is not None and (cand_dir / 'checkpoint.json').is_file():
             resume_job_dir = cand_dir
             if bridge_mod is not None:
                 prev_cp = bridge_mod.load_checkpoint(cand_dir)
@@ -704,9 +704,8 @@ def run_stream_build(
     prev_checkpoint = None
     resumed_via_checkpoint = False
     if resume_job:
-        jobs_root = sessions._jobs_dir().resolve()
-        cand_dir = (jobs_root / resume_job).resolve()
-        if cand_dir.is_relative_to(jobs_root) and (cand_dir / 'checkpoint.json').is_file():
+        cand_dir = sessions._resolve_session_dir(resume_job)
+        if cand_dir is not None and (cand_dir / 'checkpoint.json').is_file():
             prev_checkpoint = sessions._read_json_file(cand_dir / 'checkpoint.json') or {}
             if prev_checkpoint:
                 resumed_via_checkpoint = True
@@ -909,7 +908,17 @@ def run_stream_build(
         is_closed = False
         if job_dir is not None:
             sessions._write_session_meta(job_dir, status='failed', engine=engine, part_name=part_title, features=len(feature_steps))
-        emit('log', {'text': f'Driver notice: {e}', 'level': 'warning'})
+        emit('log', {'text': f'Driver error: {e}', 'level': 'warning'})
+        emit('stage', {'stage': 4, 'status': 'failed', 'label': 'Build Failed'})
+        emit('complete', {
+            'ok': False,
+            'resumable': False,
+            'job_id': job_dir.name if job_dir is not None else None,
+            'part_name': part_title,
+            'features': len(feature_steps),
+            'error': str(e),
+        })
+        return
 
     emit('stage', {'stage': 3, 'status': 'completed', 'label': 'Live Injection Complete'})
     emit('stage', {'stage': 4, 'status': 'in-progress', 'label': 'Topology Verification'})

@@ -38,7 +38,7 @@ except Exception:
     fitz = None
     np = None
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 
 PathLike = Any  # kept broad for JSON-serializable path strings
@@ -650,7 +650,7 @@ def _scan_saved_artifacts(output_dir, since_epoch, seed_paths=None):
             }
     out_dir = Path(output_dir)
     if out_dir.exists():
-        for ext in ("*.sc", "*.step"):
+        for ext in ("*.sc", "*.sldprt", "*.step"):
             for p in out_dir.glob(ext):
                 if p.name.startswith("latest_model."):
                     continue

@@ -83,6 +83,21 @@ SKETCH_PLANE_NAMES = {
 }
 
 
+def _resolve_base_plane(name: str) -> str:
+    raw = str(name or "").strip()
+    key = raw.upper()
+    if key in SKETCH_PLANE_NAMES:
+        return SKETCH_PLANE_NAMES[key][0]
+    lower = raw.lower()
+    if lower in ("front", "front plane"):
+        return "Front Plane"
+    if lower in ("top", "top plane"):
+        return "Top Plane"
+    if lower in ("right", "right plane"):
+        return "Right Plane"
+    return raw
+
+
 class SolidWorksError(RuntimeError):
     """A SolidWorks operation failed or returned an unusable result."""
 
@@ -426,7 +441,10 @@ class SolidWorksSession:
         if self._app is not None:
             return self
 
+        launched_here = False
+
         def attach() -> Any:
+            nonlocal launched_here
             app = None
             get_active = getattr(self._com, "GetActiveObject", None)
             if callable(get_active):
@@ -437,6 +455,7 @@ class SolidWorksSession:
             if app is None:
                 try:
                     app = self._com.Dispatch("SldWorks.Application")
+                    launched_here = True
                 except Exception as exc:
                     raise SolidWorksUnavailable(
                         "SolidWorks could not be started or attached through COM: "
@@ -452,7 +471,7 @@ class SolidWorksSession:
         self._app = self.call(attach, timeout_s=max(30.0, self.timeout_s))
         # Track whether the adapter launched its own instance so exit() can
         # ExitApp() only for adapter-launched processes, not a user's running SW.
-        self._launched_app = getattr(self._com, "GetActiveObject", None) is None
+        self._launched_app = launched_here
         def read_version() -> str:
             try:
                 v = _safe_get(self._app, "RevisionNumber", "")
