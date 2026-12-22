@@ -1,0 +1,19 @@
+# Macro smoke fixture: trusted local macro for smoke verification.
+
+# This is the trusted macro path reference for `--case macro-run --macro macros/trusted.swp`.
+# It is intentionally trivial so smoke can verify opt-in/allowlist guards and a successful run
+# without depending on application-specific macro behavior. The real-metal macro that produces
+# geometry is a per-job artifact and is never picked from a drawing/PDF.
+
+Sub Main()
+    Dim swApp As SldWorks.SldWorks
+    Dim swDoc As ModelDoc2
+
+    Set swApp = Application.SldWorks
+    If swApp Is Nothing Then Exit Sub
+
+    Set swDoc = swApp.ActiveDoc
+    If swDoc Is Nothing Then Exit Sub
+
+    swDoc.ForceRebuild3
+End Sub
