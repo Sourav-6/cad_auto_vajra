@@ -31,7 +31,7 @@ from solidworks_api import (
 KERNEL = "solidworks"
 
 #: Bumped whenever a command's parameters, tiers or semantics change.
-MANIFEST_VERSION = 21
+MANIFEST_VERSION = 22
 
 
 class CommandError(SolidWorksError):
@@ -2174,6 +2174,68 @@ def _assembly_add_component(context: CommandContext, params: Dict[str, Any]) -> 
         return {"component": result.get("name"), **result}
     return {"component": result, "path": path, "config": config,
             "x_mm": x, "y_mm": y, "z_mm": z}
+
+
+def _mate_args(context: CommandContext, params: Dict[str, Any],
+               mate_type: str) -> Dict[str, Any]:
+    entity1 = _required(params, "entity1")
+    entity2 = _required(params, "entity2")
+    if not isinstance(entity1, dict) or not isinstance(entity2, dict):
+        raise CommandError("mate entities must be dicts with 'component' and 'face' or 'name'")
+    distance_mm = (context.length(_required(params, "distance"), f"{mate_type} mate distance")
+                   if mate_type == "distance" else None)
+    return {
+        "mate_type": mate_type,
+        "entity1": entity1,
+        "entity2": entity2,
+        "align": str(params.get("align") or "closest"),
+        "distance_mm": distance_mm,
+        "flip": bool(params.get("flip") or False),
+        "lock_rotation": bool(params.get("lock_rotation") or False),
+    }
+
+
+_MATE_ENTITY_DOCS = (
+    "dict: {'component': name, 'face': {'type': 'plane'|'cylinder', "
+    "'normal'|'axis'|'point'|'radius'?}} or {'component': name, 'name': ref_name}"
+)
+
+
+@command("assembly.mate.coincident", "medium",
+         "Create a coincident mate between two deterministic assembly entities.",
+         params={"entity1": _MATE_ENTITY_DOCS, "entity2": _MATE_ENTITY_DOCS,
+                 "align": "aligned|anti_aligned|closest (default closest)",
+                 "flip": "bool (optional)", "lock_rotation": "bool (optional)"},
+         required=("entity1", "entity2"),
+         needs=("assembly",))
+def _assembly_mate_coincident(context: CommandContext,
+                              params: Dict[str, Any]) -> Dict[str, Any]:
+    return context.modeller.add_mate(**_mate_args(context, params, "coincident"))
+
+
+@command("assembly.mate.concentric", "medium",
+         "Create a concentric mate between two deterministic cylindrical entities.",
+         params={"entity1": _MATE_ENTITY_DOCS, "entity2": _MATE_ENTITY_DOCS,
+                 "align": "aligned|anti_aligned|closest (default closest)",
+                 "flip": "bool (optional)", "lock_rotation": "bool (optional)"},
+         required=("entity1", "entity2"),
+         needs=("assembly",))
+def _assembly_mate_concentric(context: CommandContext,
+                              params: Dict[str, Any]) -> Dict[str, Any]:
+    return context.modeller.add_mate(**_mate_args(context, params, "concentric"))
+
+
+@command("assembly.mate.distance", "medium",
+         "Create a distance mate between two deterministic assembly entities.",
+         params={"entity1": _MATE_ENTITY_DOCS, "entity2": _MATE_ENTITY_DOCS,
+                 "distance": "mm|expression (positive)",
+                 "align": "aligned|anti_aligned|closest (default closest)",
+                 "flip": "bool (optional)", "lock_rotation": "bool (optional)"},
+         required=("entity1", "entity2", "distance"),
+         needs=("assembly",))
+def _assembly_mate_distance(context: CommandContext,
+                            params: Dict[str, Any]) -> Dict[str, Any]:
+    return context.modeller.add_mate(**_mate_args(context, params, "distance"))
 
 
 @command("macro.run", "medium",

@@ -148,6 +148,9 @@ material; `auto` cuts when the sketch is on a face of the existing solid.
 | Command | Params | Needs |
 | --- | --- | --- |
 | `assembly.add_component` | `path` (absolute existing `.sldprt`/`.sldasm`), `config?` (default `Default`), `x?`, `y?`, `z?` (mm or expression, default `0`) | `assembly` |
+| `assembly.mate.coincident` | `entity1`, `entity2`, `align?` (`aligned`/`anti_aligned`/`closest`), `flip?`, `lock_rotation?` | `assembly` |
+| `assembly.mate.concentric` | `entity1`, `entity2`, `align?`, `flip?`, `lock_rotation?` | `assembly` |
+| `assembly.mate.distance` | `entity1`, `entity2`, `distance` (mm or expression, positive), `align?`, `flip?`, `lock_rotation?` | `assembly` |
 | `macro.run` | `path` (trusted `.swp`/`.swb` inside an allowed root), `module?`, `procedure?`, `timeout_s?` (default `120`) | – |
 
 1. Open a new assembly with `new_design {"type": "assembly"}` before calling
@@ -157,9 +160,16 @@ material; `auto` cuts when the sketch is on a face of the existing solid.
    `inspect_design` lists `components` with name, path, config and
    `transform_mm`; `measure` reports separate closed bodies in assembly
    coordinates. Keep bonded components as separate bodies; never merge them.
-   Mates are not implemented — place components with explicit coordinates from
-   drawing evidence and verify body count and contact before saving `.sldasm`
-   and exporting `.step`.
+   Place components with explicit coordinates from drawing evidence and verify
+   body count and contact before saving `.sldasm` and exporting `.step`.
+3. Mates use `AddMate5` with exactly two deterministic selections per mate:
+   `entity1`/`entity2` are `{'component': name, 'face': {'type': 'plane'|'cylinder',
+   'normal'?, 'point'?, 'axis'?, 'radius'?, 'tolerance_mm'?}}` (dimensions in
+   component-local mm from `ISurface.PlaneParams`/`CylinderParams`) or
+   `{'component': name, 'name': 'Front Plane', 'entity_type'?: 'PLANE'|'AXIS'|'FACE'|'EDGE'}`.
+   Zero or multiple matching faces raises `review_required`; never guess a pick.
+   Each mate is verified after rebuild: a `Mate2` object with no error status,
+   unchanged body count, and no new `GetWhatsWrongCount` errors.
 2. `macro.run` / `run_macro` executes a trusted local macro via `RunMacro2`.
    It is **disabled by default**; set `SOLIDWORKS_ALLOW_MACROS=1` and place the
    macro under `output/`, `macros/`, or a directory in `SOLIDWORKS_MACRO_ROOTS`

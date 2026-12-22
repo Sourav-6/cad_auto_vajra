@@ -17,8 +17,10 @@ hexagonal plate with a through slot, which exercises polygons, slots, tangency
 and equal relations in one part. ``--case assembly-components`` builds two
 parts, inserts them into a new assembly at known positions, checks body count
 and contact, saves `.sldasm` + `.step` and writes a deterministic replay JSON.
-``--case macro-run`` checks the macro opt-in/allowlist guards; pass ``--macro``
-with a trusted local `.swp`/`.swb` plus ``SOLIDWORKS_ALLOW_MACROS=1`` to run it.
+``--case assembly-mate`` adds a deterministic coincident mate between the two
+touching faces and rechecks body count, volume and contact. ``--case macro-run``
+checks the macro opt-in/allowlist guards; pass ``--macro`` with a trusted local
+`.swp`/`.swb` plus ``SOLIDWORKS_ALLOW_MACROS=1`` to run it.
 
 It drives the same MCP tool surface the bridges use:
 
@@ -262,6 +264,8 @@ def run(output_dir: Path, fillet: bool = True, case: str = "all",
         return run_wave_b(output_dir)
     if case == "assembly-components":
         return run_assembly_components(output_dir)
+    if case == "assembly-mate":
+        return run_assembly_mate(output_dir)
     if case == "macro-run":
         return run_macro_case(output_dir, macro_path=macro_path)
 
@@ -518,6 +522,86 @@ def run_assembly_components(output_dir: Path) -> Dict[str, Any]:
             pass
 
 
+def run_assembly_mate(output_dir: Path) -> Dict[str, Any]:
+    """Mate two touching components with deterministic topology selectors."""
+    srv = server.SolidWorksServer()
+    report: list = []
+    outputs: Dict[str, str] = {}
+
+    try:
+        part_a = _build_box_part(srv, output_dir, 'SmokeMateBlockA')
+        part_b = _build_box_part(srv, output_dir, 'SmokeMateBlockB')
+        outputs.update({'part_a': str(part_a), 'part_b': str(part_b)})
+
+        call(srv, 'new_design', {'type': 'assembly'})
+        inserted_a = call(srv, 'execute', {'command': 'assembly.add_component',
+                                           'params': {'path': str(part_a),
+                                                      'x': 0.0, 'y': 0.0, 'z': 0.0}})
+        inserted_b = call(srv, 'execute', {'command': 'assembly.add_component',
+                                           'params': {'path': str(part_b),
+                                                      'x': 20.0, 'y': 0.0, 'z': 0.0}})
+        name_a = inserted_a.get('component')
+        name_b = inserted_b.get('component')
+        require(bool(name_a) and bool(name_b), 'assembly.add_component did not return names')
+        # Both parts are 20 x 20 x 10 centred in X/Y, Z from 0 to 10.
+        # Face selectors are in component-local coordinates.
+        mate = call(srv, 'execute', {'command': 'assembly.mate.coincident',
+                                     'params': {
+                                         'entity1': {
+                                             'component': name_a,
+                                             'face': {'type': 'plane',
+                                                      'normal': [1, 0, 0],
+                                                      'point': [10, 0, 5]}},
+                                         'entity2': {
+                                             'component': name_b,
+                                             'face': {'type': 'plane',
+                                                      'normal': [-1, 0, 0],
+                                                      'point': [-10, 0, 5]}},
+                                         'align': 'anti_aligned',
+                                     }})
+        require(bool(mate.get('ok')) and mate.get('body_count') == 2,
+                f'coincident mate did not verify two separate bodies: {mate}')
+        measured = measure(srv)
+        bodies = measured.get('bodies') or []
+        require(len(bodies) == 2, f'expected 2 bodies after mate, found {len(bodies)}')
+        require(close(volume_of(measured), 8000.0),
+                f'mated assembly volume {volume_of(measured):.1f} mm3 is not 8,000 mm3')
+        boxes = [b.get('bbox') for b in bodies]
+        left = min(boxes, key=lambda b: b['min'][0])
+        right = max(boxes, key=lambda b: b['min'][0])
+        require(close(float(right['min'][0]), float(left['max'][0]), tolerance=0.005),
+                f'mated components do not touch: {left["max"]} vs {right["min"]}')
+        step('assembly_mate', {'mate': mate.get('mate'), 'type': mate.get('type'),
+                               'entity1': mate.get('entity1'),
+                               'entity2': mate.get('entity2'),
+                               'volume_mm3': volume_of(measured)}, report)
+
+        asm_native = output_dir / 'SmokeMatedAssembly.sldasm'
+        asm_step = output_dir / 'SmokeMatedAssembly.step'
+        replay = output_dir / 'SmokeMatedAssembly_replay.json'
+        call(srv, 'save', {'path': str(asm_native)})
+        call(srv, 'export', {'path': str(asm_step)})
+        replay_data = call(srv, 'export_replay', {'path': str(replay)})
+        require(int(replay_data.get('command_count') or 0) >= 3,
+                'replay artifact did not record both insertions and the mate')
+        outputs.update({'assembly_sldasm': str(asm_native),
+                        'assembly_step': str(asm_step),
+                        'assembly_replay': str(replay)})
+        return {
+            'ok': True,
+            'case': 'assembly-mate',
+            'adapter': api.ADAPTER_VERSION,
+            'volume_mm3': volume_of(measured),
+            'outputs': outputs,
+            'steps': report,
+        }
+    finally:
+        try:
+            call(srv, 'close_design', {})
+        except Exception:
+            pass
+
+
 def run_macro_case(output_dir: Path, macro_path: Optional[str] = None) -> Dict[str, Any]:
     """Verify macro guardrails and, with explicit opt-in, run a trusted macro."""
     srv = server.SolidWorksServer()
@@ -568,7 +652,8 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--no-fillet", action="store_true",
                         help="skip the edge fillet (use when the pick is under review)")
     parser.add_argument("--case", default="all",
-                        choices=("all", "wave-a", "wave-b", "assembly-components", "macro-run"),
+                        choices=("all", "wave-a", "wave-b", "assembly-components",
+                                 "assembly-mate", "macro-run"),
                         help="which acceptance part to build (default: the M2 box and plate)")
     parser.add_argument("--macro", default=None,
                         help="trusted local .swp/.swb path for --case macro-run "

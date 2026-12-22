@@ -2,7 +2,7 @@
 
 **Workspace:** `C:\vajra\cad_auto_vajra` (branch context: `feat/solidworks`, SolidCraft default kernel must remain unaffected)  
 **Date:** 2026-12-22  
-**Status:** Phase 1 / 3A / 3B / 4 implemented (fake-COM green); Phase 2 mates deferred; real-SW COM-gated smoke/evidence still open.
+**Status:** Phases 1 / 2 / 3A / 3B / 4 implemented (fake-COM green, 151 tests); real-SW COM-gated smoke/evidence still open; 3C VBA generation deferred.
 
 ## 1. Grounded current state
 
@@ -108,8 +108,13 @@ An agent can, on a SolidWorks 2026 desktop session:
 
 - **Exit (real SW):** insert 2 components -> `measure` shows >=2 closed bodies, expected bboxes/contact -> save `.sldasm` + export `.step` -> reopen cleanly. Evidence recorded in `plan.md`.
 
-### Phase 2 — Mates (COM-gated, only if needed)
-*Files:* `scripts/solidworks/solidworks_api.py`, `scripts/solidworks/solidworks_commands.py`, `tests/test_solidworks_adapter.py`
+### Phase 2 — Mates (COM-gated; implemented fake-COM green, real-SW smoke pending)
+*Files:* `scripts/solidworks/solidworks_api.py`, `scripts/solidworks/solidworks_commands.py`, `tests/test_sldasm_macros.py`, `scripts/solidworks/smoke_solidworks.py`
+
+Implemented: `add_mate` (`AddMate5`) + `assembly.mate.coincident`/`concentric`/`distance`,
+topology-resolved face selectors (`normal`/`point`/`axis`/`radius`, component-local mm)
+or named reference geometry, ambiguity -> `review_required`, post-rebuild body/error checks;
+`ADAPTER_VERSION 0.9.0`, `MANIFEST_VERSION 22`, `--case assembly-mate`.
 
 1. **Minimal mate set (deterministic)**
    - Start with: `assembly.mate.coincident`, `assembly.mate.concentric`, `assembly.mate.distance` (as needed).
@@ -186,9 +191,9 @@ An agent can, on a SolidWorks 2026 desktop session:
 ## 6. Verification checklist
 
 ### Automated (no SW required)
-- [ ] `python -m unittest tests.test_solidworks_adapter -v`
-- [ ] `python -m unittest discover -s tests`
-- [ ] Manifest/capability test updated for new commands/versions.
+- [x] `python -m unittest tests.test_solidworks_adapter -v`
+- [x] `python -m unittest discover -s tests` (151 tests pass)
+- [x] Manifest/capability test updated for new commands/versions (`MANIFEST_VERSION 22`).
 
 ### Real SolidWorks 2026 (COM-gated)
 - [ ] `smoke_solidworks.py --probe` passes.

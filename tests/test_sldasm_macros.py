@@ -42,14 +42,45 @@ class CallLog:
         return [args for call_name, args in self.calls if call_name == name]
 
 
+class FakeSurface:
+    def __init__(self, plane_params=None, cylinder_params=None):
+        self.PlaneParams = plane_params
+        self.CylinderParams = cylinder_params
+
+    def IsPlane(self):
+        return self.PlaneParams is not None
+
+    def IsCylinder(self):
+        return self.CylinderParams is not None
+
+
+class FakeFace:
+    def __init__(self, log, surface, label='plane'):
+        self.log = log
+        self._surface = surface
+        self.label = label
+
+    def GetSurface(self):
+        return self._surface
+
+    def Select4(self, append, select_data):
+        self.log.add('FaceSelect4', append, getattr(select_data, 'Mark', None))
+        return True
+
+    def Select2(self, append, mark):
+        self.log.add('FaceSelect2', append, mark)
+        return True
+
+
 class FakeBody:
     """A 10x10x10 mm local box whose Copy/ApplyTransform models SW bodies."""
 
     def __init__(self, name='Body1', offset_m=(0.0, 0.0, 0.0), volume_m3=1e-6,
-                 transformable=True):
+                 transformable=True, faces=None):
         self.Name = name
         self._offset = list(offset_m)
         self._volume_m3 = volume_m3
+        self._faces = list(faces or [])
         if not transformable:
             self.ApplyTransform = None
 
@@ -61,11 +92,11 @@ class FakeBody:
         return [x, y, z, x + 0.010, y + 0.010, z + 0.010]
 
     def GetFaces(self):
-        return []
+        return list(self._faces)
 
     def Copy(self):
         return FakeBody(self.Name, self._offset, self._volume_m3,
-                        transformable=callable(self.ApplyTransform))
+                        transformable=callable(self.ApplyTransform), faces=self._faces)
 
     def ApplyTransform(self, transform):
         data = transform.ArrayData
@@ -97,13 +128,53 @@ class FakeComponent:
 
 class FakeAssemblyDoc:
     def __init__(self, log, doc_type=api.SW_DOC_ASSEMBLY, *, add5=None, add4=None,
-                 count_delta=1, component_body=None):
+                 count_delta=1, component_body=None, mate_result=None,
+                 rebuild_ok=True, whats_wrong=0, wrong_delta=0, select_ok=True):
         self.log = log
         self.title = 'Assem1'
         self._doc_type = doc_type
-        self.Extension = type('Extension', (), {
-            'CreateMassProperty': lambda: type('Mass', (), {'Volume': 0.0})(),
-            'GetUserPreferenceIntegerValue': lambda *a: 0,
+        self._selected = []
+        self._whats_wrong = whats_wrong
+        self._wrong_delta = wrong_delta
+        self.mates = []
+        self._mate_result = mate_result
+        self._rebuild_ok = rebuild_ok
+        self._select_ok = select_ok
+        outer = self
+
+        class Extension:
+            def CreateMassProperty(self):
+                volume = 0.0
+                for comp in outer.components:
+                    raw = comp.GetBodies3(api.SW_SOLID_BODY)
+                    bodies = raw[0] if isinstance(raw, tuple) and raw else raw
+                    for body in bodies or []:
+                        volume += float(body.GetMassProperties(1)[3])
+                return type('Mass', (), {'Volume': volume})()
+
+            def GetUserPreferenceIntegerValue(self, *a):
+                return 0
+
+            def GetWhatsWrongCount(self):
+                return outer._whats_wrong
+
+            def CreateSelectData(self):
+                return type('SelectData', (), {'Mark': 0})()
+
+            def SelectByID2(self, name, type_name, x, y, z, append, mark,
+                            callout, option):
+                outer.log.add('SelectByID2', name, type_name, append, mark)
+                if not outer._select_ok:
+                    return False
+                if append and len(outer._selected) == 1:
+                    outer._selected.append(name)
+                else:
+                    outer._selected = [name]
+                return True
+
+        self.Extension = Extension()
+        self.SelectionManager = type('SelectionManager', (), {
+            'GetSelectedObjectCount2': lambda mark: len(outer._selected),
         })()
         self.SketchManager = type('SketchManager', (), {'ActiveSketch': None})()
         self.FeatureManager = type('FeatureManager', (), {
@@ -123,6 +194,23 @@ class FakeAssemblyDoc:
 
     def ClearSelection2(self, flag):
         self.log.add('ClearSelection2', flag)
+        self._selected = []
+
+    def ForceRebuild3(self, top_only):
+        self.log.add('ForceRebuild3', top_only)
+        return self._rebuild_ok
+
+    def AddMate5(self, *args):
+        self.log.add('AddMate5', *args)
+        self._selected = []
+        self._whats_wrong += self._wrong_delta
+        if self._mate_result is not None:
+            result = self._mate_result(*args) if callable(self._mate_result) else self._mate_result
+        else:
+            result = (type('Mate', (), {'Name': f'Mate{len(self.mates) + 1}'})(), 0)
+        if isinstance(result, tuple) and result and result[0] is not None:
+            self.mates.append(result[0])
+        return result
 
     def GetBodies2(self, body_type, visible):
         return []
@@ -407,6 +495,161 @@ class MacroPolicyTests(unittest.TestCase):
         finally:
             os.environ.clear()
             os.environ.update(old_env)
+
+
+class AssemblyMateTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.log = CallLog()
+        self.plane_a = FakeFace(self.log, FakeSurface(plane_params=[0, 0, 0, 0, 0, 1]))
+        self.plane_a2 = FakeFace(self.log, FakeSurface(plane_params=[0, 0, 0.010, 0, 0, 1]))
+        self.plane_b = FakeFace(self.log, FakeSurface(plane_params=[0, 0, 0.010, 0, 0, 1]))
+        self.cyl_a = FakeFace(self.log, FakeSurface(
+            cylinder_params=[0, 0, 0, 0, 0, 1, 0.003]))
+        self.cyl_b = FakeFace(self.log, FakeSurface(
+            cylinder_params=[0, 0, 0, 0, 0, 1, 0.003]))
+        self.doc_backing = FakeAssemblyDoc(self.log)
+        self.doc_backing.components = [
+            FakeComponent('Part1-1', str(self.root / 'a.sldprt'),
+                          local_body=FakeBody(faces=[self.plane_a, self.plane_a2,
+                                                     self.cyl_a])),
+            FakeComponent('Part2-1', str(self.root / 'b.sldprt'), transform_mm=(10, 0, 0),
+                          local_body=FakeBody(faces=[self.plane_b, self.cyl_b])),
+        ]
+        self.com = FakeCom(self.log, self.doc_backing)
+        self.session = api.SolidWorksSession(com=self.com, timeout_s=5)
+        self.doc = self.session.new_assembly(template=str(self.root / 'asm.asmdot'))
+        self.srv = server.SolidWorksServer(session=self.session)
+        self.srv.call_tool('new_design', {'type': 'assembly'})
+        self.doc = self.session._doc
+
+    def tearDown(self):
+        self.session.exit()
+        self.tmp.cleanup()
+
+    def _execute(self, command, params):
+        return self.srv.call_tool('execute', {'command': command, 'params': params})
+
+    def test_coincident_mate_resolves_faces_and_checks_rebuild(self):
+        res = self._execute('assembly.mate.coincident', {
+            'entity1': {'component': 'Part1-1',
+                        'face': {'type': 'plane', 'normal': [0, 0, 1],
+                                 'point': [0, 0, 0]}},
+            'entity2': {'component': 'Part2-1',
+                        'face': {'type': 'plane', 'normal': [0, 0, 1], 'point': [0, 0, 10]}},
+            'align': 'anti_aligned',
+        })
+        self.assertFalse(res.get('isError'), res)
+        payload = json.loads(res['content'][0]['text'])
+        self.assertTrue(payload['ok'])
+        self.assertEqual(payload['type'], 'coincident')
+        self.assertEqual(payload['align'], 'anti_aligned')
+        self.assertEqual(payload['body_count'], 2)
+        self.assertEqual(payload['component_count'], 2)
+        self.assertTrue(payload['rebuild_ok'])
+        args = self.log.args_for('AddMate5')
+        self.assertEqual(len(args), 1)
+        self.assertEqual(args[0][0], api.SW_MATE_COINCIDENT)
+        self.assertEqual(args[0][1], api.SW_MATE_ALIGN_ANTI_ALIGNED)
+        self.assertFalse(args[0][2])
+        self.assertAlmostEqual(args[0][3], 0.0)
+        self.assertFalse(args[0][11])
+        self.assertEqual(self.log.names().count('FaceSelect4'), 2)
+
+    def test_distance_mate_marshals_mm_expression(self):
+        res = self._execute('assembly.mate.distance', {
+            'entity1': {'component': 'Part1-1', 'name': 'Front Plane', 'entity_type': 'PLANE'},
+            'entity2': {'component': 'Part2-1', 'name': 'Front Plane', 'entity_type': 'PLANE'},
+            'distance': '12.5 mm',
+            'flip': True,
+            'lock_rotation': True,
+        })
+        self.assertFalse(res.get('isError'), res)
+        payload = json.loads(res['content'][0]['text'])
+        self.assertEqual(payload['type'], 'distance')
+        self.assertAlmostEqual(payload['distance_mm'], 12.5)
+        args = self.log.args_for('AddMate5')
+        self.assertEqual(args[0][0], api.SW_MATE_DISTANCE)
+        self.assertAlmostEqual(args[0][3], 0.0125)
+        self.assertTrue(args[0][2])
+        self.assertTrue(args[0][12])
+        self.assertEqual(self.log.names().count('SelectByID2'), 2)
+
+    def test_concentric_mate_uses_cylinder_selector(self):
+        res = self._execute('assembly.mate.concentric', {
+            'entity1': {'component': 'Part1-1',
+                        'face': {'type': 'cylinder', 'axis': [0, 0, 1], 'radius': 3}},
+            'entity2': {'component': 'Part2-1',
+                        'face': {'type': 'cylinder', 'radius': 3}},
+        })
+        self.assertFalse(res.get('isError'), res)
+        self.assertEqual(self.log.args_for('AddMate5')[0][0], api.SW_MATE_CONCENTRIC)
+
+    def test_ambiguous_or_missing_face_is_review_required(self):
+        ambiguous = self._execute('assembly.mate.coincident', {
+            'entity1': {'component': 'Part1-1', 'face': {'type': 'plane'}},
+            'entity2': {'component': 'Part2-1', 'face': {'type': 'plane',
+                                                         'normal': [0, 0, 1]}},
+        })
+        self.assertTrue(ambiguous.get('isError'))
+        payload = json.loads(ambiguous['content'][0]['text'])
+        self.assertTrue(payload['review_required'])
+        self.assertIn('ambiguous', payload['error'])
+        self.assertEqual(len(self.log.args_for('AddMate5')), 0)
+
+        missing = self._execute('assembly.mate.coincident', {
+            'entity1': {'component': 'Part1-1',
+                        'face': {'type': 'plane', 'normal': [1, 0, 0]}},
+            'entity2': {'component': 'Part2-1',
+                        'face': {'type': 'plane', 'normal': [0, 0, 1]}},
+        })
+        self.assertTrue(missing.get('isError'))
+        self.assertTrue(json.loads(missing['content'][0]['text'])['review_required'])
+
+    def test_mate_fails_on_null_rebuild_failure_and_new_errors(self):
+        self.doc_backing._mate_result = (None, 1)
+        failed = self._execute('assembly.mate.coincident', {
+            'entity1': {'component': 'Part1-1',
+                        'face': {'type': 'plane', 'normal': [0, 0, 1],
+                                 'point': [0, 0, 0]}},
+            'entity2': {'component': 'Part2-1',
+                        'face': {'type': 'plane', 'normal': [0, 0, 1]}},
+        })
+        self.assertTrue(failed.get('isError'))
+        self.assertIn('AddMate5 error=1', json.loads(failed['content'][0]['text'])['error'])
+
+        self.doc_backing._mate_result = None
+        self.doc_backing._rebuild_ok = False
+        failed = self._execute('assembly.mate.coincident', {
+            'entity1': {'component': 'Part1-1',
+                        'face': {'type': 'plane', 'normal': [0, 0, 1],
+                                 'point': [0, 0, 0]}},
+            'entity2': {'component': 'Part2-1',
+                        'face': {'type': 'plane', 'normal': [0, 0, 1]}},
+        })
+        self.assertTrue(failed.get('isError'))
+        self.assertIn('rebuild', json.loads(failed['content'][0]['text'])['error'])
+
+        self.doc_backing._rebuild_ok = True
+        self.doc_backing._wrong_delta = 2
+        failed = self._execute('assembly.mate.coincident', {
+            'entity1': {'component': 'Part1-1',
+                        'face': {'type': 'plane', 'normal': [0, 0, 1],
+                                 'point': [0, 0, 0]}},
+            'entity2': {'component': 'Part2-1',
+                        'face': {'type': 'plane', 'normal': [0, 0, 1]}},
+        })
+        self.assertTrue(failed.get('isError'))
+        self.assertIn('assembly error', json.loads(failed['content'][0]['text'])['error'])
+
+    def test_mate_requires_assembly_document(self):
+        part_backing = FakeAssemblyDoc(self.log, doc_type=api.SW_DOC_PART)
+        self.session._doc = api.SolidWorksDocument(self.session, part_backing)
+        with self.assertRaisesRegex(api.SolidWorksError, 'require an open .sldasm'):
+            self.session._doc.add_mate('coincident',
+                                       {'component': 'A', 'name': 'Front Plane'},
+                                       {'component': 'B', 'name': 'Front Plane'})
 
 
 class ReplayAndArtifactTests(unittest.TestCase):

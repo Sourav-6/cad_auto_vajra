@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-ADAPTER_VERSION = "0.8.0"
+ADAPTER_VERSION = "0.9.0"
 KERNEL = "solidworks"
 
 # SolidWorks enumerations used by this adapter (values from swconst).
@@ -54,6 +54,22 @@ SW_SEL_FACES = 2
 SW_CONSTRAINED_FULL = 3
 SW_DEFAULT_TEMPLATE_PART = 8
 SW_DEFAULT_TEMPLATE_ASSEMBLY = 9
+SW_MATE_COINCIDENT = 0
+SW_MATE_CONCENTRIC = 1
+SW_MATE_DISTANCE = 5
+SW_MATE_ALIGN_ALIGNED = 0
+SW_MATE_ALIGN_ANTI_ALIGNED = 1
+SW_MATE_ALIGN_CLOSEST = 2
+SW_MATE_TYPES = {
+    "coincident": SW_MATE_COINCIDENT,
+    "concentric": SW_MATE_CONCENTRIC,
+    "distance": SW_MATE_DISTANCE,
+}
+SW_MATE_ALIGNS = {
+    "aligned": SW_MATE_ALIGN_ALIGNED,
+    "anti_aligned": SW_MATE_ALIGN_ANTI_ALIGNED,
+    "closest": SW_MATE_ALIGN_CLOSEST,
+}
 
 #: ``ModelDoc2.SketchAddConstraints`` relation flags, keyed by command wording.
 SW_CONSTRAINT_FLAGS = {
@@ -1155,6 +1171,350 @@ class SolidWorksDocument:
             "y_mm": float(y_mm),
             "z_mm": float(z_mm),
             "component_count": after,
+        }
+
+    # -- assembly mates ----------------------------------------------------
+    @staticmethod
+    def _unit(vector: Sequence[float], what: str) -> List[float]:
+        values = [float(v) for v in vector]
+        if len(values) != 3:
+            raise SolidWorksError(f"{what} must be a 3-number vector")
+        norm = math.sqrt(sum(v * v for v in values))
+        if norm <= 1e-12:
+            raise SolidWorksError(f"{what} must be nonzero")
+        return [v / norm for v in values]
+
+    @staticmethod
+    def _face_kind(face: Any) -> str:
+        surface = _safe_get(face, "GetSurface", None)
+        if surface is None:
+            return "other"
+        try:
+            if _safe_get(surface, "IsPlane", False):
+                return "plane"
+            if _safe_get(surface, "IsCylinder", False):
+                return "cylinder"
+        except Exception:
+            pass
+        return "other"
+
+    @staticmethod
+    def _plane_params(face: Any) -> Optional[Tuple[List[float], List[float]]]:
+        """Return ``(point_mm, unit_normal)`` from ``ISurface.PlaneParams``."""
+        surface = _safe_get(face, "GetSurface", None)
+        values = _safe_get(surface, "PlaneParams", None) if surface is not None else None
+        if values is None or len(list(values)) < 6:
+            return None
+        raw = list(values)
+        return ([m_to_mm(raw[0]), m_to_mm(raw[1]), m_to_mm(raw[2])],
+                [float(raw[3]), float(raw[4]), float(raw[5])])
+
+    @staticmethod
+    def _cylinder_params(face: Any
+                         ) -> Optional[Tuple[List[float], List[float], float]]:
+        """Return ``(origin_mm, unit_axis, radius_mm)`` from ``CylinderParams``."""
+        surface = _safe_get(face, "GetSurface", None)
+        values = _safe_get(surface, "CylinderParams", None) if surface is not None else None
+        if values is None or len(list(values)) < 7:
+            return None
+        raw = list(values)
+        return ([m_to_mm(raw[0]), m_to_mm(raw[1]), m_to_mm(raw[2])],
+                [float(raw[3]), float(raw[4]), float(raw[5])],
+                m_to_mm(raw[6]))
+
+    def _component_by_name(self, name: str) -> Any:
+        components = self._raw_components()
+        for comp in components:
+            comp_name = str(_safe_get(comp, "Name2", "") or _safe_get(comp, "Name", "") or "")
+            if comp_name == name or comp_name.lower() == str(name).lower():
+                return comp
+        available = [str(_safe_get(c, "Name2", "") or _safe_get(c, "Name", "") or "")
+                     for c in components]
+        raise UnsupportedGeometry(
+            f"assembly component {name!r} not found; available components: "
+            f"{', '.join(available) if available else '(none)'}"
+        )
+
+    def _component_faces(self, comp: Any) -> List[Any]:
+        get3 = getattr(comp, "GetBodies3", None)
+        if not callable(get3):
+            return []
+        raw = None
+        for args in ((SW_SOLID_BODY,), (SW_SOLID_BODY, None), (SW_SOLID_BODY, 0)):
+            try:
+                raw = get3(*args)
+                break
+            except TypeError:
+                continue
+            except Exception:
+                continue
+        faces: List[Any] = []
+        for body in self._component_body_info(raw):
+            faces.extend(list(_safe_get(body, "GetFaces", []) or ()))
+        return faces
+
+    def _resolve_mate_face(self, comp: Any, selector: Dict[str, Any],
+                           comp_name: str) -> Tuple[Any, str]:
+        """Resolve a topology selector to exactly one face of ``comp``.
+
+        Selector coordinates (``point``, ``radius``) are component-local mm,
+        matching ``ISurface.PlaneParams`` / ``CylinderParams`` returned by
+        ``IComponent2.GetBodies3``; normals/axes are unit vectors in that same
+        local frame. Zero or multiple matches raise ``UnsupportedGeometry``
+        (surfaced as ``review_required``) rather than guessing a face.
+        """
+        kind = str(selector.get("type") or "plane").strip().lower()
+        if kind not in {"plane", "cylinder"}:
+            raise UnsupportedGeometry(
+                f"mate face selector type {kind!r} is not supported; "
+                "use 'plane' or 'cylinder'"
+            )
+        tol = float(selector.get("tolerance_mm") or 0.05)
+        if tol <= 0:
+            raise SolidWorksError("mate face tolerance_mm must be positive")
+        want_normal = (self._unit(selector["normal"], "face normal")
+                       if selector.get("normal") is not None else None)
+        want_axis = (self._unit(selector["axis"], "cylinder axis")
+                     if selector.get("axis") is not None else None)
+        want_point = ([float(v) for v in selector["point"]]
+                      if selector.get("point") is not None else None)
+        if want_point is not None and len(want_point) != 3:
+            raise SolidWorksError("face selector point must be [x, y, z] in millimetres")
+        want_radius = (float(selector["radius"])
+                       if selector.get("radius") is not None else None)
+
+        matches: List[Tuple[Any, str]] = []
+        for index, face in enumerate(self._component_faces(comp)):
+            if self._face_kind(face) != kind:
+                continue
+            if kind == "plane":
+                params = self._plane_params(face)
+                if params is None:
+                    continue
+                root, normal = params
+                unit_normal = self._unit(normal, "face plane normal")
+                if want_normal is not None:
+                    if abs(sum(a * b for a, b in zip(unit_normal, want_normal))) < 0.999:
+                        continue
+                if want_point is not None:
+                    delta = [a - b for a, b in zip(want_point, root)]
+                    plane_distance = abs(sum(a * b for a, b in zip(delta, unit_normal)))
+                    if plane_distance > tol:
+                        continue
+                matches.append((face, f"{kind}#F{index + 1}"))
+            else:
+                params = self._cylinder_params(face)
+                if params is None:
+                    continue
+                origin, axis, radius = params
+                unit_axis = self._unit(axis, "cylinder axis")
+                if want_radius is not None and abs(radius - want_radius) > tol:
+                    continue
+                if want_axis is not None:
+                    if abs(sum(a * b for a, b in zip(unit_axis, want_axis))) < 0.999:
+                        continue
+                if want_point is not None:
+                    delta = [a - b for a, b in zip(want_point, origin)]
+                    projection = sum(a * b for a, b in zip(delta, unit_axis))
+                    radial = math.sqrt(sum((d - projection * a) ** 2
+                                           for d, a in zip(delta, unit_axis)))
+                    if radial > tol:
+                        continue
+                matches.append((face, f"{kind}#F{index + 1} (r={radius:g} mm)"))
+
+        if not matches:
+            raise UnsupportedGeometry(
+                f"no {kind} face matched {selector} on component {comp_name!r}; "
+                "refine the selector with normal/point/axis/radius"
+            )
+        if len(matches) > 1:
+            raise UnsupportedGeometry(
+                f"ambiguous mate selector {selector} on component {comp_name!r}: "
+                f"{len(matches)} faces matched; add normal/point/axis/radius to select one"
+            )
+        return matches[0]
+
+    def _selected_count(self) -> Optional[int]:
+        manager = getattr(self.doc, "SelectionManager", None)
+        getter = getattr(manager, "GetSelectedObjectCount2", None)
+        if callable(getter):
+            try:
+                return int(getter(-1))
+            except Exception:
+                return None
+        return None
+
+    def _select_mate_entity(self, ref: Any, append: bool) -> str:
+        """Select one mate reference by named entity or topology-resolved face."""
+        if not isinstance(ref, dict):
+            raise UnsupportedGeometry(
+                "mate entity must be a dict with 'component' and either 'name' or 'face'"
+            )
+        comp_name = str(ref.get("component") or "").strip()
+        if not comp_name:
+            raise UnsupportedGeometry("mate entity needs 'component' (component name)")
+        comp = self._component_by_name(comp_name)
+        if "face" in ref and ref["face"] is not None:
+            selector = ref["face"]
+            if not isinstance(selector, dict):
+                raise UnsupportedGeometry("mate 'face' selector must be a dict")
+            face, description = self._resolve_mate_face(comp, selector, comp_name)
+            select_data = None
+            create = getattr(self.ext, "CreateSelectData", None)
+            if callable(create):
+                try:
+                    select_data = create()
+                    if select_data is not None:
+                        setattr(select_data, "Mark", 1)
+                except Exception:
+                    select_data = None
+            ok = False
+            select4 = getattr(face, "Select4", None)
+            if callable(select4):
+                try:
+                    ok = bool(select4(bool(append), select_data))
+                except Exception:
+                    ok = False
+            if not ok:
+                select2 = getattr(face, "Select2", None)
+                if callable(select2):
+                    try:
+                        ok = bool(select2(bool(append), 1))
+                    except Exception:
+                        ok = False
+            if not ok:
+                raise SolidWorksError(
+                    f"could not select face {description} of component {comp_name!r}"
+                )
+            return f"{comp_name}/{description}"
+        if "name" in ref and str(ref["name"]).strip():
+            entity_name = str(ref["name"]).strip()
+            lower = entity_name.lower()
+            type_name = str(ref.get("entity_type") or "").upper()
+            if not type_name:
+                type_name = ("PLANE" if "plane" in lower else
+                             "AXIS" if "axis" in lower else
+                             "FACE" if "face" in lower else "EDGE")
+            full_name = f"{entity_name}@{comp_name}@{self.title}"
+            if not self._select_by_id2(full_name, type_name, 0, 0, 0,
+                                       append=append, mark=1):
+                raise UnsupportedGeometry(
+                    f"could not select named mate entity {full_name!r} ({type_name}); "
+                    "check the component and reference-geometry names"
+                )
+            return f"{comp_name}/{entity_name} ({type_name})"
+        raise UnsupportedGeometry(
+            "mate entity needs 'face' (topology selector) or 'name' (reference geometry)"
+        )
+
+    def add_mate(self, mate_type: str, entity1: Any, entity2: Any,
+                 align: str = "closest", distance_mm: Optional[float] = None,
+                 flip: bool = False, lock_rotation: bool = False) -> Dict[str, Any]:
+        """Create a deterministic assembly mate and verify the rebuild.
+
+        ``IAssemblyDoc.AddMate5(MateType, Align, Flip, Distance, UpperLimit,
+        LowerLimit, GearNumerator, GearDenominator, Angle, AngleUpper,
+        AngleLower, ForPositioningOnly, LockRotation, ErrorStatus)`` returns a
+        ``Mate2``; pywin32 late binding may return ``(mate, error_status)``
+        with 13 arguments instead of accepting the out parameter explicitly.
+        Entities must be topology-resolved faces or named reference geometry so
+        picks never depend on ambiguous screen coordinates.
+        """
+        assembly = self._assembly_interface()
+        key = str(mate_type or "").strip().lower()
+        if key not in SW_MATE_TYPES:
+            raise UnsupportedGeometry(
+                f"mate type {mate_type!r} is not supported; "
+                f"expected one of {', '.join(sorted(SW_MATE_TYPES))}"
+            )
+        align_key = str(align or "closest").strip().lower()
+        if align_key not in SW_MATE_ALIGNS:
+            raise SolidWorksError(
+                f"unknown mate alignment {align!r}; "
+                f"expected one of {', '.join(sorted(SW_MATE_ALIGNS))}"
+            )
+        dist = float(distance_mm or 0.0)
+        if key == "distance" and dist <= 0:
+            raise SolidWorksError("a distance mate needs a positive distance_mm")
+        add5 = getattr(assembly, "AddMate5", None)
+        if not callable(add5):
+            raise UnsupportedGeometry(
+                "SolidWorks AddMate5 is not available on this build"
+            )
+        before_bodies = len(self._solid_bodies())
+        before_components = self._component_count(assembly)
+        before_wrong = self._whats_wrong()
+        self.clear_selection()
+        summary1 = self._select_mate_entity(entity1, False)
+        summary2 = self._select_mate_entity(entity2, True)
+        selected = self._selected_count()
+        if selected is not None and selected != 2:
+            self.clear_selection()
+            raise SolidWorksError(
+                f"expected exactly 2 selected entities for a {key} mate, found {selected}"
+            )
+        distance_m = mm_to_m(dist)
+        args = (SW_MATE_TYPES[key], SW_MATE_ALIGNS[align_key], bool(flip),
+                distance_m, distance_m, distance_m, 1.0, 1.0,
+                0.0, 0.0, 0.0, False, bool(lock_rotation))
+        raw = None
+        try:
+            raw = add5(*args)
+        except Exception as exc:
+            text = str(exc).lower()
+            if not ("parameter" in text or "argument" in text or "-2147352562" in text):
+                self.clear_selection()
+                raise SolidWorksError(f"AddMate5 failed for {key} mate: {exc}") from exc
+            try:
+                raw = add5(*args, 0)
+            except Exception as exc2:
+                self.clear_selection()
+                raise SolidWorksError(f"AddMate5 failed for {key} mate: {exc2}") from exc2
+        mate = raw[0] if isinstance(raw, tuple) and raw else raw
+        error_code = int(raw[1] or 0) if isinstance(raw, tuple) and len(raw) > 1 else 0
+        self.clear_selection()
+        if mate is None or error_code:
+            raise SolidWorksError(
+                f"SolidWorks could not create {key} mate (AddMate5 error={error_code})"
+            )
+        try:
+            rebuild = getattr(self.doc, "ForceRebuild3", None)
+            if callable(rebuild):
+                rebuild_ok = (rebuild(False) is not False)
+            else:
+                edit = getattr(self.doc, "EditRebuild3", None)
+                rebuild_ok = bool(edit()) if callable(edit) else True
+        except Exception as exc:
+            raise SolidWorksError(
+                f"assembly rebuild after {key} mate failed: {exc}"
+            ) from exc
+        if not rebuild_ok:
+            raise SolidWorksError(f"assembly rebuild after {key} mate reported failure")
+        after_bodies = len(self._solid_bodies())
+        after_components = self._component_count(assembly)
+        after_wrong = self._whats_wrong()
+        if after_bodies != before_bodies:
+            raise SolidWorksError(
+                f"{key} mate changed the body count ({before_bodies} -> {after_bodies}); "
+                "bonded components must stay separate"
+            )
+        if after_wrong > before_wrong:
+            raise SolidWorksError(
+                f"{key} mate introduced {after_wrong - before_wrong} assembly error(s)"
+            )
+        mate_name = str(_safe_get(mate, "Name", "") or "")
+        return {
+            "mate": mate_name or f"{key.capitalize()}Mate",
+            "type": key,
+            "align": align_key,
+            "distance_mm": dist if key == "distance" else None,
+            "flip": bool(flip),
+            "lock_rotation": bool(lock_rotation),
+            "entity1": summary1,
+            "entity2": summary2,
+            "body_count": after_bodies,
+            "component_count": after_components,
+            "rebuild_ok": True,
         }
 
     # -- reference planes and sketches ------------------------------------

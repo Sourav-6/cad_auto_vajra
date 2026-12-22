@@ -1775,7 +1775,7 @@ class McpServerTests(unittest.TestCase):
                            'params': {}})['result']['serverInfo']
         self.assertEqual(info['kernel'], 'solidworks')
         manifest = info['capabilities']
-        self.assertEqual(manifest['manifest_version'], 21)
+        self.assertEqual(manifest['manifest_version'], 22)
         self.assertEqual(manifest['command_count'], len(commands.supported_command_ids()))
         self.assertIn('solid.extrude', manifest['commands'])
         self.assertEqual(manifest['tiers'], ['cheap', 'medium'])

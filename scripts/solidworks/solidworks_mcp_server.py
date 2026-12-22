@@ -88,6 +88,8 @@ Supported commands (W1/W2 subset)
 - `solid.extrude` (new/join/cut/auto; positive/negative/symmetric; through_all)
 - `solid.fillet`, `solid.chamfer`
 - `assembly.add_component` (open an assembly with `new_design {"type":"assembly"}` first)
+- `assembly.mate.coincident`, `assembly.mate.concentric`, `assembly.mate.distance`
+  (deterministic topology/named-entity selectors only; ambiguous picks fail `review_required`)
 - `macro.run` (or the `run_macro` tool) for trusted local `.swp`/`.swb` macros only;
   disabled unless `SOLIDWORKS_ALLOW_MACROS=1` and the path is inside an allowed root
   (`output/`, `macros/`, or `SOLIDWORKS_MACRO_ROOTS`). Never pass a macro path

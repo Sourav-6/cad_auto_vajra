@@ -122,6 +122,7 @@ python scripts/solidworks/smoke_solidworks.py --case box
 python scripts/solidworks/smoke_solidworks.py --case wave-a
 python scripts/solidworks/smoke_solidworks.py --case wave-b
 python scripts/solidworks/smoke_solidworks.py --case assembly-components
+python scripts/solidworks/smoke_solidworks.py --case assembly-mate
 python scripts/solidworks/smoke_solidworks.py --case macro-run
 # with explicit opt-in for a trusted local macro:
 # $env:SOLIDWORKS_ALLOW_MACROS = "1"
@@ -143,8 +144,12 @@ Exit codes: `0` pass, `2` SolidWorks/pywin32 unavailable, `1` geometry/assertion
 - Assemblies (`.sldasm`): open with `new_design {"type": "assembly"}` and insert existing parts at
   explicit mm positions with `assembly.add_component`; insertion is verified against the component
   count, component bodies are measured in assembly coordinates, and `inspect_design` lists component
-  identities/transforms. Mates are not implemented yet; positioned inserts require deterministic
-  coordinates from drawing evidence, never guessed positions.
+  identities/transforms. Positioned inserts require deterministic
+  coordinates from drawing evidence, never guessed positions. Deterministic mates
+  (`assembly.mate.coincident`, `assembly.mate.concentric`, `assembly.mate.distance`) accept
+  topology-resolved face selectors (`normal`/`point`/`axis`/`radius` in component-local mm) or named
+  reference geometry; ambiguous or unmatched selections return `review_required`. Every mate is
+  checked by rebuild, unchanged body count and assembly-error count.
 - Macros: `macro.run` / `run_macro` executes a **trusted local** `.swp`/`.swb` via `RunMacro2` only
   when `SOLIDWORKS_ALLOW_MACROS=1` and the resolved path is inside an allowed root
   (`output/`, `macros/`, or `SOLIDWORKS_MACRO_ROOTS`). Macros are never sourced from drawing/PDF

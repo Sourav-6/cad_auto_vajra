@@ -66,9 +66,14 @@ Assemblies: call `new_design {"type": "assembly"}` first, then
 explicit `x`/`y`/`z` in mm (or expressions). Insertion is verified against the
 component count; `inspect_design` lists `components` and `measure` reports
 separate closed bodies in assembly coordinates. Keep bonded components as
-separate bodies; never merge them. Mates are not implemented, so do not guess
-positions or claim constraints that were not created. Validate body count and
-contact before saving `.sldasm` and exporting `.step`.
+separate bodies; never merge them. Deterministic mates
+(`assembly.mate.coincident`, `assembly.mate.concentric`, `assembly.mate.distance`)
+take `entity1`/`entity2` as `{'component': name, 'face': {...}}` selectors
+(`type`: `plane`/`cylinder`, with `normal`/`point`/`axis`/`radius` in
+component-local mm) or `{'component': name, 'name': reference_geometry_name}`.
+Ambiguous or unmatched selectors fail with `review_required`; do not guess picks.
+Validate body count and contact with `measure` before saving `.sldasm` and
+exporting `.step`.
 
 Trusted macros: `macro.run` / `run_macro` executes a local `.swp`/`.swb` via
 `RunMacro2` only when `SOLIDWORKS_ALLOW_MACROS=1` and the path is inside
