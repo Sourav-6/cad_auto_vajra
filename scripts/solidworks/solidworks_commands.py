@@ -25,12 +25,13 @@ from solidworks_api import (
     SolidWorksError,
     UnsupportedGeometry,
     evaluate_expression,
+    validate_macro_path,
 )
 
 KERNEL = "solidworks"
 
 #: Bumped whenever a command's parameters, tiers or semantics change.
-MANIFEST_VERSION = 20
+MANIFEST_VERSION = 21
 
 
 class CommandError(SolidWorksError):
@@ -163,8 +164,9 @@ class CommandSpec:
 class CommandContext:
     """State shared by the commands of one part build."""
 
-    def __init__(self, modeller: Any) -> None:
+    def __init__(self, modeller: Any, session: Any = None) -> None:
         self.modeller = modeller
+        self.session = session
         self.parameters = ParameterStore()
         self.dimensions: Dict[str, DimensionBinding] = {}
         self.sketches: Dict[str, Dict[str, Any]] = {}
@@ -2154,18 +2156,48 @@ def _solid_draft(context: CommandContext, params: Dict[str, Any]) -> Dict[str, A
 
 
 @command("assembly.add_component", "medium", "Add a component from a part file to the assembly.",
-         params={"path": "str (.sldprt path)", "config": "str (default 'Default')",
-                 "x": "mm (optional)", "y": "mm (optional)", "z": "mm (optional)"},
+         params={"path": "str (.sldprt/.sldasm path)",
+                 "config": "str (default 'Default')",
+                 "x": "mm|expression (optional)",
+                 "y": "mm|expression (optional)",
+                 "z": "mm|expression (optional)"},
          required=("path",),
          needs=("assembly",))
 def _assembly_add_component(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
     path = str(_required(params, "path"))
     config = str(params.get("config") or "Default")
-    x = float(params.get("x") or 0.0)
-    y = float(params.get("y") or 0.0)
-    z = float(params.get("z") or 0.0)
-    name = context.modeller.add_component(path, config, x, y, z)
-    return {"component": name, "path": path}
+    x = context.length(params.get("x") or 0.0, "component x")
+    y = context.length(params.get("y") or 0.0, "component y")
+    z = context.length(params.get("z") or 0.0, "component z")
+    result = context.modeller.add_component(path, config, x, y, z)
+    if isinstance(result, dict):
+        return {"component": result.get("name"), **result}
+    return {"component": result, "path": path, "config": config,
+            "x_mm": x, "y_mm": y, "z_mm": z}
+
+
+@command("macro.run", "medium",
+         "Run a trusted local SolidWorks macro (.swp/.swb) via RunMacro2. "
+         "Disabled unless SOLIDWORKS_ALLOW_MACROS=1 and the path is inside an allowed root.",
+         params={"path": "str (.swp/.swb path inside an allowed macro root)",
+                 "module": "str (optional VBA module name)",
+                 "procedure": "str (optional VBA procedure name)",
+                 "timeout_s": "number (optional, default 120)"},
+         required=("path",))
+def _macro_run(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
+    path = str(_required(params, "path"))
+    target = validate_macro_path(path)
+    module = str(params.get("module") or "")
+    procedure = str(params.get("procedure") or "")
+    timeout_s = float(params.get("timeout_s") or 120.0)
+    if timeout_s <= 0:
+        raise CommandError("macro timeout_s must be greater than zero")
+    owner = getattr(context.modeller, "session", None) or context.session
+    runner = getattr(owner, "run_macro", None)
+    if not callable(runner):
+        raise CommandError("macro.run requires an active SolidWorks session")
+    result = runner(str(target), module=module, procedure=procedure, timeout_s=timeout_s)
+    return result if isinstance(result, dict) else {"path": str(target), "ok": True}
 
 
 @command("surface.extrude", "medium", "Extrude the last sketch into a surface body.",

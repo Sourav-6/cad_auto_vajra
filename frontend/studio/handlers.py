@@ -167,7 +167,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         if rel_name.endswith(('.step', '.stp')):
             self.send_header('Content-Type', 'application/step')
             self.send_header('Content-Disposition', f'attachment; filename="{rel_name}"')
-        elif rel_name.endswith(('.sc', '.sldprt')):
+        elif rel_name.endswith(('.sc', '.sldprt', '.sldasm')):
             self.send_header('Content-Type', 'application/octet-stream')
             self.send_header('Content-Disposition', f'attachment; filename="{rel_name}"')
         elif rel_name.lower().endswith('.png'):

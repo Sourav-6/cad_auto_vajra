@@ -62,7 +62,16 @@ def _prepare_agent_job(
         step_path = Path(prev_cp.get('step_path') or sc_path.with_suffix('.step'))
         slug = sc_path.stem
     else:
-        sc_path = kernels.native_model_path(job_dir, slug, kernel)
+        evidence_doc_type = ''
+        for candidate_dir in (resume_job_dir, requested_session_dir,
+                              *(p.parent for p in drawing_paths)):
+            if candidate_dir is None:
+                continue
+            evidence = sessions._read_json_file(Path(candidate_dir) / 'evidence.json') or {}
+            if str(evidence.get('document_type') or '').strip().lower() == 'assembly':
+                evidence_doc_type = 'assembly'
+                break
+        sc_path = kernels.native_model_path(job_dir, slug, kernel, document_type=evidence_doc_type)
         step_path = job_dir / f"{slug}.step"
 
     archived_inputs = sessions._archive_session_inputs(job_dir, drawing_paths)

@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-ADAPTER_VERSION = "0.7.0"
+ADAPTER_VERSION = "0.8.0"
 KERNEL = "solidworks"
 
 # SolidWorks enumerations used by this adapter (values from swconst).
@@ -380,6 +380,68 @@ def _first(result: Any) -> Any:
 
 
 # ---------------------------------------------------------------------------
+# Macro safety policy
+# ---------------------------------------------------------------------------
+
+MACRO_SUFFIXES = {".swp", ".swb"}
+MACRO_OPT_IN_ENV = "SOLIDWORKS_ALLOW_MACROS"
+MACRO_ROOTS_ENV = "SOLIDWORKS_MACRO_ROOTS"
+
+
+def macro_opt_in_enabled(environment: Optional[Dict[str, str]] = None) -> bool:
+    """Return whether macro execution was explicitly enabled by the operator."""
+    env = os.environ if environment is None else environment
+    return str(env.get(MACRO_OPT_IN_ENV, "")).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def macro_allowed_roots(environment: Optional[Dict[str, str]] = None) -> List[Path]:
+    """Return the directories from which trusted macros may be executed."""
+    env = os.environ if environment is None else environment
+    workspace = Path(__file__).resolve().parents[2]
+    roots = [workspace / "output", workspace / "macros"]
+    configured = str(env.get(MACRO_ROOTS_ENV, "") or "")
+    for item in configured.split(os.pathsep):
+        entry = item.strip()
+        if entry:
+            roots.append(Path(entry).expanduser())
+    return roots
+
+
+def validate_macro_path(path: Any, roots: Optional[Sequence[os.PathLike[str] | str]] = None,
+                        environment: Optional[Dict[str, str]] = None) -> Path:
+    """Resolve and validate a macro path against the explicit opt-in and allowlist."""
+    if not macro_opt_in_enabled(environment):
+        raise SolidWorksError(
+            "macro execution is disabled; set SOLIDWORKS_ALLOW_MACROS=1 explicitly "
+            "to enable trusted local macros"
+        )
+    text = str(path or "").strip()
+    if not text:
+        raise SolidWorksError("a macro path is required")
+    candidate = Path(text).expanduser()
+    if not candidate.is_absolute():
+        candidate = Path.cwd() / candidate
+    try:
+        candidate = candidate.resolve()
+    except OSError as exc:
+        raise SolidWorksError(f"invalid macro path {text!r}: {exc}") from exc
+    if candidate.suffix.lower() not in MACRO_SUFFIXES:
+        raise SolidWorksError(
+            f"macro {candidate.name!r} must have one of the extensions "
+            f"{', '.join(sorted(MACRO_SUFFIXES))}"
+        )
+    allowed = [Path(r).expanduser().resolve() for r in (roots if roots is not None else macro_allowed_roots(environment))]
+    if not any(candidate.is_relative_to(root) for root in allowed):
+        raise SolidWorksError(
+            f"macro {candidate} is outside the allowed macro directories; "
+            f"configure {MACRO_ROOTS_ENV} to add a trusted root"
+        )
+    if not candidate.is_file():
+        raise SolidWorksError(f"macro file does not exist: {candidate}")
+    return candidate
+
+
+# ---------------------------------------------------------------------------
 # Session
 # ---------------------------------------------------------------------------
 
@@ -561,6 +623,62 @@ class SolidWorksSession:
     def open_part(self, path: os.PathLike[str] | str) -> "SolidWorksDocument":
         """Open a `.sldprt` document (kept for existing callers)."""
         return self.open_document(path, SW_DOC_PART)
+
+    def run_macro(self, path: os.PathLike[str] | str, module: str = "",
+                  procedure: str = "", timeout_s: float = 120.0) -> Dict[str, Any]:
+        """Run a trusted local SolidWorks macro through ``ISldWorks.RunMacro2``.
+
+        ``RunMacro2(FilePath, ModuleName, ProcedureName, Options, Error)``
+        returns ``True`` (or 0 on some COM variants) on success.  No macro is
+        executed unless the operator enabled ``SOLIDWORKS_ALLOW_MACROS`` and the
+        resolved path is inside the configured allowlist.  ``Options=0`` uses
+        SolidWorks' default macro option; ``RunMacro2`` has no argument string.
+        """
+        target = validate_macro_path(path)
+        self.connect()
+
+        def invoke() -> Any:
+            fn = getattr(self._app, "RunMacro2", None)
+            if fn is None:
+                raise SolidWorksError(
+                    "SolidWorks does not expose RunMacro2 on this build"
+                )
+            # pywin32 late binding typically exposes `Error` as an out parameter
+            # returned in (ok, error); other dispatch variants expect all five
+            # arguments. Try the 4-arg form first and only retry on arity errors
+            # so a genuine macro failure is never executed twice.
+            args = (str(target), str(module or ""), str(procedure or ""), 0)
+            try:
+                return fn(*args)
+            except Exception as exc:
+                text = str(exc).lower()
+                if ("parameter" in text or "argument" in text
+                        or "-2147352562" in text):
+                    return fn(*args, 0)
+                raise
+
+        raw = self.call(invoke, timeout_s=timeout_s)
+        ok = True
+        error_code = 0
+        if isinstance(raw, tuple):
+            ok = bool(raw[0]) if raw else False
+            error_code = int(raw[1] or 0) if len(raw) > 1 else 0
+        elif isinstance(raw, bool):
+            ok = raw
+        elif isinstance(raw, int):
+            ok = (raw == 0)
+            error_code = raw
+        elif raw is None:
+            ok = False
+        else:
+            ok = bool(raw)
+        if not ok:
+            raise SolidWorksError(
+                f"SolidWorks macro {target.name!r} failed "
+                f"(RunMacro2={raw!r}, error={error_code})"
+            )
+        return {"path": str(target), "module": str(module or ""),
+                "procedure": str(procedure or ""), "ok": True}
 
     def close_document(self) -> None:
         """Close the adapter-owned document without saving it."""
@@ -882,33 +1000,162 @@ class SolidWorksDocument:
             raise SolidWorksError(f"SolidWorks did not produce a screenshot at {target!r}")
         return target
 
+    def _assembly_interface(self) -> Any:
+        """Return the open document as an assembly interface, or fail explicitly."""
+        get_type = getattr(self.doc, "GetType", None)
+        if callable(get_type):
+            try:
+                doc_type = int(get_type())
+            except Exception:
+                doc_type = None
+            if doc_type is not None and doc_type != SW_DOC_ASSEMBLY:
+                raise SolidWorksError(
+                    "assembly commands require an open .sldasm assembly document"
+                )
+        if (getattr(self.doc, "AddComponent5", None) is not None
+                or getattr(self.doc, "AddComponent4", None) is not None
+                or getattr(self.doc, "GetComponents", None) is not None):
+            return self.doc
+        try:
+            import win32com.client
+            cast_to = getattr(win32com.client, "CastTo", None)
+            if callable(cast_to):
+                return cast_to(self.doc, "IAssemblyDoc")
+        except Exception:
+            pass
+        raise SolidWorksError(
+            "the open document does not expose IAssemblyDoc; "
+            "open or create an assembly first"
+        )
+
+    def _component_count(self, assembly: Any) -> Optional[int]:
+        """Count top-level components, preferring GetComponentCount."""
+        getter = getattr(assembly, "GetComponentCount", None)
+        if callable(getter):
+            try:
+                return int(getter(True))
+            except Exception:
+                try:
+                    return int(getter())
+                except Exception:
+                    pass
+        getter = getattr(assembly, "GetComponents", None)
+        if callable(getter):
+            try:
+                return len(list(getter(True) or ()))
+            except Exception:
+                pass
+        return None
+
+    def _raw_components(self) -> List[Any]:
+        """Return raw ``IComponent2`` objects, or [] on a non-assembly document."""
+        try:
+            assembly = self._assembly_interface()
+        except SolidWorksError:
+            return []
+        getter = getattr(assembly, "GetComponents", None)
+        if not callable(getter):
+            return []
+        for args in ((True,), (False,), ()):
+            try:
+                raw = getter(*args)
+                if raw is not None:
+                    return list(raw)
+            except Exception:
+                continue
+        return []
+
+    def components(self) -> List[Dict[str, Any]]:
+        """List components of the open assembly with stable identity and placement."""
+        result: List[Dict[str, Any]] = []
+        for comp in self._raw_components():
+            name = str(_safe_get(comp, "Name2", "") or _safe_get(comp, "Name", "") or "")
+            path = str(_safe_get(comp, "GetPathName", "") or "")
+            config = str(_safe_get(comp, "ReferencedConfiguration", "") or "")
+            entry: Dict[str, Any] = {
+                "name": name,
+                "path": path,
+                "config": config,
+            }
+            transform = _safe_get(comp, "Transform2", None)
+            data = _safe_get(transform, "ArrayData", None) if transform is not None else None
+            if data is not None and len(list(data)) >= 12:
+                values = list(data)
+                entry["transform_mm"] = [m_to_mm(values[9]), m_to_mm(values[10]),
+                                         m_to_mm(values[11])]
+            suppressed = _safe_get(comp, "GetSuppression2", None)
+            if suppressed is not None:
+                entry["suppressed"] = bool(suppressed)
+            result.append(entry)
+        return result
+
     def add_component(self, path: str, config: str = "Default",
                       x_mm: float = 0.0, y_mm: float = 0.0,
-                      z_mm: float = 0.0) -> str:
-        """Add a component from a part file to the assembly."""
-        target = str(Path(path))
+                      z_mm: float = 0.0) -> Dict[str, Any]:
+        """Add a component from a part file to the assembly, verifying insertion.
+
+        ``AddComponent5`` signature (SolidWorks 2026):
+        ``(CompName, ConfigOption, NewConfigName, UseConfigForPartReferences,
+        ExistingConfigName, X, Y, Z)`` with X/Y/Z in metres. ``ConfigOption=0``
+        selects the existing configuration named by ``ExistingConfigName``.
+        ``AddComponent4`` is the legacy fallback with ``(CompName, Config, X, Y, Z)``.
+        """
+        assembly = self._assembly_interface()
+        target = Path(str(path)).expanduser()
+        if not target.is_absolute():
+            target = (Path.cwd() / target)
+        try:
+            target = target.resolve()
+        except OSError as exc:
+            raise SolidWorksError(f"invalid component path {path!r}: {exc}") from exc
+        if not target.is_file():
+            raise SolidWorksError(f"component file does not exist: {target}")
+        if target.suffix.lower() not in {".sldprt", ".sldasm"}:
+            raise SolidWorksError(
+                f"component {target.name!r} is not a SolidWorks part or assembly "
+                "(.sldprt/.sldasm)"
+            )
+        before = self._component_count(assembly)
+        errors: List[str] = []
         comp = None
-        # Prefer AddComponent5 (config-aware) when available, fall back to AddComponent4.
-        add5 = getattr(self.doc, "AddComponent5", None)
-        if add5 is not None:
+        add5 = getattr(assembly, "AddComponent5", None)
+        if callable(add5):
             try:
-                comp = add5(target, 0, "", False, config,
+                comp = add5(str(target), 0, "", False, str(config),
                             mm_to_m(x_mm), mm_to_m(y_mm), mm_to_m(z_mm))
-            except Exception:
+            except Exception as exc:
+                errors.append(f"AddComponent5: {exc}")
                 comp = None
         if comp is None:
-            try:
-                comp = self.doc.AddComponent4(target, config, mm_to_m(x_mm), mm_to_m(y_mm),
-                                             mm_to_m(z_mm))
-            except Exception as exc:
-                raise SolidWorksError(f"SolidWorks could not add component {target!r}: {exc}") from exc
+            add4 = getattr(assembly, "AddComponent4", None)
+            if callable(add4):
+                try:
+                    comp = add4(str(target), str(config), mm_to_m(x_mm),
+                                mm_to_m(y_mm), mm_to_m(z_mm))
+                except Exception as exc:
+                    errors.append(f"AddComponent4: {exc}")
+                    comp = None
         if comp is None:
-            raise SolidWorksError(f"SolidWorks could not add component {target!r}")
-        try:
-            name = str(getattr(comp, "Name", "") or "")
-        except Exception:
-            name = ""
-        return name or Path(target).stem
+            detail = " | ".join(errors) if errors else "AddComponent5/4 returned no component"
+            raise SolidWorksError(
+                f"SolidWorks could not add component {target!r}: {detail}"
+            )
+        name = str(_safe_get(comp, "Name2", "") or _safe_get(comp, "Name", "") or "")
+        after = self._component_count(assembly)
+        if before is not None and after is not None and after <= before:
+            raise SolidWorksError(
+                f"SolidWorks returned a component for {target!r}, but the assembly "
+                f"component count stayed at {before}; insertion was not confirmed"
+            )
+        return {
+            "name": name or target.stem,
+            "path": str(target),
+            "config": str(config),
+            "x_mm": float(x_mm),
+            "y_mm": float(y_mm),
+            "z_mm": float(z_mm),
+            "component_count": after,
+        }
 
     # -- reference planes and sketches ------------------------------------
     def _base_plane_feature(self, plane: str) -> Any:
@@ -5018,6 +5265,51 @@ class SolidWorksDocument:
         }
 
     # -- verification ------------------------------------------------------
+    @staticmethod
+    def _component_body_info(raw: Any) -> List[Any]:
+        """Normalise the various pywin32 shapes of ``GetBodies3``."""
+        if isinstance(raw, tuple) and len(raw) >= 2 and isinstance(raw[0], (list, tuple)):
+            raw = raw[0]
+        return list(raw or ())
+
+    def _assembly_space_body(self, body: Any, comp: Any) -> Any:
+        """Return a copy of ``body`` transformed into assembly coordinates.
+
+        ``IComponent2.GetBodies3`` returns bodies in the component's local
+        coordinate system.  Measuring them without applying ``Transform2``
+        would report local bounding boxes as if the components were placed at
+        the origin, which is a silent geometry approximation.
+        """
+        transform = _safe_get(comp, "Transform2", None)
+        if transform is None:
+            return body
+        copy_fn = getattr(body, "Copy", None)
+        apply_fn = getattr(body, "ApplyTransform", None)
+        if not callable(copy_fn) or not callable(apply_fn):
+            name = str(_safe_get(comp, "Name2", "") or _safe_get(comp, "Name", "") or "component")
+            raise SolidWorksError(
+                f"cannot measure {name!r} in assembly coordinates: "
+                "IBody2.Copy/ApplyTransform is unavailable"
+            )
+        try:
+            copy = copy_fn()
+            if copy is None:
+                raise SolidWorksError("IBody2.Copy returned no body")
+            copy_apply = getattr(copy, "ApplyTransform", apply_fn)
+            if copy_apply(transform) is not False:
+                return copy
+        except SolidWorksError:
+            raise
+        except Exception as exc:
+            name = str(_safe_get(comp, "Name2", "") or _safe_get(comp, "Name", "") or "component")
+            raise SolidWorksError(
+                f"cannot apply the transform of assembly component {name!r}: {exc}"
+            ) from exc
+        name = str(_safe_get(comp, "Name2", "") or _safe_get(comp, "Name", "") or "component")
+        raise SolidWorksError(
+            f"cannot apply the transform of assembly component {name!r}"
+        )
+
     def _solid_bodies(self) -> List[Any]:
         try:
             bodies = self.doc.GetBodies2(SW_SOLID_BODY, True)
@@ -5026,7 +5318,28 @@ class SolidWorksDocument:
                 bodies = self.doc.GetBodies2(SW_SOLID_BODY, False)
             except Exception:
                 bodies = None
-        return list(bodies or ())
+        found = list(bodies or ())
+        if found:
+            return found
+        components = self._raw_components()
+        if not components:
+            return found
+        for comp in components:
+            get3 = getattr(comp, "GetBodies3", None)
+            if not callable(get3):
+                continue
+            raw = None
+            for args in ((SW_SOLID_BODY,), (SW_SOLID_BODY, None), (SW_SOLID_BODY, 0)):
+                try:
+                    raw = get3(*args)
+                    break
+                except TypeError:
+                    continue
+                except Exception:
+                    continue
+            for body in self._component_body_info(raw):
+                found.append(self._assembly_space_body(body, comp))
+        return found
 
     def _surface_bodies(self) -> List[Any]:
         try:
@@ -5221,12 +5534,17 @@ class SolidWorksDocument:
         measured = self.measure(summary=True) if measure else {
             "bodies": [], "surfaces": [], "whats_wrong": self._whats_wrong()
         }
+        try:
+            components = self.components()
+        except SolidWorksError:
+            components = []
         return {
             "kernel": KERNEL,
             "title": self.title,
             "features": features,
             "bodies": measured.get("bodies", []),
             "surfaces": measured.get("surfaces", []),
+            "components": components,
             "whats_wrong": measured.get("whats_wrong", 0),
             "errors": [],
             "warnings": [],
@@ -5313,6 +5631,12 @@ class SolidWorksDocument:
                 raise SolidWorksError(f"rollback could not delete a feature: {exc}") from exc
         if self.feature_count() > max(0, int(count)):
             raise SolidWorksError("rollback did not reach the requested feature count")
+
+    def run_macro(self, path: os.PathLike[str] | str, module: str = "",
+                  procedure: str = "", timeout_s: float = 120.0) -> Dict[str, Any]:
+        """Run a trusted local macro on the owning SolidWorks session."""
+        return self.session.run_macro(path, module=module, procedure=procedure,
+                                      timeout_s=timeout_s)
 
     def roll_to(self, feature: Any, location: int = 2) -> Dict[str, Any]:
         """Roll the feature tree to a named feature (best-effort COM call: EditRollback).

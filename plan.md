@@ -556,7 +556,7 @@ Gate: D3 (assemblies are needed) and D2 (`.sldasm` artifact) confirmed.
 - [x] Editing/rebuild already available via `EditRebuild3`/`ForceRebuild3` in the API.
 - [x] `parameters.change` already implemented in the command registry.
 - [x] Assembly template + native `.sldasm` save/export/open: live-verified on SW 2026 34.4.1 (`output/native_formats_probe/`: save, native copy export, STEP export, reopen).
-- [ ] `AddComponent5` component insertion and mates: left open (AddComponent5/4 returned no component on this build; no reliable COM path verified).
+- [ ] `AddComponent5` component insertion and mates: hardened `add_component` + `.sldasm` inspection/measurement implemented (fake-COM green, 2026-12-22; see `sldasm_macros_plan.md`); real-SW component insertion signature and mates still open (AddComponent5/4 returned no component on this build; no reliable COM path verified).
 - [ ] `timeline.edit` rebuild without topology loss. (left open: no reliable COM edit semantic verified on this build; EditRollback exists but signature/behavior mismatch in probe)
 - [ ] `compare_picture` (image comparison). (left open: no SolidWorks COM API support; SolidCraft-only scaffold)
 - [ ] Blueprint + SolidWorks (only if D1 says yes), with explicit coverage list. (left open: D1 deferred; not a COM-support gap)
@@ -568,7 +568,7 @@ Gate: D3 (assemblies are needed) and D2 (`.sldasm` artifact) confirmed.
 - [x] This round confirmed M4 stays blocked for its COM-gated work: a live SolidWorks desktop
       session is still not usable from this session for assembly/mate/editing/screenshot.
 - [x] Assembly template + native `.sldasm` save/export/open: live-verified on SW 2026 34.4.1 (`output/native_formats_probe/`: save, native copy export, STEP export, reopen).
-- [ ] `AddComponent5` component insertion and mates: left open (AddComponent5/4 returned no component on this build; no reliable COM path verified).
+- [ ] `AddComponent5` component insertion and mates: hardened `add_component` + `.sldasm` inspection/measurement implemented (fake-COM green, 2026-12-22; see `sldasm_macros_plan.md`); real-SW component insertion signature and mates still open (AddComponent5/4 returned no component on this build; no reliable COM path verified).
 - [x] `parameters.change` / `timeline.edit` rebuild without topology loss. (parameters.change implemented+tested; timeline.roll_to best-effort COM exists but full timeline.edit semantic left open/behavior-gated on this build)
 - [x] `screenshot` / `compare_picture` (screenshot done; compare_picture left open: no SolidWorks COM API support / SolidCraft-only).
 - [ ] Blueprint + SolidWorks (only if D1 says yes), with explicit coverage list.
@@ -875,3 +875,10 @@ Regression:
 - 2026-12-18 - Checkpoint: M3.5 surface.extrude and surface.revolve implemented and verified live on SolidWorks 2026 (FeatureExtruRefSurface, InsertRevolvedRefSurface); surface bodies reported separately (D11); MANIFEST_VERSION 9; 217 tests pass.
 
 - 2026-12-18 - Checkpoint: M3.5 surfaces implemented via IModelDoc2/FeatureManager COM methods (offset, extend, stitch, thicken, loft, cut, replace_face, patch, ruled, sweep, trim, untrim, flatten). surface.boundary and surface.fillet blocked (no COM method). MANIFEST_VERSION 20; 217 tests pass.
+- 2026-12-22 - SLDASM + macros implementation (see `sldasm_macros_plan.md`, Phases 1/3A/3B/4; COM-gated Phase 5 smoke written but not run here because SolidWorks COM is unavailable in this session, `Invalid class string`):
+  - `scripts/solidworks/solidworks_api.py` (`ADAPTER_VERSION 0.8.0`): `add_component` now enforces assembly doc type, absolute existing `.sldprt/.sldasm` path, verifies `AddComponent5` (signature `(CompName, ConfigOption=0, NewConfigName, UseConfigForPartReferences, ExistingConfigName, X_m, Y_m, Z_m)`) / `AddComponent4` with component-count confirmation, and returns stable `{name, path, config, x_mm, y_mm, z_mm, component_count}`; added `components()`, `inspect_design` component list with transforms, assembly-space `_solid_bodies()` via `IComponent2.GetBodies3` + `IBody2.Copy/ApplyTransform` (fails explicitly if transform cannot be applied), and guarded `run_macro`/`validate_macro_path` (`SOLIDWORKS_ALLOW_MACROS=1`, path allowlist `output/`, `macros/`, `SOLIDWORKS_MACRO_ROOTS`, `.swp/.swb`, `RunMacro2(FilePath, ModuleName, ProcedureName, Options=0, Error=0)`).
+  - `scripts/solidworks/solidworks_commands.py` (`MANIFEST_VERSION 21`): `assembly.add_component` accepts mm expressions and returns full insertion payload; added `macro.run`.
+  - `scripts/solidworks/solidworks_mcp_server.py`: `run_macro` and `export_replay` tools, command history tracking, `.sldasm` skill text.
+  - Artifact naming for SolidWorks assemblies (`.sldasm` vs `.sldprt`) in `frontend/studio/{kernels,build_runner,config,handlers,history,sessions}.py` and `scripts/bridges/{api_agent_bridge,codex_acp_bridge}.py`; SolidCraft default path unchanged.
+  - `scripts/solidworks/smoke_solidworks.py`: added `--case assembly-components` and `--case macro-run` (COM-gated); `README.md` updated with macro safety flags and limits.
+  - `tests/test_sldasm_macros.py` added (15 fake-COM tests); manifest version assertions updated; full suite 145 tests pass. Mates (Phase 2) and real-SW signature/insertion/macro verification remain open.

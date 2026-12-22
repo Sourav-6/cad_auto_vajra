@@ -14,7 +14,11 @@ rounded-corner plate that exercises arcs and auto-constrain; a failed volume
 usually means the profile is still open (relations did not weld the corners)
 rather than that the arcs were created wrongly. ``--case wave-b`` builds a
 hexagonal plate with a through slot, which exercises polygons, slots, tangency
-and equal relations in one part.
+and equal relations in one part. ``--case assembly-components`` builds two
+parts, inserts them into a new assembly at known positions, checks body count
+and contact, saves `.sldasm` + `.step` and writes a deterministic replay JSON.
+``--case macro-run`` checks the macro opt-in/allowlist guards; pass ``--macro``
+with a trusted local `.swp`/`.swb` plus ``SOLIDWORKS_ALLOW_MACROS=1`` to run it.
 
 It drives the same MCP tool surface the bridges use:
 
@@ -33,6 +37,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
 import time
 from pathlib import Path
@@ -249,11 +254,16 @@ def run_wave_b(output_dir: Path) -> Dict[str, Any]:
             pass
 
 
-def run(output_dir: Path, fillet: bool = True, case: str = "all") -> Dict[str, Any]:
+def run(output_dir: Path, fillet: bool = True, case: str = "all",
+        macro_path: Optional[str] = None) -> Dict[str, Any]:
     if case == "wave-a":
         return run_wave_a(output_dir)
     if case == "wave-b":
         return run_wave_b(output_dir)
+    if case == "assembly-components":
+        return run_assembly_components(output_dir)
+    if case == "macro-run":
+        return run_macro_case(output_dir, macro_path=macro_path)
 
     srv = server.SolidWorksServer()
     report: list = []
@@ -401,14 +411,168 @@ def run(output_dir: Path, fillet: bool = True, case: str = "all") -> Dict[str, A
             pass
 
 
+def _build_box_part(srv: server.SolidWorksServer, output_dir: Path, name: str,
+                    size_x: float = 20.0, size_y: float = 20.0,
+                    size_z: float = 10.0) -> Path:
+    """Build and save a simple rectangular block for assembly smoke cases."""
+    call(srv, "new_design", {})
+    call(srv, "batch", {"commands": [
+        {"command": "sketch.create", "params": {"plane": "XY", "name": f"{name}Sketch"}},
+        {"command": "sketch.rectangle.center",
+         "params": {"center": [0, 0], "corner": [size_x / 2, size_y / 2]}},
+        {"command": "sketch.solve", "params": {}},
+        {"command": "sketch.finish", "params": {}},
+        {"command": "solid.extrude",
+         "params": {"distance": size_z, "operation": "new", "name": name}},
+    ]})
+    measured = measure(srv)
+    expected = size_x * size_y * size_z
+    require(close(volume_of(measured), expected),
+            f"{name} volume {volume_of(measured):.1f} mm3 is not {expected:.1f} mm3")
+    target = output_dir / f"{name}.sldprt"
+    call(srv, "save", {"path": str(target)})
+    return target
+
+
+def run_assembly_components(output_dir: Path) -> Dict[str, Any]:
+    """Two touching components inserted into an assembly at known positions."""
+    srv = server.SolidWorksServer()
+    report: list = []
+    outputs: Dict[str, str] = {}
+
+    try:
+        part_a = _build_box_part(srv, output_dir, "SmokeAsmBlockA")
+        part_b = _build_box_part(srv, output_dir, "SmokeAsmBlockB")
+        outputs["part_a"] = str(part_a)
+        outputs["part_b"] = str(part_b)
+        step("assembly_parts", {"part_a": str(part_a), "part_b": str(part_b)}, report)
+
+        call(srv, "new_design", {"type": "assembly"})
+        inserted_a = call(srv, "execute", {"command": "assembly.add_component",
+                                           "params": {"path": str(part_a),
+                                                      "x": 0.0, "y": 0.0, "z": 0.0}})
+        inserted_b = call(srv, "execute", {"command": "assembly.add_component",
+                                           "params": {"path": str(part_b),
+                                                      "x": 20.0, "y": 0.0, "z": 0.0}})
+        require(bool(inserted_a.get("component")) and bool(inserted_b.get("component")),
+                "assembly.add_component did not return stable component identities")
+        measured = measure(srv)
+        bodies = measured.get("bodies") or []
+        require(len(bodies) == 2, f"expected 2 closed component bodies, found {len(bodies)}")
+        require(close(volume_of(measured), 8000.0),
+                f"assembly volume {volume_of(measured):.1f} mm3 is not 8,000 mm3")
+        boxes = [b.get("bbox") for b in bodies]
+        require(all(b and len(b.get("min", [])) == 3 and len(b.get("max", [])) == 3
+                    for b in boxes), "assembly body bounding boxes are missing")
+        # The two 20 mm blocks meet at x=20 mm; verify contact, not a gap.
+        left = min(boxes, key=lambda b: b["min"][0])
+        right = max(boxes, key=lambda b: b["min"][0])
+        require(close(float(right["min"][0]), float(left["max"][0]), tolerance=0.005),
+                f"assembly components do not touch: {left['max']} vs {right['min']}")
+        inspected = call(srv, "inspect_design", {"measure": False})
+        require(len(inspected.get("components") or []) == 2,
+                "inspect_design did not list both assembly components")
+        step("assembly_components", {
+            "component_count": len(inspected["components"]),
+            "body_count": len(bodies),
+            "volume_mm3": volume_of(measured),
+            "components": [c.get("name") for c in inspected["components"]],
+        }, report)
+
+        asm_native = output_dir / "SmokeAssembly.sldasm"
+        asm_step = output_dir / "SmokeAssembly.step"
+        replay = output_dir / "SmokeAssembly_replay.json"
+        call(srv, "save", {"path": str(asm_native)})
+        call(srv, "export", {"path": str(asm_step)})
+        replay_data = call(srv, "export_replay", {"path": str(replay)})
+        require(int(replay_data.get("command_count") or 0) >= 2,
+                "replay artifact did not record both component insertions")
+        outputs.update({"assembly_sldasm": str(asm_native),
+                        "assembly_step": str(asm_step),
+                        "assembly_replay": str(replay)})
+        step("assembly_saved", {"sldasm": str(asm_native), "step": str(asm_step),
+                                "replay": str(replay)}, report)
+
+        call(srv, "close_design", {})
+        call(srv, "open", {"path": str(asm_native)})
+        reopened = measure(srv)
+        require(len(reopened.get("bodies") or []) == 2,
+                "reopened assembly lost a component body")
+        require(close(volume_of(reopened), volume_of(measured)),
+                f"reopened assembly volume {volume_of(reopened):.1f} != "
+                f"{volume_of(measured):.1f}")
+        step("assembly_round_trip", {"volume_mm3": volume_of(reopened)}, report)
+
+        return {
+            "ok": True,
+            "case": "assembly-components",
+            "adapter": api.ADAPTER_VERSION,
+            "volume_mm3": volume_of(reopened),
+            "outputs": outputs,
+            "steps": report,
+        }
+    finally:
+        try:
+            call(srv, "close_design", {})
+        except Exception:
+            pass
+
+
+def run_macro_case(output_dir: Path, macro_path: Optional[str] = None) -> Dict[str, Any]:
+    """Verify macro guardrails and, with explicit opt-in, run a trusted macro."""
+    srv = server.SolidWorksServer()
+    report: list = []
+    outputs: Dict[str, str] = {}
+    try:
+        call(srv, "new_design", {})
+        candidate = macro_path or str(output_dir / "trusted.swp")
+        saved_env = dict(os.environ)
+        try:
+            os.environ.pop(api.MACRO_OPT_IN_ENV, None)
+            denied = srv.call_tool("run_macro", {"path": candidate})
+            require(bool(denied.get("isError")) and "disabled" in denied["content"][0]["text"],
+                    "macro execution was not blocked without explicit opt-in")
+            step("macro_guard", {"opt_in_required": True, "denied": True}, report)
+            if macro_path:
+                os.environ[api.MACRO_OPT_IN_ENV] = "1"
+                os.environ.setdefault(api.MACRO_ROOTS_ENV, str(Path(macro_path).parent.resolve()))
+                result = call(srv, "run_macro", {"path": str(Path(macro_path).resolve())})
+                require(bool(result.get("ok")), "trusted macro did not report success")
+                step("macro_run", {"path": str(Path(macro_path).resolve())}, report)
+        finally:
+            os.environ.clear()
+            os.environ.update(saved_env)
+        replay = output_dir / "SmokeMacro_replay.json"
+        replay_data = call(srv, "export_replay", {"path": str(replay)})
+        outputs["macro_replay"] = str(replay)
+        step("macro_replay", {"command_count": replay_data.get("command_count")}, report)
+        return {
+            "ok": True,
+            "case": "macro-run",
+            "adapter": api.ADAPTER_VERSION,
+            "volume_mm3": 0.0,
+            "outputs": outputs,
+            "steps": report,
+        }
+    finally:
+        try:
+            call(srv, "close_design", {})
+        except Exception:
+            pass
+
+
 def main(argv: Optional[list] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", default=str(
         Path(__file__).resolve().parent.parent / "output" / "smoke_solidworks"))  # parent.parent = scripts/
     parser.add_argument("--no-fillet", action="store_true",
                         help="skip the edge fillet (use when the pick is under review)")
-    parser.add_argument("--case", default="all", choices=("all", "wave-a", "wave-b"),
+    parser.add_argument("--case", default="all",
+                        choices=("all", "wave-a", "wave-b", "assembly-components", "macro-run"),
                         help="which acceptance part to build (default: the M2 box and plate)")
+    parser.add_argument("--macro", default=None,
+                        help="trusted local .swp/.swb path for --case macro-run "
+                             "(requires SOLIDWORKS_ALLOW_MACROS=1)")
     parser.add_argument("--probe", action="store_true",
                         help="only report the SolidWorks version and part template, then exit")
     args = parser.parse_args(argv)
@@ -429,7 +593,8 @@ def main(argv: Optional[list] = None) -> int:
         return 0
 
     try:
-        result = run(output_dir, fillet=not args.no_fillet, case=args.case)
+        result = run(output_dir, fillet=not args.no_fillet, case=args.case,
+                     macro_path=args.macro)
     except api.SolidWorksUnavailable as exc:
         print(f"[unavailable] {exc}", file=sys.stderr)
         return 2
@@ -444,7 +609,9 @@ def main(argv: Optional[list] = None) -> int:
                    else f"smoke_solidworks_{args.case.replace('-', '_')}.json")
     report_path = output_dir / report_name
     report_path.write_text(json.dumps(result, indent=2, default=str), encoding="utf-8")
-    print(f"[done] {result['volume_mm3']:.1f} mm3; report: {report_path}")
+    volume = result.get("volume_mm3")
+    volume_text = f"{volume:.1f} mm3; " if isinstance(volume, (int, float)) else ""
+    print(f"[done] {volume_text}report: {report_path}")
     return 0
 
 

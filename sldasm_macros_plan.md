@@ -2,7 +2,7 @@
 
 **Workspace:** `C:\vajra\cad_auto_vajra` (branch context: `feat/solidworks`, SolidCraft default kernel must remain unaffected)  
 **Date:** 2026-12-22  
-**Status:** Draft (planning)
+**Status:** Phase 1 / 3A / 3B / 4 implemented (fake-COM green); Phase 2 mates deferred; real-SW COM-gated smoke/evidence still open.
 
 ## 1. Grounded current state
 

@@ -246,10 +246,11 @@ def get_backend_args(kernel=None, host='127.0.0.1', port=27878):
     return sw_fn()
 
 
-def native_model_path(base_dir, slug, kernel=None):
-    """Native model path for a kernel: ``.sldprt`` on SolidWorks, ``.sc`` otherwise."""
+def native_model_path(base_dir, slug, kernel=None, document_type=None):
+    """Native model path for a kernel: ``.sldasm``/``.sldprt`` on SolidWorks, ``.sc`` otherwise."""
     if normalize_kernel(kernel) == KERNEL_SOLIDWORKS:
-        return Path(base_dir) / f"{slug}.sldprt"
+        suffix = '.sldasm' if str(document_type or '').strip().lower() == 'assembly' else '.sldprt'
+        return Path(base_dir) / f"{slug}{suffix}"
     return Path(base_dir) / f"{slug}.sc"
 
 

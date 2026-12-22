@@ -1135,7 +1135,7 @@ def compute_session_analytics(
 
     artifacts = validation.get('artifacts') if isinstance(validation.get('artifacts'), dict) else {}
     outputs = sessions._session_outputs(target) if target.is_dir() else []
-    sc_exists = bool((artifacts.get('sc') or {}).get('exists')) or any(o.get('kind') in ('sc', 'sldprt') for o in outputs)
+    sc_exists = bool((artifacts.get('sc') or {}).get('exists')) or any(o.get('kind') in ('sc', 'sldprt', 'sldasm') for o in outputs)
     step_exists = bool((artifacts.get('step') or {}).get('exists')) or any(o.get('kind') in ('step', 'stp') for o in outputs)
 
     closed = validation.get('closed')

@@ -393,6 +393,7 @@ def _session_outputs(job_dir):
     ranks = {
         '.sc': 0,
         '.sldprt': 0,
+        '.sldasm': 0,
         '.step': 1,
         '.stp': 1,
         '.stl': 2,
@@ -482,9 +483,10 @@ def _session_summary(job_dir, active_ids=frozenset()):
         s = str(line or '').strip().lower()
         return s in {
             'no .sldprt/.step artifact was produced for this run.',
+            'no .sldasm/.step artifact was produced for this run.',
             'no .sc/.step artifact was produced for this run.',
             'model saved but not verified.',
-        } or 'no .sldprt/.step artifact was produced' in s or 'no .sc/.step artifact was produced' in s
+        } or 'no .sldprt/.step artifact was produced' in s or 'no .sldasm/.step artifact was produced' in s or 'no .sc/.step artifact was produced' in s
 
     has_meaningful_summary = bool(review_summary and not _generic_review_line(review_summary))
     if not review_items and (status == 'review_required' or needs_input) and not has_meaningful_summary:
@@ -598,7 +600,7 @@ def _session_summary(job_dir, active_ids=frozenset()):
             drawing_sizes[f['name']] = int(f['size_bytes'])
 
     step_out = next((o for o in outputs if o.get('kind') in ('step', 'stp')), None)
-    sc_out = next((o for o in outputs if o.get('kind') in ('sc', 'sldprt')), None)
+    sc_out = next((o for o in outputs if o.get('kind') in ('sc', 'sldprt', 'sldasm')), None)
     val_req = validation.get('requirements') if isinstance(validation.get('requirements'), dict) else {}
     val_snapshot = {
         'ok': validation.get('ok'),

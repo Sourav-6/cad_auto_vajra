@@ -40,7 +40,7 @@ SCRIPTS_DIR = WORKSPACE_DIR / 'scripts'
 UPLOADS_DIR = ROOT_DIR / 'uploads'
 
 SESSION_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
-SESSION_FILE_EXTS = ('.sc', '.sldprt', '.step', '.stp', '.json', '.png', '.stl', '.3mf', '.obj')
+SESSION_FILE_EXTS = ('.sc', '.sldprt', '.sldasm', '.step', '.stp', '.json', '.png', '.stl', '.3mf', '.obj')
 
 KERNEL_SOLIDCRAFT = 'solidcraft'
 KERNEL_SOLIDWORKS = 'solidworks'

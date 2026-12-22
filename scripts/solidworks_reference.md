@@ -9,7 +9,7 @@ boundary.
 
 | Tool | Arguments | Notes |
 | --- | --- | --- |
-| `new_design` | `template?` | Harness-owned; not called by the model |
+| `new_design` | `type?` (`part`/`assembly`), `template?` | Harness-owned; `type: "assembly"` for `.sldasm` builds |
 | `open` | `path` | Opens `.sldprt` or `.sldasm` (type inferred from suffix); harness-owned |
 | `save` | `path` | Writes a native document: `.sldprt` for parts, `.sldasm` for assemblies; harness-owned |
 | `export` | `path` | `.step`/`.stp` or a native copy (`.sldprt`/`.sldasm`); harness-owned |
@@ -23,6 +23,8 @@ boundary.
 | `describe_command` | `id` | Tier, description, `supported`, `review_required` |
 | `skill_reference` | `skill?` | Returns this kernel's modeling guide |
 | `validate` | – | Closed-solid check; sets `review_required` when it fails |
+| `run_macro` | `path`, `module?`, `procedure?`, `timeout_s?` | Guarded trusted local `.swp`/`.swb`; requires `SOLIDWORKS_ALLOW_MACROS=1` and an allowed path |
+| `export_replay` | `path` | Writes a deterministic JSON command log for the current design |
 
 Every result is JSON in `content[0].text`. Tool failures set `isError: true`
 and return `{ok: false, error: "...", review_required?}`.
@@ -140,6 +142,31 @@ as for circles and lines.
 
 `new` makes a separate body; `join` merges with the part; `cut` removes
 material; `auto` cuts when the sketch is on a face of the existing solid.
+
+## Assemblies and macros
+
+| Command | Params | Needs |
+| --- | --- | --- |
+| `assembly.add_component` | `path` (absolute existing `.sldprt`/`.sldasm`), `config?` (default `Default`), `x?`, `y?`, `z?` (mm or expression, default `0`) | `assembly` |
+| `macro.run` | `path` (trusted `.swp`/`.swb` inside an allowed root), `module?`, `procedure?`, `timeout_s?` (default `120`) | – |
+
+1. Open a new assembly with `new_design {"type": "assembly"}` before calling
+   `assembly.add_component`. Insertion uses `AddComponent5` (fallback
+   `AddComponent4`), verifies the component count increased, and returns
+   `{component, name, path, config, x_mm, y_mm, z_mm, component_count}`.
+   `inspect_design` lists `components` with name, path, config and
+   `transform_mm`; `measure` reports separate closed bodies in assembly
+   coordinates. Keep bonded components as separate bodies; never merge them.
+   Mates are not implemented — place components with explicit coordinates from
+   drawing evidence and verify body count and contact before saving `.sldasm`
+   and exporting `.step`.
+2. `macro.run` / `run_macro` executes a trusted local macro via `RunMacro2`.
+   It is **disabled by default**; set `SOLIDWORKS_ALLOW_MACROS=1` and place the
+   macro under `output/`, `macros/`, or a directory in `SOLIDWORKS_MACRO_ROOTS`
+   (OS-separated). Never derive a macro path from a drawing or PDF. After a
+   macro runs, call `measure` / `inspect_design` and compare against the
+   expected outcome. `export_replay` writes the executed command log without
+   executing any code.
 
 ## Worked example: 80 × 50 × 6 plate with four Ø6 mounting holes
 

@@ -1044,7 +1044,7 @@ def build_with_api(
     if sc_path is None:
         sc_path = job_dir / f"model{native_suffix}"
     sc_path = Path(sc_path)
-    if backend_name == "solidworks" and sc_path.suffix.lower() != ".sldprt":
+    if backend_name == "solidworks" and sc_path.suffix.lower() not in {".sldprt", ".sldasm"}:
         sc_path = sc_path.with_suffix(".sldprt")
     if step_path is None:
         step_path = sc_path.with_suffix(".step")
@@ -1344,7 +1344,7 @@ def build_with_api(
                         if cfg.get("partial_save") and not result.get("isError"):
                             try:
                                 partial_sc_path = job_dir / (
-                                    "partial.sldprt" if backend_name == "solidworks" else "partial.sc"
+                                    f"partial{sc_path.suffix}" if backend_name == "solidworks" else "partial.sc"
                                 )
                                 mcp.call_tool("save", {"path": str(partial_sc_path)}, timeout_s=cfg["tool_timeout_s"], cancel_event=cancel_event, heartbeat=heartbeat)
                             except Exception:

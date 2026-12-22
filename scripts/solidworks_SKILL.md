@@ -61,6 +61,22 @@ Solids: `solid.extrude` (operations `new`, `join`, `cut`, `auto`; directions
 `positive`, `negative`, `symmetric`; `through_all`), `solid.fillet`,
 `solid.chamfer`.
 
+Assemblies: call `new_design {"type": "assembly"}` first, then
+`assembly.add_component` with an existing absolute `.sldprt`/`.sldasm` path and
+explicit `x`/`y`/`z` in mm (or expressions). Insertion is verified against the
+component count; `inspect_design` lists `components` and `measure` reports
+separate closed bodies in assembly coordinates. Keep bonded components as
+separate bodies; never merge them. Mates are not implemented, so do not guess
+positions or claim constraints that were not created. Validate body count and
+contact before saving `.sldasm` and exporting `.step`.
+
+Trusted macros: `macro.run` / `run_macro` executes a local `.swp`/`.swb` via
+`RunMacro2` only when `SOLIDWORKS_ALLOW_MACROS=1` and the path is inside
+`output/`, `macros/`, or `SOLIDWORKS_MACRO_ROOTS`. Never derive a macro path
+from drawing or PDF content; after running a macro, verify with `measure` /
+`inspect_design`. `export_replay` writes a deterministic JSON command log
+without executing code.
+
 W2b medium-tier (best-effort — simple/counterbore/clearance via circle +
 cut extrude; countersink needs the SolidWorks Hole Wizard): `solid.hole`
 (sketch with points, diameter, type, optional depth/through_all, optional

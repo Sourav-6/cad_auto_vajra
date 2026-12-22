@@ -87,12 +87,22 @@ Supported commands (W1/W2 subset)
   `sketch.solve`, `sketch.inspect`
 - `solid.extrude` (new/join/cut/auto; positive/negative/symmetric; through_all)
 - `solid.fillet`, `solid.chamfer`
+- `assembly.add_component` (open an assembly with `new_design {"type":"assembly"}` first)
+- `macro.run` (or the `run_macro` tool) for trusted local `.swp`/`.swb` macros only;
+  disabled unless `SOLIDWORKS_ALLOW_MACROS=1` and the path is inside an allowed root
+  (`output/`, `macros/`, or `SOLIDWORKS_MACRO_ROOTS`). Never pass a macro path
+  derived from a drawing or PDF.
 
 Anything else (loft, sweep, hole wizard, shell, patterns, surfaces, freeform)
 fails with `not supported by the SolidWorks backend` and is marked
 `review_required`.  Do not replace an unsupported feature with a rough box.
 
+Assemblies: each component stays a separate closed body; never merge bonded
+components. Verify body count and contact with `measure` and `inspect_design`
+before saving `.sldasm` and exporting `.step`.
+
 Screenshots are supported via `screenshot` (saves the current view as PNG).
+`export_replay` writes a deterministic JSON command log for the current design.
 
 Workflow
 1. `new_design` or `open`, then `inspect_design`.
@@ -143,6 +153,8 @@ class SolidWorksServer:
         self._doc: Optional[Any] = None
         self._context: Optional[CommandContext] = None
         self._stopped = False
+        self._document_type = "part"
+        self._command_history: List[Dict[str, Any]] = []
 
     # -- session/document --------------------------------------------------
     def _get_session(self) -> Any:
@@ -156,7 +168,7 @@ class SolidWorksServer:
     def _new_context(self) -> CommandContext:
         if self._doc is None:
             raise SolidWorksError("no design is open; call new_design or open first")
-        self._context = CommandContext(self._doc)
+        self._context = CommandContext(self._doc, session=self._get_session())
         return self._context
 
     def _context_or_new(self) -> CommandContext:
@@ -217,6 +229,15 @@ class SolidWorksServer:
              "inputSchema": schema({"skill": {"type": "string"}})},
             {"name": "validate", "description": "Check that a closed solid exists.",
              "inputSchema": schema()},
+            {"name": "run_macro",
+             "description": "Run a trusted local SolidWorks macro (.swp/.swb); requires SOLIDWORKS_ALLOW_MACROS=1 and an allowed path.",
+             "inputSchema": schema({"path": {"type": "string"},
+                                    "module": {"type": "string"},
+                                    "procedure": {"type": "string"},
+                                    "timeout_s": {"type": "number"}}, ["path"])},
+            {"name": "export_replay",
+             "description": "Write a deterministic JSON replay of the commands executed on the current design.",
+             "inputSchema": schema({"path": {"type": "string"}}, ["path"])},
             {"name": "screenshot", "description": "Capture the current view as a PNG image.",
              "inputSchema": schema({"view": {"type": "string"},
                                     "width": {"type": "integer"},
@@ -275,6 +296,8 @@ class SolidWorksServer:
         else:
             self._doc = session.new_part(template) if template else session.new_part()
         self._context = CommandContext(self._doc)
+        self._document_type = doc_type
+        self._command_history = []
         _log(f"new_design type={doc_type} template={template or 'default'}")
         return {"ok": True, "document": getattr(self._doc, "title", ""), "kernel": KERNEL,
                 "type": doc_type}
@@ -287,6 +310,8 @@ class SolidWorksServer:
         opener = getattr(session, "open_document", None) or session.open_part
         self._doc = opener(path)
         self._context = CommandContext(self._doc)
+        self._document_type = ("assembly" if Path(path).suffix.lower() == ".sldasm" else "part")
+        self._command_history = []
         _log(f"open path={path}")
         return {"ok": True, "document": getattr(self._doc, "title", ""), "path": path}
 
@@ -323,6 +348,8 @@ class SolidWorksServer:
         session.close_document()
         self._doc = None
         self._context = None
+        self._document_type = "part"
+        self._command_history = []
         _log("close_design")
         return {"ok": True, "closed": True}
 
@@ -407,6 +434,10 @@ class SolidWorksServer:
                     payload["steps"] = steps
                 raise _BatchFailure(str(exc), payload) from exc
             steps.append(result if verbose else {"command": command_id, "ok": True})
+            self._command_history.append({
+                "command": command_id,
+                "params": dict(step.get("params") or {}),
+            })
         if verbose:
             return {"ok": True, "steps": steps, "count": len(steps)}
         return {"ok": True, "count": len(steps)}
@@ -422,7 +453,12 @@ class SolidWorksServer:
         snapshot = self._doc.feature_count()
         state = context.snapshot()
         try:
-            return execute_step(context, command_id, params)
+            result = execute_step(context, command_id, params)
+            self._command_history.append({
+                "command": command_id,
+                "params": dict(params or {}),
+            })
+            return result
         except CommandError:
             try:
                 self._doc.abort_sketch()
@@ -488,6 +524,31 @@ class SolidWorksServer:
                 "volume_mm3": (measured.get("total") or {}).get("volume_mm3"),
                 "whats_wrong": measured.get("whats_wrong", 0),
                 "review_required": not ok}
+
+    def _tool_run_macro(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        context = (self._context if self._context is not None
+                   else CommandContext(None, session=self._get_session()))
+        return execute_step(context, "macro.run", arguments)
+
+    def _tool_export_replay(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        path = str(arguments.get("path") or "").strip()
+        if not path:
+            raise CommandError("export_replay needs a path")
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        manifest = self._manifest()
+        payload = {
+            "kernel": KERNEL,
+            "adapter_version": ADAPTER_VERSION,
+            "manifest_version": manifest.get("manifest_version"),
+            "fingerprint": manifest.get("fingerprint"),
+            "document_type": self._document_type,
+            "command_count": len(self._command_history),
+            "commands": list(self._command_history),
+        }
+        target.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+                          encoding="utf-8")
+        return {"ok": True, "path": str(target), "command_count": len(self._command_history)}
 
     # -- helpers -----------------------------------------------------------
     def _run_document(self, handler: Callable[[Dict[str, Any]], Any],

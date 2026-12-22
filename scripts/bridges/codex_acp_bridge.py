@@ -495,7 +495,7 @@ def _measure_backend_result(backend, backend_args, sc_path):
 
 
 def _measure_solidworks_result(backend_args, sc_path, timeout_s=240):
-    """Reopen the saved .sldprt in a fresh adapter session and measure it.
+    """Reopen the saved .sldprt/.sldasm in a fresh adapter session and measure it.
 
     The Codex run's MCP child owns the open document, so it is stopped first;
     this session opens the saved file, measures it and closes it again.  Any
@@ -650,7 +650,7 @@ def _scan_saved_artifacts(output_dir, since_epoch, seed_paths=None):
             }
     out_dir = Path(output_dir)
     if out_dir.exists():
-        for ext in ("*.sc", "*.step"):
+        for ext in ("*.sc", "*.sldprt", "*.sldasm", "*.step"):
             for p in out_dir.glob(ext):
                 if p.name.startswith("latest_model."):
                     continue
@@ -772,7 +772,9 @@ def build_with_codex_acp(
     backend_name = str(backend or "solidcraft").strip().lower() or "solidcraft"
     is_solidworks = backend_name == "solidworks"
     product_name = "SolidWorks" if is_solidworks else "SolidCraft"
-    native_suffix = ".sldprt" if is_solidworks else ".sc"
+    requested_suffix = Path(sc_path).suffix.lower() if sc_path else ""
+    native_suffix = (requested_suffix if requested_suffix in (".sldasm", ".sldprt")
+                     else ".sldprt") if is_solidworks else ".sc"
     verify_phase = _env_flag("CODEX_VERIFY_PHASE", "1") if verify_phase is None else bool(verify_phase)
     skill_files = (
         ("scripts/solidworks_SKILL.md", "scripts/solidworks_reference.md")  # still at scripts/ root
@@ -830,7 +832,7 @@ def build_with_codex_acp(
     output_dir = Path(sc_path).parent if sc_path else job_dir
     prev_completed = list((prev_checkpoint or {}).get("completed_outputs") or [])
     prev_usage = (prev_checkpoint or {}).get("cumulative_usage") or {}
-    partial_sc_path = job_dir / "partial.sc"
+    partial_sc_path = job_dir / (f"partial{native_suffix}" if is_solidworks else "partial.sc")
     run_started_at = time.time()
     checkpoint_state = {
         "job_id": job_dir.name,
@@ -1085,7 +1087,7 @@ def build_with_codex_acp(
             "Required Workflow:\n"
             f"1. Read `{evidence_path}` before modeling. Do not infer the part identity from a filename. Use the dimension tokens, resolved references, notes, and crops in that manifest. Inspect ONLY `{job_dir}` for this job's evidence, crops, and history — do NOT browse or reuse artifacts from other folders under `output/jobs/`.\n"
             f"2. Read `{skill_files[0]}` and `{skill_files[1]}` (or call `{server_name}` `skill_reference`) so every command, plane, axis, and coordinate convention is exact.\n"
-            f"3. Call `{server_name}` `new_design` with {{}} to clear the canvas.\n"
+            f"3. Call `{server_name}` `new_design` with {{}} for a part, or {{\"type\": \"assembly\"}} when the evidence describes an assembly, to clear the canvas.\n"
             "4. Carefully read EVERY view (top, front, side, sections A-A/B-B, detail views, notes, units) across ALL attached files. Use the high-resolution crops for any small or ambiguous callout. If a referenced external drawing is missing and User Notes do NOT confirm proceeding, stop and report review_required instead of guessing; if User Notes confirm proceeding (e.g. `[Confirmation]`), model using the attached sheets and sound engineering judgment without stopping.\n"
             "4b. Tabulated drawings: if the drawing contains a dimension/configuration table with multiple part numbers (e.g. P/N rows) and the user prompt does NOT restrict to one specific part number, do NOT stop to ask for part-number selection. Build each distinct dimensional configuration one by one (reuse the parameterized design via `set_parameter` when topology is shared, or `new_design` if topology changes; if two P/N rows have identical dimensions and differ only in material/compound/marking, do not rebuild from scratch), verify with `measure {}`, and save/export each unique geometry inside `{job_dir}/<PART_NUMBER>{native_suffix}` and `{job_dir}/<PART_NUMBER>.step`. Finish by leaving the first/base part number saved/exported to the primary paths below so the studio export buttons and validation inspect it.\n"
             f"4d. Job isolation: ONLY read and write artifacts for this run inside `{job_dir}`. Do NOT inspect, validate, or reuse pre-existing `{native_suffix}`/`.step` files in `output/` or other job folders.\n"
@@ -1192,6 +1194,7 @@ def build_with_codex_acp(
                 return True
             generic = (
                 "no .sldprt/.step artifact was produced",
+                "no .sldasm/.step artifact was produced",
                 "no .sc/.step artifact was produced",
                 "model saved but not verified",
                 "output verification incomplete",
