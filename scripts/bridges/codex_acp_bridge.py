@@ -38,7 +38,7 @@ except Exception:
     fitz = None
     np = None
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 
 PathLike = Any  # kept broad for JSON-serializable path strings

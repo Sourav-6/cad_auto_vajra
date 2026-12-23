@@ -18,6 +18,7 @@ import os
 import queue
 import re
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -26,7 +27,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
@@ -962,6 +963,13 @@ def _initial_user_message(cfg: Dict[str, Any], prompt: str, ctx: Dict[str, Any],
 # API build
 # ---------------------------------------------------------------------------
 
+def _scrub_secret(text: Any, secret: str = "") -> str:
+    msg = str(text if text is not None else "")
+    if secret and len(secret) >= 4:
+        msg = msg.replace(secret, "[REDACTED]")
+    return msg
+
+
 def build_with_api(
     file_path=None,
     file_paths=None,
@@ -982,9 +990,30 @@ def build_with_api(
     resume_job_dir=None,
     backend: str = "",
     verify_phase: Optional[bool] = None,
+    api_config_override: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Build a part by driving SolidCraft MCP with an OpenAI-compatible model."""
     cfg = get_api_config(api_model)
+    if isinstance(api_config_override, dict):
+        for key in ("base_url", "api_key", "model", "chat_path", "key_header", "key_prefix", "include_images"):
+            val = api_config_override.get(key)
+            if val is None:
+                continue
+            if key == "base_url":
+                s = str(val).strip().rstrip("/")
+                if s:
+                    cfg["base_url"] = s
+            elif key == "chat_path":
+                s = str(val).strip()
+                if s:
+                    cfg["chat_path"] = s if s.startswith("/") else "/" + s
+            elif key in ("api_key", "model", "key_header", "key_prefix"):
+                s = str(val).strip() if key != "key_prefix" else str(val)
+                if s or key == "key_prefix":
+                    cfg[key] = s
+            elif key == "include_images":
+                cfg["include_images"] = bool(val)
+    secret_key = str(cfg.get("api_key") or "")
     if timeout_s is not None:
         cfg["timeout_s"] = int(timeout_s)
     if idle_timeout_s is not None:
@@ -997,7 +1026,13 @@ def build_with_api(
     def emit(event_type: str, data: Dict[str, Any]) -> None:
         if on_event:
             try:
-                on_event(event_type, data)
+                safe_data = data
+                if secret_key and isinstance(data, dict):
+                    safe_data = {
+                        k: (_scrub_secret(v, secret_key) if isinstance(v, str) else v)
+                        for k, v in data.items()
+                    }
+                on_event(event_type, safe_data)
             except Exception:
                 pass
 
@@ -1008,10 +1043,17 @@ def build_with_api(
     capabilities_manifest: Dict[str, Any] = {}
     solidcraft_args = list(solidcraft_args or [])
     if not solidcraft_args:
-        cli_path = r"C:\Program Files\SolidCraft\solidcraft-cli.exe"
-        if not os.path.exists(cli_path):
-            cli_path = "solidcraft-cli"
-        solidcraft_args = [cli_path, "mcp", "--headless", "--allow-any-path"]
+        if backend_name == "solidworks":
+            solidcraft_args = [
+                sys.executable,
+                str(SCRIPTS_DIR / "solidworks" / "solidworks_mcp_server.py"),
+                "--stdio",
+            ]
+        else:
+            cli_path = r"C:\Program Files\SolidCraft\solidcraft-cli.exe"
+            if not os.path.exists(cli_path):
+                cli_path = "solidcraft-cli"
+            solidcraft_args = [cli_path, "mcp", "--headless", "--allow-any-path"]
 
     resolved_paths: List[Path] = []
     for candidate in list(file_paths or []) + ([file_path] if file_path else []):

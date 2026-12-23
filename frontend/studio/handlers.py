@@ -15,7 +15,7 @@ from http.server import HTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 from socketserver import ThreadingMixIn
 
-from . import analytics_pdf, build_runner, builds, config, history, kernels, preview, sessions
+from . import agent_api, analytics_pdf, build_runner, builds, config, history, kernels, preview, sessions
 
 
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
@@ -53,6 +53,9 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         super().end_headers()
 
     def do_OPTIONS(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if agent_api.dispatch(self, 'OPTIONS', parsed):
+            return
         self.send_response(200)
         self.send_header('Access-Control-Allow-Origin', '*')
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
@@ -61,6 +64,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
+        if agent_api.dispatch(self, 'GET', parsed):
+            return
         path = parsed.path
 
         if path == '/api/status':
@@ -108,10 +113,29 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             else:
                 self.send_error(404, 'index.html not found')
         else:
+            # Never expose backend Python modules, bytecode, or dotfiles via static fallback.
+            lower_path = path.lower()
+            parts = [p for p in lower_path.split('/') if p]
+            if (
+                lower_path.endswith(('.py', '.pyc', '.pyo'))
+                or '__pycache__' in parts
+                or any(p == '.env' or p.startswith('.env.') for p in parts)
+                or (parts and parts[0] == 'studio')
+            ):
+                self.send_error(404, 'File not found')
+                return
             super().do_GET()
+
+    def do_DELETE(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if agent_api.dispatch(self, 'DELETE', parsed):
+            return
+        self.send_error(404, 'API endpoint not found')
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
+        if agent_api.dispatch(self, 'POST', parsed):
+            return
         path = parsed.path
 
         if path == '/api/build':
@@ -164,12 +188,13 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             self.send_error(404, f'File {rel_name} not found in output')
             return
         self.send_response(200)
+        safe_dl = re.sub(r'[^A-Za-z0-9._-]+', '_', Path(rel_name).name).strip('._') or 'artifact'
         if rel_name.endswith(('.step', '.stp')):
             self.send_header('Content-Type', 'application/step')
-            self.send_header('Content-Disposition', f'attachment; filename="{rel_name}"')
+            self.send_header('Content-Disposition', f'attachment; filename="{safe_dl}"')
         elif rel_name.endswith(('.sc', '.sldprt', '.sldasm')):
             self.send_header('Content-Type', 'application/octet-stream')
-            self.send_header('Content-Disposition', f'attachment; filename="{rel_name}"')
+            self.send_header('Content-Disposition', f'attachment; filename="{safe_dl}"')
         elif rel_name.lower().endswith('.png'):
             self.send_header('Content-Type', 'image/png')
         elif rel_name.lower().endswith(('.jpg', '.jpeg')):
@@ -198,14 +223,20 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             self.send_error(404, 'Uploaded file not found')
             return
         self.send_response(200)
-        if rel_name.lower().endswith(('.png', '.jpg', '.jpeg')):
+        lower_rel = rel_name.lower()
+        if lower_rel.endswith('.png'):
             self.send_header('Content-Type', 'image/png')
-        elif rel_name.lower().endswith('.pdf'):
+        elif lower_rel.endswith(('.jpg', '.jpeg')):
+            self.send_header('Content-Type', 'image/jpeg')
+        elif lower_rel.endswith('.pdf'):
             self.send_header('Content-Type', 'application/pdf')
-        elif rel_name.lower().endswith('.svg'):
+        elif lower_rel.endswith('.svg'):
+            safe_svg = re.sub(r'[^A-Za-z0-9._-]+', '_', Path(rel_name).name).strip('._') or 'image.svg'
             self.send_header('Content-Type', 'image/svg+xml')
+            self.send_header('Content-Disposition', f'attachment; filename="{safe_svg}"')
         else:
             self.send_header('Content-Type', 'application/octet-stream')
+        self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Content-Length', str(target_file.stat().st_size))
         self.send_header('Access-Control-Allow-Origin', '*')
         self.end_headers()

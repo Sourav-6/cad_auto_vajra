@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import urllib.parse
 import uuid
 from pathlib import Path
@@ -164,13 +165,17 @@ def analyze_drawing(query=""):
         if recent_files:
             filename = recent_files[0].name
 
-    target = uploads_dir / filename
+    target = (uploads_dir / filename).resolve()
+    if not target.is_relative_to(uploads_dir.resolve()):
+        return {'ok': False, 'error': 'Invalid filename'}
     if not target.exists() and job_dir is not None:
         resolved = sessions._resolve_drawing_path(filename, job_dir=job_dir)
         if resolved is not None:
             target = resolved
     if not target.exists():
-        target = workspace_dir / filename
+        ws_cand = (workspace_dir / filename).resolve()
+        if ws_cand.is_relative_to(workspace_dir.resolve()):
+            target = ws_cand
     if not target.exists():
         return {'ok': False, 'error': f'File not found: {filename}'}
 
