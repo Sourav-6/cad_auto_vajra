@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import builds, config, kernels, sessions
+from . import builds, config, history, kernels, sessions
 
 
 def _auto_detect_selected(selected_filenames, prompt, label):
@@ -201,6 +201,7 @@ def run_direct_build(req):
 
     try:
         t0 = time.time()
+        tracker = history.BuildHistoryTracker(engine=engine, model=model, kernel=kernel, prompt=prompt)
         if engine == 'api' and config.api_agent_bridge:
             api_status = config.api_agent_bridge.get_api_status()
             if not (api_status.get('available') or api_status.get('configured')):
@@ -208,12 +209,14 @@ def run_direct_build(req):
                 return 503, {'ok': False, 'status': 'error', 'error': err, 'api': api_status}
             if not model:
                 model = str(api_status.get('model') or '').strip()
+                tracker.model = model
             if not model:
                 return 400, {'ok': False, 'status': 'error', 'error': 'Select or type an API model before building.'}
             importlib.reload(config.api_agent_bridge)
             prep = _prepare_agent_job('api', selected_filenames, primary_filename, prompt, kernel, requested_session_dir, session_name)
             job_dir, sc_path, step_path = prep['job_dir'], prep['sc_path'], prep['step_path']
             sessions._write_session_meta(job_dir, engine=engine, backend=kernel, prompt=prompt)
+            tracker.set_job_dir(job_dir)
             args, is_live, _ = kernels.get_backend_args(kernel)
             res_api = config.api_agent_bridge.build_with_api(
                 file_paths=prep['drawing_paths'],
@@ -223,6 +226,7 @@ def run_direct_build(req):
                 solidcraft_args=args,
                 workspace_dir=workspace_dir,
                 job_dir=job_dir,
+                on_event=tracker.observe_event,
                 api_model=model,
                 reasoning_effort=reasoning,
                 fast_mode=fast_mode,
@@ -250,7 +254,7 @@ def run_direct_build(req):
                 else (f"Built {res_api.get('part_name')} via API engine ({elapsed}s)" if res_api.get('ok')
                       else f"Build requires review: {res_api.get('part_name')} ({elapsed}s)")
             )
-            return 200, {
+            payload = {
                 'ok': bool(res_api.get('ok')),
                 'resumable': bool(res_api.get('resumable')),
                 'job_id': str(res_api.get('job_id') or job_dir.name),
@@ -275,14 +279,18 @@ def run_direct_build(req):
                 'validation_url': sessions._output_url(res_api.get('validation_path')),
                 'elapsed_s': elapsed
             }
+            tracker.record_completion(payload)
+            return 200, payload
 
         if engine == 'codex' and config.codex_acp_bridge:
             importlib.reload(config.codex_acp_bridge)
             prep = _prepare_agent_job('codex', selected_filenames, primary_filename, prompt, kernel, requested_session_dir, session_name)
             job_dir, sc_path, step_path = prep['job_dir'], prep['sc_path'], prep['step_path']
             sessions._write_session_meta(job_dir, engine=engine, backend=kernel, prompt=prompt)
-            args, is_live, _ = kernels.get_backend_args(kernel)
             codex_model = model if model and model.startswith('gpt-') else 'gpt-6.2-astra'
+            tracker.model = codex_model
+            tracker.set_job_dir(job_dir)
+            args, is_live, _ = kernels.get_backend_args(kernel)
             res_codex = config.codex_acp_bridge.build_with_codex_acp(
                 file_paths=prep['drawing_paths'],
                 prompt=prompt,
@@ -291,6 +299,7 @@ def run_direct_build(req):
                 solidcraft_args=args,
                 workspace_dir=workspace_dir,
                 job_dir=job_dir,
+                on_event=tracker.observe_event,
                 codex_model=codex_model,
                 reasoning_effort=reasoning,
                 fast_mode=fast_mode,
@@ -318,7 +327,7 @@ def run_direct_build(req):
                 else (f"Built {res_codex.get('part_name')} via Codex ACP ({elapsed}s)" if res_codex.get('ok')
                       else f"Build requires review: {res_codex.get('part_name')} ({elapsed}s)")
             )
-            return 200, {
+            payload = {
                 'ok': bool(res_codex.get('ok')),
                 'resumable': bool(res_codex.get('resumable')),
                 'job_id': str(res_codex.get('job_id') or job_dir.name),
@@ -343,6 +352,8 @@ def run_direct_build(req):
                 'validation_url': sessions._output_url(res_codex.get('validation_path')),
                 'elapsed_s': elapsed
             }
+            tracker.record_completion(payload)
+            return 200, payload
 
         if config.cad_synthesizer:
             for mod_name in ('drawing_evidence', 'blueprint_analyzer'):
@@ -370,6 +381,7 @@ def run_direct_build(req):
             if session_name:
                 sessions._write_session_name(job_dir, session_name)
             sessions._write_session_meta(job_dir, engine=engine, backend=kernel, prompt=prompt)
+            tracker.set_job_dir(job_dir)
 
         all_cmds = [cmd for _, cmds in steps if cmds for cmd in cmds]
         args, is_live, _dest_desc = kernels.get_backend_args(kernel)
@@ -413,7 +425,7 @@ def run_direct_build(req):
                 updated_at=time.strftime('%Y-%m-%dT%H:%M:%S'),
             )
 
-        return 200, {
+        payload = {
             'ok': True,
             'job_id': job_dir.name if job_dir is not None else '',
             'part_name': part_title,
@@ -428,6 +440,8 @@ def run_direct_build(req):
             'sc_url': sessions._output_url(sc_path),
             'elapsed_s': elapsed
         }
+        tracker.record_completion(payload)
+        return 200, payload
     except Exception as e:
         if 'job_dir' in locals() and job_dir is not None:
             failed_meta = {'status': 'failed', 'engine': engine}
@@ -436,6 +450,8 @@ def run_direct_build(req):
             if 'steps' in locals():
                 failed_meta['features'] = len(steps)
             sessions._write_session_meta(job_dir, **failed_meta)
+            tracker.set_job_dir(job_dir)
+            tracker.record_completion({'ok': False, 'error': str(e), 'elapsed_s': round(time.time() - t0, 2)})
         return 200, {'ok': False, 'error': str(e)}
 
 
@@ -461,6 +477,19 @@ def run_stream_build(
 ):
     output_dir = sessions._output_dir()
     workspace_dir = sessions._workspace_dir()
+
+    tracker = history.BuildHistoryTracker(
+        engine=engine,
+        model=model,
+        kernel=kernel,
+        prompt=prompt,
+        resumed=bool(resume_job),
+    )
+    emit_raw = emit
+
+    def emit(event_type, data):
+        tracker.observe_event(event_type, data)
+        emit_raw(event_type, data)
 
     requested_session_dir = sessions._resolve_session_dir(session_id) if session_id else None
     if session_id and requested_session_dir is None:
@@ -533,6 +562,7 @@ def run_stream_build(
             sc_path, step_path = prep['sc_path'], prep['step_path']
             builds._set_build_job(build_id, job_dir.name)
             sessions._write_session_meta(job_dir, engine=engine, backend=kernel, status='running', prompt=prompt)
+            tracker.set_job_dir(job_dir)
             emit('started', {'build_id': build_id, 'engine': engine, 'backend': kernel, 'job_id': job_dir.name, 'resumed': bool(prep['resume_job_dir'])})
             emit('log', {'text': f'[{tag}] Target {backend_desc} ({len(prep["drawing_paths"])} input file(s))', 'level': 'muted'})
 
@@ -741,6 +771,7 @@ def run_stream_build(
         if session_name:
             sessions._write_session_name(job_dir, session_name)
         sessions._write_session_meta(job_dir, engine=engine, backend=kernel, status='running', prompt=prompt)
+        tracker.set_job_dir(job_dir)
 
     start_metrics = {'part_name': part_title, 'features': len(feature_steps), 'phase': 'modeling'}
     if job_dir is not None:

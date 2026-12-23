@@ -10,9 +10,9 @@ boundary.
 | Tool | Arguments | Notes |
 | --- | --- | --- |
 | `new_design` | `template?` | Harness-owned; not called by the model |
-| `open` | `path` | Harness-owned |
-| `save` | `path` | Writes `.sldprt`; harness-owned |
-| `export` | `path` | `.step`/`.stp` only in this scaffold; harness-owned |
+| `open` | `path` | Opens `.sldprt` or `.sldasm` (type inferred from suffix); harness-owned |
+| `save` | `path` | Writes a native document: `.sldprt` for parts, `.sldasm` for assemblies; harness-owned |
+| `export` | `path` | `.step`/`.stp` or a native copy (`.sldprt`/`.sldasm`); harness-owned |
 | `close_design` | – | Harness-owned |
 | `batch` | `commands`, `verbose?`, `rollback?` | All-or-nothing; rolls features back on failure |
 | `execute` | `command`, `params?` | One step, rolled back on failure |

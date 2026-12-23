@@ -53,6 +53,7 @@ SW_SEL_EDGES = 1
 SW_SEL_FACES = 2
 SW_CONSTRAINED_FULL = 3
 SW_DEFAULT_TEMPLATE_PART = 8
+SW_DEFAULT_TEMPLATE_ASSEMBLY = 9
 
 #: ``ModelDoc2.SketchAddConstraints`` relation flags, keyed by command wording.
 SW_CONSTRAINT_FLAGS = {
@@ -489,15 +490,57 @@ class SolidWorksSession:
         self._doc = SolidWorksDocument(self, doc)
         return self._doc
 
-    def open_part(self, path: os.PathLike[str] | str) -> "SolidWorksDocument":
+    def new_assembly(self, template: Optional[str] = None) -> "SolidWorksDocument":
+        """Create a new SolidWorks assembly document."""
+        self.connect()
+
+        def create() -> Any:
+            selected = template or os.environ.get("SOLIDWORKS_ASSEMBLY_TEMPLATE") or None
+            if not selected:
+                # Try default assembly template
+                try:
+                    selected = self._app.GetUserPreferenceStringValue(9)  # SW_DEFAULT_TEMPLATE_ASSEMBLY
+                except Exception:
+                    selected = None
+            if not selected:
+                # Fall back to searching common template paths
+                for candidate in (
+                    r"C:\ProgramData\SOLIDWORKS\SOLIDWORKS 2026\templates\Assembly.asmdot",
+                    r"C:\ProgramData\SOLIDWORKS\SOLIDWORKS 2026\templates\asm.asmdot",
+                ):
+                    if os.path.exists(candidate):
+                        selected = candidate
+                        break
+            if not selected:
+                raise SolidWorksUnavailable(
+                    "no assembly template is configured; set SOLIDWORKS_ASSEMBLY_TEMPLATE or "
+                    "make a default assembly template in SolidWorks"
+                )
+            doc = self._app.NewDocument(str(selected), 0, 0, 0)
+            if doc is None:
+                raise SolidWorksError(
+                    f"SolidWorks could not create an assembly from template {selected!r}"
+                )
+            return doc
+
+        doc = self.call(create)
+        self._doc = SolidWorksDocument(self, doc)
+        return self._doc
+
+    def open_document(self, path: os.PathLike[str] | str,
+                      doc_type: Optional[int] = None) -> "SolidWorksDocument":
+        """Open a native document, inferring part vs assembly from the suffix."""
         self.connect()
         target = str(Path(path))
+        if doc_type is None:
+            doc_type = (SW_DOC_ASSEMBLY if Path(target).suffix.lower() == ".sldasm"
+                        else SW_DOC_PART)
 
         def open_doc() -> Any:
             errors = []
             for name, args in (
-                ("OpenDoc6", (target, SW_DOC_PART, SW_OPEN_SILENT, "", 0, 0)),
-                ("OpenDoc", (target, SW_DOC_PART)),
+                ("OpenDoc6", (target, doc_type, SW_OPEN_SILENT, "", 0, 0)),
+                ("OpenDoc", (target, doc_type)),
             ):
                 fn = getattr(self._app, name, None)
                 if not callable(fn):
@@ -514,6 +557,10 @@ class SolidWorksSession:
 
         self._doc = SolidWorksDocument(self, self.call(open_doc))
         return self._doc
+
+    def open_part(self, path: os.PathLike[str] | str) -> "SolidWorksDocument":
+        """Open a `.sldprt` document (kept for existing callers)."""
+        return self.open_document(path, SW_DOC_PART)
 
     def close_document(self) -> None:
         """Close the adapter-owned document without saving it."""
@@ -738,7 +785,14 @@ class SolidWorksDocument:
         an integer. Try both rather than letting one version's convention
         break the adapter.
         """
-        for callout in (None, 0):
+        callouts = (None, 0)
+        try:
+            import win32com.client
+            callouts = (None, 0, win32com.client.VARIANT(
+                win32com.client.pythoncom.VT_DISPATCH, None))
+        except Exception:
+            pass
+        for callout in callouts:
             try:
                 if self.ext.SelectByID2(name, type_name, x, y, z, bool(append),
                                         int(mark), callout, int(option)):
@@ -790,6 +844,7 @@ class SolidWorksDocument:
         raise SolidWorksError("SolidWorks SaveAs failed: " + " | ".join(errors))
 
     def save(self, path: os.PathLike[str] | str) -> str:
+        """Save the open document natively (`.sldprt` part or `.sldasm` assembly)."""
         target = str(Path(path))
         Path(target).parent.mkdir(parents=True, exist_ok=True)
         result = self._save_as(target, SW_SAVE_SILENT)
@@ -805,6 +860,7 @@ class SolidWorksDocument:
         return target
 
     def export(self, path: os.PathLike[str] | str) -> str:
+        """Export as STEP (`.step`/`.stp`) or a native copy (`.sldprt`/`.sldasm`)."""
         target = str(Path(path))
         Path(target).parent.mkdir(parents=True, exist_ok=True)
         result = self._save_as(target, SW_SAVE_SILENT | SW_SAVE_COPY)
@@ -813,6 +869,46 @@ class SolidWorksDocument:
             if not Path(target).exists():
                 raise SolidWorksError(f"SolidWorks could not export {target!r}: {result!r}")
         return target
+
+    def save_as_png(self, path: os.PathLike[str] | str) -> str:
+        """Save the current view as a PNG image via SaveAs."""
+        target = str(Path(path))
+        Path(target).parent.mkdir(parents=True, exist_ok=True)
+        try:
+            result = self.doc.SaveAs(target)
+        except Exception as exc:
+            raise SolidWorksError(f"SolidWorks could not save screenshot {target!r}: {exc}") from exc
+        if not Path(target).exists() or Path(target).stat().st_size == 0:
+            raise SolidWorksError(f"SolidWorks did not produce a screenshot at {target!r}")
+        return target
+
+    def add_component(self, path: str, config: str = "Default",
+                      x_mm: float = 0.0, y_mm: float = 0.0,
+                      z_mm: float = 0.0) -> str:
+        """Add a component from a part file to the assembly."""
+        target = str(Path(path))
+        comp = None
+        # Prefer AddComponent5 (config-aware) when available, fall back to AddComponent4.
+        add5 = getattr(self.doc, "AddComponent5", None)
+        if add5 is not None:
+            try:
+                comp = add5(target, 0, "", False, config,
+                            mm_to_m(x_mm), mm_to_m(y_mm), mm_to_m(z_mm))
+            except Exception:
+                comp = None
+        if comp is None:
+            try:
+                comp = self.doc.AddComponent4(target, config, mm_to_m(x_mm), mm_to_m(y_mm),
+                                             mm_to_m(z_mm))
+            except Exception as exc:
+                raise SolidWorksError(f"SolidWorks could not add component {target!r}: {exc}") from exc
+        if comp is None:
+            raise SolidWorksError(f"SolidWorks could not add component {target!r}")
+        try:
+            name = str(getattr(comp, "Name", "") or "")
+        except Exception:
+            name = ""
+        return name or Path(target).stem
 
     # -- reference planes and sketches ------------------------------------
     def _base_plane_feature(self, plane: str) -> Any:
@@ -3443,6 +3539,521 @@ class SolidWorksDocument:
             "distance_mm": float(distance_mm),
         }
 
+    def surface_extrude(
+        self,
+        distance_mm: float,
+        direction: str = "positive",
+        name: str = "Surface-Extrude",
+    ) -> Dict[str, Any]:
+        """Extrude the last sketch into a (surface) body.
+
+        Creates a sheet body using SolidWorks' reference-surface extrude.
+        The sketch must be finished before calling.
+        """
+        self._select_last_sketch()
+        direction = str(direction or "positive").lower()
+        if direction not in {"positive", "negative"}:
+            raise UnsupportedGeometry(f"surface extrude direction {direction!r} is not supported")
+        if float(distance_mm) <= 0:
+            raise SolidWorksError("surface extrude distance must be greater than zero")
+        depth = mm_to_m(float(distance_mm))
+        flip = direction == "negative"
+        # Early-bound via InvokeTypes-coerced call: Sd=True single direction.
+        fm = self.fm
+        feature = None
+        try:
+            feature = fm.FeatureExtruRefSurface(
+                True, flip, False, 0, 0, depth, 0.0,
+                False, False, False, False, 0.0, 0.0,
+                False, False, False, False, False, False,
+                False, False,
+            )
+        except Exception as exc:
+            # fm may be late-bound; fall back to attribute access.
+            try:
+                feature = self.fm.FeatureExtruRefSurface(
+                    True, flip, False, 0, 0, depth, 0.0,
+                    False, False, False, False, 0.0, 0.0,
+                    False, False, False, False, False, False,
+                    False, False,
+                )
+            except Exception as exc2:
+                raise SolidWorksError(f"SolidWorks could not create the surface extrude: {exc2}") from exc2
+        # The method often returns None even on success; recover the feature.
+        if feature is None:
+            try:
+                feature = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feature = None
+        if feature is None or str(getattr(feature, "Name", "") or "").lower().startswith("sketch"):
+            # Verify a new feature actually appeared.
+            raise SolidWorksError(
+                "SolidWorks could not create the surface extrude; "
+                "check that the sketch forms a closed profile"
+            )
+        try:
+            feature.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "distance_mm": float(distance_mm), "direction": direction}
+
+    def surface_revolve(
+        self,
+        angle_deg: float = 360.0,
+        name: str = "Surface-Revolve",
+    ) -> Dict[str, Any]:
+        """Revolve the last sketch into a (surface) body.
+
+        The sketch should contain a centerline to serve as the revolution axis.
+        """
+        self._select_last_sketch()
+        if float(angle_deg) <= 0 or float(angle_deg) > 360.0:
+            raise SolidWorksError("revolve angle must be between 0 and 360 degrees")
+        import math
+        radians = math.radians(float(angle_deg))
+        fm = self.fm
+        feature = None
+        try:
+            feature = fm.InsertRevolvedRefSurface(radians, False, radians, 0)
+        except Exception as exc:
+            try:
+                feature = self.fm.InsertRevolvedRefSurface(radians, False, radians, 0)
+            except Exception as exc2:
+                raise SolidWorksError(f"SolidWorks could not create the surface revolve: {exc2}") from exc2
+        if feature is None:
+            try:
+                feature = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feature = None
+        if feature is None or str(getattr(feature, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError(
+                "SolidWorks could not create the surface revolve; "
+                "check that the sketch forms a closed profile with a centerline"
+            )
+        try:
+            feature.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "angle_deg": float(angle_deg)}
+
+    def surface_patch(self, resolution: float = 0.01,
+                      name: str = "Surface-Patch") -> Dict[str, Any]:
+        """Create a filled (planar) surface from the last sketch loop (best-effort).
+
+        The sketch must be a closed loop. Uses InsertFillSurface.
+        """
+        self._select_last_sketch()
+        fn = getattr(self.fm, "InsertFillSurface", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks filled surface is not available on this build "
+                "(InsertFillSurface missing)"
+            )
+        feat = None
+        try:
+            feat = fn(float(resolution))
+        except Exception:
+            feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError(
+                "SolidWorks could not create the filled surface; "
+                "check that the sketch forms a closed loop"
+            )
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "resolution": float(resolution)}
+
+    def surface_untrim(self, face_untrim_type: int = 0, edge_untrim_type: int = 0,
+                       distance_mm: float = 0.0, merge: bool = True,
+                       name: str = "Surface-Untrim") -> Dict[str, Any]:
+        """Untrim a surface (best-effort COM call: InsertUntrimSurface)."""
+        self._select_last_sketch() if False else None
+        fn = getattr(self.fm, "InsertUntrimSurface", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks untrim surface is not available on this build "
+                "(InsertUntrimSurface missing)"
+            )
+        feat = None
+        try:
+            feat = fn(int(face_untrim_type), int(edge_untrim_type),
+                      mm_to_m(float(distance_mm)), bool(merge))
+        except Exception:
+            feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError("SolidWorks could not create the untrim surface")
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name)}
+
+    def surface_ruled(self, edge: Any, length_mm: float = 10.0, ruled_type: int = 0,
+                      flip_pull: bool = False, flip_dir: bool = False,
+                      trim_and_sew: bool = False, angle_deg: float = 0.0,
+                      x: float = 0.0, y: float = 0.0, z: float = 0.0,
+                      name: str = "Surface-Ruled") -> Dict[str, Any]:
+        """Create a ruled surface from an edge (best-effort COM call)."""
+        self.clear_selection()
+        try:
+            if isinstance(edge, str):
+                self.ext.SelectByID2(str(edge), "EDGE", 0, 0, 0, False, 0, None, 0)
+            else:
+                raise SolidWorksError(f"unsupported ruled-surface edge type: {type(edge).__name__}")
+        except Exception as exc:
+            raise SolidWorksError(f"cannot select edge for ruled surface: {exc}") from exc
+        import math
+        fn = getattr(self.fm, "InsertRuledSurfaceFromEdge", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks ruled surface is not available on this build "
+                "(InsertRuledSurfaceFromEdge missing)"
+            )
+        feat = None
+        try:
+            feat = fn(int(ruled_type), mm_to_m(float(length_mm)), bool(flip_pull),
+                      bool(flip_dir), bool(trim_and_sew), float(angle_deg),
+                      False, float(x), float(y), float(z))
+        except Exception:
+            feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError("SolidWorks could not create the ruled surface")
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "length_mm": float(length_mm)}
+
+    def surface_sweep(self, profile_sketch: str, path: Any, name: str = "Surface-Sweep") -> Dict[str, Any]:
+        """Sweep a profile sketch into a surface (best-effort COM call)."""
+        self.clear_selection()
+        try:
+            self._select_feature_by_name(str(profile_sketch), False, 0, "SKETCH")
+        except Exception:
+            raise SolidWorksError(f"cannot select profile sketch {profile_sketch!r}")
+        try:
+            if isinstance(path, str):
+                self.ext.SelectByID2(str(path), "SKETCH", 0, 0, 0, True, 2, None, 0)
+            else:
+                raise SolidWorksError(f"unsupported sweep path type: {type(path).__name__}")
+        except Exception as exc:
+            raise SolidWorksError(f"cannot select sweep path: {exc}") from exc
+        fn = getattr(self.fm, "InsertSweepSurface", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks sweep surface is not available on this build "
+                "(InsertSweepSurface missing)"
+            )
+        feat = None
+        try:
+            feat = fn(False, 0, False, False, 0, 0, False)
+        except Exception:
+            feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError("SolidWorks could not create the sweep surface")
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "profile": str(profile_sketch)}
+
+    def surface_flatten(self, accuracy_factor: float = 1.0,
+                        name: str = "Surface-Flatten") -> Dict[str, Any]:
+        """Flatten a surface (best-effort COM call: InsertFlattenSurface)."""
+        fn = getattr(self.fm, "InsertFlattenSurface", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks flatten surface is not available on this build "
+                "(InsertFlattenSurface missing)"
+            )
+        feat = None
+        try:
+            feat = fn(float(accuracy_factor))
+        except Exception:
+            feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError("SolidWorks could not create the flatten surface")
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "accuracy_factor": float(accuracy_factor)}
+
+    def surface_trim(self, mutual: bool = True, split_system: bool = True,
+                     split_linear: bool = False, remove_picked: bool = False,
+                     sew: bool = True, name: str = "Surface-Trim") -> Dict[str, Any]:
+        """Trim surfaces (best-effort COM call: PreTrimSurface + PostTrimSurface)."""
+        pre = getattr(self.fm, "PreTrimSurface", None)
+        post = getattr(self.fm, "PostTrimSurface", None)
+        if pre is None or post is None:
+            raise UnsupportedGeometry(
+                "SolidWorks trim surface is not available on this build "
+                "(PreTrimSurface/PostTrimSurface missing)"
+            )
+        try:
+            pre(bool(mutual), bool(split_system), bool(split_linear), bool(remove_picked))
+        except Exception as exc:
+            raise SolidWorksError(f"PreTrimSurface failed: {exc}") from exc
+        try:
+            post(bool(sew))
+        except Exception as exc:
+            raise SolidWorksError(f"PostTrimSurface failed: {exc}") from exc
+        feat = None
+        try:
+            feat = self.doc.FeatureByPositionReverse(0)
+        except Exception:
+            feat = None
+        if feat is not None:
+            try:
+                feat.Name = name
+            except Exception:
+                pass
+            self._features.append(str(name))
+        return {"feature": str(name)}
+
+    def surface_offset(self, thickness_mm: float, reverse: bool = False,
+                       name: str = "Surface-Offset") -> Dict[str, Any]:
+        """Offset a surface (best-effort COM call: IModelDoc2.InsertOffsetSurface)."""
+        fn = getattr(self.doc, "InsertOffsetSurface", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks offset surface is not available on this build "
+                "(InsertOffsetSurface missing)"
+            )
+        feat = None
+        try:
+            feat = fn(mm_to_m(float(thickness_mm)), bool(reverse))
+        except Exception:
+            feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError("SolidWorks could not create the offset surface")
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "thickness_mm": float(thickness_mm)}
+
+    def surface_extend(self, extend_linear: bool = True, end_condition: int = 0,
+                       distance_mm: float = 0.0,
+                       name: str = "Surface-Extend") -> Dict[str, Any]:
+        """Extend a surface (best-effort COM call: IModelDoc2.InsertExtendSurface)."""
+        fn = getattr(self.doc, "InsertExtendSurface", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks extend surface is not available on this build "
+                "(InsertExtendSurface missing)"
+            )
+        feat = None
+        try:
+            feat = fn(bool(extend_linear), int(end_condition), mm_to_m(float(distance_mm)))
+        except Exception:
+            feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError("SolidWorks could not create the extend surface")
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name)}
+
+    def replace_face(self, name: str = "ReplaceFace") -> Dict[str, Any]:
+        """Replace a face (best-effort COM call: IModelDoc2.InsertFeatureReplaceFace)."""
+        fn = getattr(self.doc, "InsertFeatureReplaceFace", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks replace face is not available on this build "
+                "(InsertFeatureReplaceFace missing)"
+            )
+        feat = None
+        try:
+            feat = fn()
+        except Exception:
+            feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError("SolidWorks could not replace the face")
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name)}
+
+    def surface_stitch(self, name: str = "Surface-Stitch") -> Dict[str, Any]:
+        """Stitch/knit surfaces into a solid (best-effort COM call: IModelDoc2.InsertSewRefSurface)."""
+        fn = getattr(self.doc, "InsertSewRefSurface", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks stitch surface is not available on this build "
+                "(InsertSewRefSurface missing)"
+            )
+        feat = None
+        try:
+            feat = fn()
+        except Exception:
+            feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError("SolidWorks could not stitch the surfaces")
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name)}
+
+    def thicken(self, thickness_mm: float, direction: int = 0, face_index: int = 0,
+                fill_volume: bool = False, name: str = "Thicken") -> Dict[str, Any]:
+        """Thicken a surface into a solid (best-effort: tries IModelDoc2 + FeatureManager methods)."""
+        thickness = mm_to_m(float(thickness_mm))
+        doc_fn = getattr(self.doc, "FeatureBossThicken2", None) or getattr(self.doc, "FeatureBossThicken", None)
+        fm_fn = getattr(self.fm, "FeatureBossThicken", None)
+        feat = None
+        # Try IModelDoc2 (simpler signature) first.
+        if doc_fn is not None:
+            try:
+                if "2" in getattr(doc_fn, "__name__", ""):
+                    feat = doc_fn(thickness, int(direction), int(face_index), bool(fill_volume))
+                else:
+                    feat = doc_fn(thickness, int(direction), int(face_index))
+            except Exception:
+                feat = None
+        # Fall back to FeatureManager.
+        if feat is None and fm_fn is not None:
+            try:
+                feat = fm_fn(thickness, int(direction), int(face_index),
+                             bool(fill_volume), True, False, True)
+            except Exception:
+                feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError("SolidWorks could not thicken the surface")
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name), "thickness_mm": float(thickness_mm)}
+
+    def surface_loft(self, closed: bool = False, keep_tangency: bool = True,
+                     force_non_rational: bool = False,
+                     name: str = "Surface-Loft") -> Dict[str, Any]:
+        """Loft selected profiles into a surface (best-effort: IModelDoc2.InsertLoftRefSurface)."""
+        fn = getattr(self.doc, "InsertLoftRefSurface2", None) or getattr(self.doc, "InsertLoftRefSurface", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks loft surface is not available on this build "
+                "(InsertLoftRefSurface missing)"
+            )
+        feat = None
+        try:
+            if "2" in getattr(fn, "__name__", ""):
+                feat = fn(bool(closed), bool(keep_tangency), bool(force_non_rational),
+                          1.0, 0, 0)
+            else:
+                feat = fn(bool(closed), bool(keep_tangency), bool(force_non_rational))
+        except Exception:
+            feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError("SolidWorks could not create the loft surface")
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name)}
+
+    def surface_cut(self, flip: bool = False, keep_piece_index: int = 0,
+                    name: str = "Surface-Cut") -> Dict[str, Any]:
+        """Cut a surface with another surface (best-effort: IModelDoc2.InsertCutSurface)."""
+        fn = getattr(self.doc, "InsertCutSurface", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks cut surface is not available on this build "
+                "(InsertCutSurface missing)"
+            )
+        feat = None
+        try:
+            feat = fn(bool(flip), int(keep_piece_index))
+        except Exception:
+            feat = None
+        if feat is None:
+            try:
+                feat = self.doc.FeatureByPositionReverse(0)
+            except Exception:
+                feat = None
+        if feat is None or str(getattr(feat, "Name", "") or "").lower().startswith("sketch"):
+            raise SolidWorksError("SolidWorks could not cut the surface")
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {"feature": str(name)}
+
     def hole(self, plane: str, offset_mm: float, points: Sequence[Sequence[float]],
              diameter_mm: float, hole_type: str = "simple",
              depth_mm: Optional[float] = None, through_all: bool = False,
@@ -4308,6 +4919,104 @@ class SolidWorksDocument:
             "draft_angle_deg": float(draft_angle_deg),
         }
 
+    def emboss(self, sketch: str, target_face: Any, thickness_mm: float = 0.0,
+               emboss_type: str = "emboss", reverse: bool = False,
+               method: int = 0, mesh_factor: float = 1.0,
+               name: str = "Emboss") -> Dict[str, Any]:
+        """Wrap/emboss a sketch contour onto a target face (best-effort COM call).
+
+        *sketch* is a finished sketch name; *target_face* is a face id/name.
+        """
+        self._select_last_sketch()
+        self.clear_selection()
+        try:
+            self._select_feature_by_name(str(sketch), False, 0, "SKETCH")
+        except Exception:
+            raise SolidWorksError(f"cannot select emboss sketch {sketch!r}")
+        try:
+            if isinstance(target_face, str):
+                self.ext.SelectByID2(str(target_face), "FACE", 0, 0, 0, True, 2, None, 0)
+            else:
+                raise SolidWorksError(f"unsupported emboss target face type: {type(target_face).__name__}")
+        except Exception as exc:
+            raise SolidWorksError(f"cannot select emboss target face: {exc}") from exc
+        thickness = float(thickness_mm)
+        emboss_type = str(emboss_type or "emboss").lower()
+        if emboss_type not in {"emboss", "deboss"}:
+            raise UnsupportedGeometry(f"emboss type {emboss_type!r} is not supported")
+        type_flag = 0 if emboss_type == "emboss" else 1
+        fn = getattr(self.fm, "InsertWrapFeature2", None)
+        if fn is None:
+            fn = getattr(self.fm, "InsertWrapFeature", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks wrap/emboss feature is not available on this build "
+                "(InsertWrapFeature2 missing)"
+            )
+        feat = None
+        try:
+            if fn.__name__ == "InsertWrapFeature2":
+                feat = fn(type_flag, mm_to_m(thickness), bool(reverse),
+                          int(method), float(mesh_factor))
+            else:
+                feat = fn(type_flag, mm_to_m(thickness), bool(reverse))
+        except Exception:
+            feat = None
+        if feat is None:
+            raise SolidWorksError(
+                "SolidWorks could not create the emboss/wrap feature"
+            )
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {
+            "feature": str(name),
+            "sketch": str(sketch),
+            "thickness_mm": float(thickness),
+            "type": emboss_type,
+        }
+
+    def delete_face(self, face: Any, refill: bool = True,
+                    name: str = "DeleteFace") -> Dict[str, Any]:
+        """Delete a face (best-effort COM call: EditDeleteFace).
+
+        *face* is a face id or name.
+        """
+        self.clear_selection()
+        try:
+            if isinstance(face, str):
+                self.ext.SelectByID2(str(face), "FACE", 0, 0, 0, False, 0, None, 0)
+            else:
+                raise SolidWorksError(f"unsupported delete-face target type: {type(face).__name__}")
+        except Exception as exc:
+            raise SolidWorksError(f"cannot select face for delete: {exc}") from exc
+        fn = getattr(self.fm, "EditDeleteFace", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks delete-face is not available on this build "
+                "(EditDeleteFace missing)"
+            )
+        feat = None
+        try:
+            feat = fn(bool(refill))
+        except Exception:
+            feat = None
+        if feat is None:
+            raise SolidWorksError(
+                "SolidWorks could not delete the face"
+            )
+        try:
+            feat.Name = name
+        except Exception:
+            pass
+        self._features.append(str(name))
+        return {
+            "feature": str(name),
+            "refill": bool(refill),
+        }
+
     # -- verification ------------------------------------------------------
     def _solid_bodies(self) -> List[Any]:
         try:
@@ -4337,8 +5046,21 @@ class SolidWorksDocument:
     def _body_area(body: Any) -> Optional[float]:
         try:
             total = 0.0
-            for face in body.GetFaces() or ():
-                total += float(face.GetArea())
+            faces = _safe_get(body, "GetFaces", None)
+            if faces is None:
+                try:
+                    faces = body.GetFaces()
+                except Exception:
+                    faces = None
+            for face in (faces or ()):
+                area = _safe_get(face, "GetArea", None)
+                if area is None:
+                    try:
+                        area = face.GetArea()
+                    except Exception:
+                        area = None
+                if area is not None:
+                    total += float(area)
             return total * M2_TO_MM2
         except Exception:
             return None
@@ -4591,6 +5313,32 @@ class SolidWorksDocument:
                 raise SolidWorksError(f"rollback could not delete a feature: {exc}") from exc
         if self.feature_count() > max(0, int(count)):
             raise SolidWorksError("rollback did not reach the requested feature count")
+
+    def roll_to(self, feature: Any, location: int = 2) -> Dict[str, Any]:
+        """Roll the feature tree to a named feature (best-effort COM call: EditRollback).
+
+        *feature* is a feature name (str) or a feature object.
+        *location* selects the rollback target (default 2 = roll to feature).
+        """
+        feat_obj = feature
+        if isinstance(feature, str):
+            try:
+                feat_obj = self.doc.FeatureByName(str(feature))
+            except Exception as exc:
+                raise SolidWorksError(f"could not find feature {feature!r}: {exc}") from exc
+        if feat_obj is None:
+            raise SolidWorksError(f"feature {feature!r} not found")
+        fn = getattr(self.fm, "EditRollback", None)
+        if fn is None:
+            raise UnsupportedGeometry(
+                "SolidWorks timeline roll is not available on this build "
+                "(EditRollback missing)"
+            )
+        try:
+            fn(int(location), feat_obj)
+        except Exception as exc:
+            raise SolidWorksError(f"could not roll to feature: {exc}") from exc
+        return {"feature": str(feature), "location": int(location)}
 
 
 

@@ -5,6 +5,7 @@ import { appendLog, applyConsoleSearchFilter, applyTheme, clearConsoleSearch, co
 import { applyPreviewTransform, clearAllCommittedScales, closeStageContextMenu, commitCrispImageScale, copyLastStageCoords, getActiveTransformKey, getPaneState, hasVisibleViewportImage, hidePdfCrispTile, initStageInspectionTools, refresh3dPreview, resetActivePaneZoom, resetZoom, schedulePdfCrispRender, setViewportMode, startViewportLoop, syncWipeStatesIfNeeded, toggleLoupe, updateCoords, updateOnionOpacity, zoom, zoomAt, zoomToPreset } from './viewport.js';
 import { applyPreset, clearAllAttachments, clearFileSelection, clearPresetActive, handleFilesSelected, initDropzone, navSheet, renderAttachmentsTray, selectPreview } from './attachments.js';
 import { applyClarification, closeClarificationModal } from './clarification.js';
+import { copyHistoryEventText, downloadMeasurementAnalyticsPdf, fillSuggestedChatReply, initHistoryRail, loadSessionHistory, openClarificationModalFromChat, reuseHistoryResponse, scrollChatToLatest, setAnalyticsView, setHistoryFilter, setMeasurementTableCategory, setMeasurementTableSearch, submitChatComposer, toggleAnalyticsPanel, toggleHistoryRail, toggleRailWidthPreset } from './history_rail.js';
 import { applyKernelUiState, closeModelPicker, initModelPicker, loadApiOptions, loadCodexOptions, onCodexModelChanged, pingOpenCode, refreshStatus, setEngine, setKernel, setPace, switchAgentTab, toggleCodexParamsDrawer, toggleModelPicker, toggleSysStatusPopover, updateCodexParamsSummary } from './engines.js';
 import { approveReview, clearSessionSearch, initSessionSearch, loadSessions, startNewSession, toggleSessionHistory, toggleSessionSearch } from './sessions.js';
 import { copyChatGPTSystemPrompt, executeChatGPTCode, loadExampleChatGPTCode, stopBuild, triggerBuild, triggerBuildIfIdle } from './builds.js';
@@ -23,17 +24,22 @@ Object.assign(window, {
   closeClarificationModal,
   closeCommandPalette,
   closeStageContextMenu,
+  copyHistoryEventText,
   copyChatGPTSystemPrompt,
   copyLastStageCoords,
   copyMetricVolume,
+  downloadMeasurementAnalyticsPdf,
   executeChatGPTCode,
+  fillSuggestedChatReply,
   getActiveTransformKey,
   handleFilesSelected,
   loadApiOptions,
   loadCodexOptions,
   loadExampleChatGPTCode,
+  loadSessionHistory,
   navSheet,
   onCodexModelChanged,
+  openClarificationModalFromChat,
   openCommandPalette,
   openOutputDirectory,
   pingOpenCode,
@@ -41,21 +47,31 @@ Object.assign(window, {
   refreshStatus,
   resetActivePaneZoom,
   resetZoom,
+  reuseHistoryResponse,
+  scrollChatToLatest,
+  setAnalyticsView,
   setConsoleFilter,
   setEngine,
+  setHistoryFilter,
   setKernel,
+  setMeasurementTableCategory,
+  setMeasurementTableSearch,
   setPace,
   setVerifyPhase,
   setViewportMode,
   startNewSession,
   stopBuild,
+  submitChatComposer,
   switchAgentTab,
   switchInspectorTab,
+  toggleAnalyticsPanel,
   toggleCodexParamsDrawer,
   toggleConsoleCollapse,
   toggleConsoleSearch,
+  toggleHistoryRail,
   toggleLoupe,
   toggleModelPicker,
+  toggleRailWidthPreset,
   toggleSessionHistory,
   toggleSessionSearch,
   toggleSfx,
@@ -114,6 +130,7 @@ window.addEventListener('DOMContentLoaded', () => {
   };
   window.addEventListener('resize', handleViewportResize);
   refreshStatus();
+  initHistoryRail();
   loadSessions();
   const stage = document.getElementById('previewStage');
   if (stage && window.ResizeObserver) {

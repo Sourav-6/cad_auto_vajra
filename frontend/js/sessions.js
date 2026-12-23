@@ -345,6 +345,7 @@ export async function activateSession(id, options = {}) {
     setKernel(sessionKernel, kSeg, true);
   }
   updateBuildButtonForSession();
+  studioActions.refreshHistoryRail?.(id, { quiet: true });
   if (!state.activeBuildId) {
     syncClarificationForSession(session);
     syncPipelineFromSession(session);
@@ -585,6 +586,7 @@ export function finishLiveSession(jobId) {
   if (session) session.active = false;
   renderSessionBar();
   scheduleSessionRefresh(700);
+  studioActions.refreshHistoryRail?.(jobId || state.activeSessionId, { quiet: true });
 }
 
 export function markLiveSession(jobId, status, resumable) {
@@ -653,6 +655,7 @@ export function clearActiveSession() {
   toggleSessionHistory(false);
   resetMetrics();
   resetSessionWorkspace({ clearPrompt: true, clearClarification: true });
+  studioActions.clearHistoryRail?.();
   renderSessionBar();
 }
 
@@ -696,6 +699,7 @@ export async function startNewSession(options = {}) {
   resetMetrics();
   resetSessionWorkspace({ clearPrompt: true, clearClarification: true });
   renderSessionBar();
+  studioActions.refreshHistoryRail?.(session.id, { quiet: true });
   appendLog(`[SESSION] New session "${state.pendingSessionName}" created. Add a drawing or describe the part, then build.`, 'muted');
   const promptInput = document.getElementById('designPrompt');
   if (promptInput) promptInput.focus();
@@ -774,6 +778,7 @@ export async function approveReview() {
     appendLog('[REVIEW] Approved by user. Status marked Completed.', 'success');
     showToast('Model approved & marked Completed', 'success', 3000);
     await loadSessions();
+    studioActions.refreshHistoryRail?.(jobId, { quiet: true });
   } catch (err) {
     if (btn) btn.disabled = false;
     appendLog(`[REVIEW] Approval failed: ${err.message}`, 'warning');

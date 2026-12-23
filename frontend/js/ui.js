@@ -24,9 +24,11 @@ export function initResizableLayout() {
   const root = document.documentElement;
   try {
     const sw = localStorage.getItem('solidflow.layout.sidebar_w');
+    const hw = localStorage.getItem('solidflow.layout.history_w');
     const vh = localStorage.getItem('solidflow.layout.viewport_h');
     const ch = localStorage.getItem('solidflow.layout.console_h');
     if (sw) root.style.setProperty('--sidebar-w', `${Math.min(560, Math.max(270, Number(sw)))}px`);
+    if (hw) root.style.setProperty('--history-rail-w', `${Math.min(760, Math.max(280, Number(hw)))}px`);
     if (vh) root.style.setProperty('--viewport-h', `${Math.min(820, Math.max(260, Number(vh)))}px`);
     if (ch) root.style.setProperty('--console-h', `${Math.min(500, Math.max(80, Number(ch)))}px`);
   } catch (e) {}
@@ -38,9 +40,11 @@ export function initResizableLayout() {
       if (event.button !== 0) return;
       event.preventDefault();
       el.classList.add('is-dragging');
+      document.body.classList.add('is-resizing-layout');
       const moveHandler = (mv) => onMove(mv);
       const upHandler = () => {
         el.classList.remove('is-dragging');
+        document.body.classList.remove('is-resizing-layout');
         window.removeEventListener('mousemove', moveHandler);
         window.removeEventListener('mouseup', upHandler);
       };
@@ -59,6 +63,24 @@ export function initResizableLayout() {
   }, () => {
     root.style.setProperty('--sidebar-w', '360px');
     try { localStorage.removeItem('solidflow.layout.sidebar_w'); } catch (e) {}
+  });
+
+  const rightCol = document.getElementById('rightColSplitter');
+  bindDrag(rightCol, (mv) => {
+    const maxW = Math.min(760, Math.max(360, Math.round(window.innerWidth - 48)));
+    const w = Math.round(Math.min(maxW, Math.max(320, window.innerWidth - 12 - mv.clientX)));
+    root.style.setProperty('--history-rail-w', `${w}px`);
+    try {
+      localStorage.setItem('solidflow.layout.history_w', String(w));
+      localStorage.setItem('solidflow.layout.history_wide', w >= 500 ? '1' : '0');
+    } catch (e) {}
+  }, () => {
+    root.style.setProperty('--history-rail-w', '350px');
+    try {
+      localStorage.removeItem('solidflow.layout.history_w');
+      localStorage.setItem('solidflow.layout.history_wide', '0');
+    } catch (e) {}
+    document.getElementById('historyRail')?.classList.remove('is-rail-wide');
   });
 
   const vSplit = document.getElementById('viewportSplitter');
@@ -93,7 +115,7 @@ export function getCommandPaletteItems() {
   const items = [
     { group: 'Build', label: state.activeBuildId ? 'Stop Active Build' : 'Build / Continue Current Model', kbd: 'Ctrl+Enter', run: () => (state.activeBuildId ? stopBuild() : triggerBuild()) },
     { group: 'Session', label: 'New Build Session', kbd: '+ New', run: () => startNewSession({ askName: true }) },
-    { group: 'Theme', label: getCurrentTheme() === 'dark' ? 'Switch to Light Mode (Navy · Cream · Coral)' : 'Switch to Dark Mode (Black · White · Lime)', run: () => toggleTheme() },
+    { group: 'Theme', label: getCurrentTheme() === 'dark' ? 'Switch to Light Mode (Pearl · Python Green · Violet Velvet)' : 'Switch to Dark Mode (Black · White · Lime)', run: () => toggleTheme() },
     { group: 'Audio', label: state.sfxEnabled ? 'Mute Tactile Micro-Clicks (SFX)' : 'Enable Tactile Micro-Clicks (SFX)', run: () => toggleSfx() },
     { group: 'Viewport', label: 'View: 2D Drawing Only', kbd: '1', run: () => setViewportMode('2d') },
     { group: 'Viewport', label: 'View: 3D SolidCraft Render Only', kbd: '2', run: () => setViewportMode('3d') },
@@ -110,6 +132,12 @@ export function getCommandPaletteItems() {
     { group: 'Console', label: 'Filter Console -> Warnings & Errors', run: () => setConsoleFilter('warn') },
     { group: 'Console', label: 'Filter Console -> All Logs', run: () => setConsoleFilter('all') },
     { group: 'Console', label: 'Toggle Console Collapse', run: () => toggleConsoleCollapse() },
+    { group: 'History', label: 'Toggle Session Chat & Checkpoints Panel', kbd: 'Alt+H', run: () => studioActions.toggleHistoryRail?.() },
+    { group: 'History', label: 'Toggle Verification & Measurements Analytics Dashboard', run: () => studioActions.toggleAnalyticsPanel?.() },
+    { group: 'Analytics', label: 'View Verification Logs (Full Height)', run: () => { studioActions.toggleAnalyticsPanel?.(true); studioActions.setAnalyticsView?.('verification'); } },
+    { group: 'Analytics', label: 'View Measurements Log (Full Height)', run: () => { studioActions.toggleAnalyticsPanel?.(true); studioActions.setAnalyticsView?.('measurements'); } },
+    { group: 'Analytics', label: 'View All Analytics Sections', run: () => { studioActions.toggleAnalyticsPanel?.(true); studioActions.setAnalyticsView?.('all'); } },
+    { group: 'Analytics', label: 'Download Measurement Analytics Report (B&W PDF)', run: () => studioActions.downloadMeasurementAnalyticsPdf?.() },
     { group: 'Files', label: 'Open Output Folder', run: () => openOutputDirectory() },
   ];
   const approveBtn = document.getElementById('btnApproveReview');
@@ -239,13 +267,27 @@ export function initCommandPaletteAndHotkeys() {
       }
       return;
     }
+    if (event.altKey && event.key.toLowerCase() === 'h' && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      studioActions.toggleHistoryRail?.();
+      return;
+    }
     if (event.key === 'Escape') {
+      const hadOverlay = Boolean(
+        document.getElementById('cmdPalette')?.classList.contains('open')
+        || !document.getElementById('stageContextMenu')?.hidden
+        || !document.getElementById('modelPickerPopover')?.hidden
+      );
       closeCommandPalette();
       closeStageContextMenu();
       toggleSysStatusPopover(false);
       toggleSessionHistory(false);
       closeModelPicker();
       if (state.loupeEnabled) toggleLoupe(false);
+      const activeTag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
+      if (!hadOverlay && state.historyRailOpen && activeTag !== 'textarea' && activeTag !== 'input') {
+        studioActions.toggleHistoryRail?.(false);
+      }
       return;
     }
     const tag = (event.target && event.target.tagName || '').toLowerCase();

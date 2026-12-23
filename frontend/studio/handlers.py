@@ -15,7 +15,7 @@ from http.server import HTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 from socketserver import ThreadingMixIn
 
-from . import build_runner, builds, config, kernels, preview, sessions
+from . import analytics_pdf, build_runner, builds, config, history, kernels, preview, sessions
 
 
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
@@ -35,7 +35,22 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
     }
 
     def __init__(self, *args, **kwargs):
+        self._cache_control_sent = False
         super().__init__(*args, directory=str(config.ROOT_DIR), **kwargs)
+
+    def send_header(self, keyword, value):
+        if str(keyword).lower() == 'cache-control':
+            self._cache_control_sent = True
+        super().send_header(keyword, value)
+
+    def end_headers(self):
+        req_path = urllib.parse.urlparse(getattr(self, 'path', '') or '').path.lower()
+        if not getattr(self, '_cache_control_sent', False) and (
+            req_path in ('', '/') or req_path.endswith(('.html', '.js', '.mjs', '.css'))
+        ):
+            super().send_header('Cache-Control', 'no-store, no-cache, must-revalidate')
+        self._cache_control_sent = False
+        super().end_headers()
 
     def do_OPTIONS(self):
         self.send_response(200)
@@ -70,6 +85,10 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             self.send_json(sessions.resumable_jobs_payload())
         elif path == '/api/sessions':
             self.handle_sessions(parsed.query)
+        elif path == '/api/sessions/history':
+            self.handle_session_history(parsed.query)
+        elif path == '/api/sessions/analytics_pdf':
+            self.handle_session_analytics_pdf(parsed.query)
         elif path == '/api/stream_build':
             self.handle_stream_build(parsed.query)
         elif path.startswith('/output/'):
@@ -117,6 +136,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             self.handle_open_session_folder()
         elif path == '/api/sessions/approve':
             self.handle_approve_session()
+        elif path == '/api/sessions/clarify':
+            self.handle_session_clarify()
         else:
             self.send_error(404, 'API endpoint not found')
 
@@ -391,6 +412,41 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             data = self._read_json_body()
             job_id = str(data.get('job_id') or '').strip()
             status_code, payload = sessions.approve_session(job_id)
+            self.send_json(payload, status=status_code)
+        except Exception as exc:
+            self.send_json({'ok': False, 'error': str(exc)}, status=500)
+
+    def handle_session_history(self, query=""):
+        try:
+            job_id = str(urllib.parse.parse_qs(query).get('job_id', [''])[0] or '').strip()
+            status_code, payload = history.session_history_payload(job_id)
+            self.send_json(payload, status=status_code)
+        except Exception as exc:
+            self.send_json({'ok': False, 'error': str(exc)}, status=500)
+
+    def handle_session_analytics_pdf(self, query=""):
+        try:
+            job_id = str(urllib.parse.parse_qs(query).get('job_id', [''])[0] or '').strip()
+            status_code, payload, filename = analytics_pdf.build_measurement_analytics_pdf(job_id)
+            if status_code != 200:
+                self.send_json(payload if isinstance(payload, dict) else {'ok': False, 'error': 'PDF export failed'}, status=status_code)
+                return
+            pdf_bytes = bytes(payload)
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/pdf')
+            self.send_header('Content-Disposition', f'attachment; filename="{filename or "measurement_analytics.pdf"}"')
+            self.send_header('Content-Length', str(len(pdf_bytes)))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Access-Control-Allow-Origin', '*')
+            self.end_headers()
+            self.wfile.write(pdf_bytes)
+        except Exception as exc:
+            self.send_json({'ok': False, 'error': str(exc)}, status=500)
+
+    def handle_session_clarify(self):
+        try:
+            data = self._read_json_body()
+            status_code, payload = history.record_user_clarification(data)
             self.send_json(payload, status=status_code)
         except Exception as exc:
             self.send_json({'ok': False, 'error': str(exc)}, status=500)

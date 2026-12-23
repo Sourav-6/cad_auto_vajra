@@ -1,4 +1,4 @@
-import { state, DEFAULT_BUILD_BTN_HTML, DEFAULT_STOP_BTN_HTML, getSession, kernelEngineBlockMessage, kernelLabel } from './state.js';
+import { studioActions, state, DEFAULT_BUILD_BTN_HTML, DEFAULT_STOP_BTN_HTML, getSession, kernelEngineBlockMessage, kernelLabel } from './state.js';
 import { appendLog, playTactileSound, syncSegmentGlide, updateAllGlideIndicators } from './feedback.js';
 
 export function applyKernelUiState() {
@@ -14,7 +14,7 @@ export function applyKernelUiState() {
   if (codexBtn) {
     codexBtn.disabled = false;
     codexBtn.title = solidworks
-      ? 'Codex ACP + SolidWorks (labeling/measures via the COM adapter; no screenshots)'
+      ? 'Codex ACP + SolidWorks (labeling/measures/screenshots via the COM adapter)'
       : '';
   }
   const swBtn = document.getElementById('kernelSolidworksBtn');
@@ -84,6 +84,7 @@ export function restoreBuildButton() {
   }
   state.activeBuildId = null;
   state.stopRequested = false;
+  studioActions.syncChatComposerState?.();
 }
 
 export function updateBuildButtonForSession() {

@@ -7,7 +7,7 @@ _FRONTEND_DIR = Path(__file__).resolve().parent
 if str(_FRONTEND_DIR) not in sys.path:
     sys.path.insert(0, str(_FRONTEND_DIR))
 
-from studio import builds, config, handlers, kernels, preview, sessions  # noqa: E402
+from studio import builds, config, handlers, history, kernels, preview, sessions  # noqa: E402
 from studio.builds import (  # noqa: E402
     ACTIVE_BUILDS,
     ACTIVE_BUILDS_LOCK,
@@ -35,7 +35,6 @@ from studio.config import (  # noqa: E402
     WORKSPACE_DIR,
     _load_dotenv_file,
     api_agent_bridge,
-    build_full_model,
     cad_synthesizer,
     codex_acp_bridge,
     pdf_cad,
@@ -115,6 +114,7 @@ __all__ = [
     'get_solidworks_args',
     'get_solidworks_status',
     'handlers',
+    'history',
     'kernels',
     'main',
     'native_model_path',

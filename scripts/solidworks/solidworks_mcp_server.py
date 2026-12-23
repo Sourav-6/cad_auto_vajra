@@ -46,9 +46,15 @@ PROTOCOL_VERSION = "2024-11-05"
 
 #: SolidCraft tools the bridges may still call that have no SolidWorks analogue.
 _SOLIDCRAFT_ONLY_TOOLS = {
-    "screenshot": "rendered viewport captures are a SolidCraft-only tool in this scaffold",
     "compare_picture": "image comparison is a SolidCraft-only tool in this scaffold",
 }
+
+#: Native SolidWorks document formats accepted by `save`.
+_NATIVE_SAVE_SUFFIXES = {".sldprt", ".sldasm"}
+
+#: Formats accepted by `export`.  Native suffixes are saved as a copy so the
+#: open document remains the original; STEP suffixes use the same SaveAs path.
+_EXPORT_SUFFIXES = {".step", ".stp", *_NATIVE_SAVE_SUFFIXES}
 
 #: Tools that touch the COM document; they run on the session's STA worker thread.
 _DOCUMENT_TOOLS = {
@@ -86,6 +92,8 @@ Anything else (loft, sweep, hole wizard, shell, patterns, surfaces, freeform)
 fails with `not supported by the SolidWorks backend` and is marked
 `review_required`.  Do not replace an unsupported feature with a rough box.
 
+Screenshots are supported via `screenshot` (saves the current view as PNG).
+
 Workflow
 1. `new_design` or `open`, then `inspect_design`.
 2. Add parameters, create one sketch, dimension it (`sketch.solve` should report
@@ -94,8 +102,9 @@ Workflow
    has missed, even when the feature reported success.
 4. Fillets and chamfers select edges by world point; use `body_topology` when a
    pick is not obvious.
-5. `save` writes `.sldprt`; `export` writes `.step` (the only export enabled in
-   this scaffold).
+5. `save` writes a native document (`.sldprt` for a part, `.sldasm` for an
+   assembly); `export` writes `.step`/`.stp` or a native copy (`.sldprt` or
+   `.sldasm`).
 
 Verification
 - `measure` returns `{total: {volume_mm3}, bodies: [{volume_mm3, closed, bbox}],
@@ -169,13 +178,14 @@ class SolidWorksServer:
             return item
 
         return [
-            {"name": "new_design", "description": "Create a new SolidWorks part.",
-             "inputSchema": schema({"template": {"type": "string"}})},
-            {"name": "open", "description": "Open an existing SolidWorks part.",
+            {"name": "new_design", "description": "Create a new SolidWorks part or assembly.",
+             "inputSchema": schema({"template": {"type": "string"},
+                                    "type": {"type": "string", "enum": ["part", "assembly"]}})},
+            {"name": "open", "description": "Open an existing SolidWorks part or assembly.",
              "inputSchema": schema({"path": {"type": "string"}}, ["path"])},
-            {"name": "save", "description": "Save the open part as .sldprt.",
+            {"name": "save", "description": "Save the open document as .sldprt or .sldasm.",
              "inputSchema": schema({"path": {"type": "string"}}, ["path"])},
-            {"name": "export", "description": "Export the open part as STEP.",
+            {"name": "export", "description": "Export the open document as STEP (.step/.stp) or native (.sldprt/.sldasm).",
              "inputSchema": schema({"path": {"type": "string"}}, ["path"])},
             {"name": "close_design", "description": "Close the adapter-owned part.",
              "inputSchema": schema()},
@@ -207,6 +217,10 @@ class SolidWorksServer:
              "inputSchema": schema({"skill": {"type": "string"}})},
             {"name": "validate", "description": "Check that a closed solid exists.",
              "inputSchema": schema()},
+            {"name": "screenshot", "description": "Capture the current view as a PNG image.",
+             "inputSchema": schema({"view": {"type": "string"},
+                                    "width": {"type": "integer"},
+                                    "height": {"type": "integer"}})},
         ]
 
     def call_tool(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -255,17 +269,23 @@ class SolidWorksServer:
     def _tool_new_design(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         session = self._get_session()
         template = arguments.get("template")
-        self._doc = session.new_part(template) if template else session.new_part()
+        doc_type = str(arguments.get("type") or "part").strip().lower()
+        if doc_type == "assembly":
+            self._doc = session.new_assembly(template)
+        else:
+            self._doc = session.new_part(template) if template else session.new_part()
         self._context = CommandContext(self._doc)
-        _log(f"new_design template={template or 'default'}")
-        return {"ok": True, "document": getattr(self._doc, "title", ""), "kernel": KERNEL}
+        _log(f"new_design type={doc_type} template={template or 'default'}")
+        return {"ok": True, "document": getattr(self._doc, "title", ""), "kernel": KERNEL,
+                "type": doc_type}
 
     def _tool_open(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         path = str(arguments.get("path") or "").strip()
         if not path:
             raise CommandError("open needs a path")
         session = self._get_session()
-        self._doc = session.open_part(path)
+        opener = getattr(session, "open_document", None) or session.open_part
+        self._doc = opener(path)
         self._context = CommandContext(self._doc)
         _log(f"open path={path}")
         return {"ok": True, "document": getattr(self._doc, "title", ""), "path": path}
@@ -275,8 +295,14 @@ class SolidWorksServer:
         path = str(arguments.get("path") or "").strip()
         if not path:
             raise CommandError("save needs a path")
+        suffix = Path(path).suffix.lower()
+        if suffix not in _NATIVE_SAVE_SUFFIXES:
+            raise UnsupportedCommand(
+                f"save {suffix or '(no extension)'} is not supported by the SolidWorks "
+                "backend yet; use .sldprt or .sldasm"
+            )
         saved = self._doc.save(path)
-        return {"ok": True, "path": saved}
+        return {"ok": True, "path": saved, "format": suffix}
 
     def _tool_export(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         self._require_document()
@@ -284,13 +310,13 @@ class SolidWorksServer:
         if not path:
             raise CommandError("export needs a path")
         suffix = Path(path).suffix.lower()
-        if suffix not in {".step", ".stp"}:
+        if suffix not in _EXPORT_SUFFIXES:
             raise UnsupportedCommand(
                 f"export {suffix or '(no extension)'} is not supported by the SolidWorks "
-                "backend yet; use .step"
+                "backend yet; use .step, .sldprt, or .sldasm"
             )
         exported = self._doc.export(path)
-        return {"ok": True, "path": exported}
+        return {"ok": True, "path": exported, "format": suffix}
 
     def _tool_close_design(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         session = self._get_session()
@@ -299,6 +325,40 @@ class SolidWorksServer:
         self._context = None
         _log("close_design")
         return {"ok": True, "closed": True}
+
+    def _tool_screenshot(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        self._require_document()
+        import base64
+        import os
+        import tempfile
+        view = str(arguments.get("view") or "iso").strip().lower()
+        # Try to set the named view before capturing.
+        try:
+            named = {"iso": "Isometric", "top": "Top", "front": "Front",
+                     "right": "Right", "back": "Back", "left": "Left",
+                     "bottom": "Bottom"}.get(view, view.title())
+            self._doc.call(lambda: self._doc.doc.ShowNamedView2(named, -1))
+        except Exception:
+            pass
+        try:
+            self._doc.call(lambda: self._doc.doc.ViewZoomToFit())
+        except Exception:
+            pass
+        fd, tmp_path = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        try:
+            saved = self._doc.call(lambda: self._doc.save_as_png(tmp_path))
+            if not os.path.exists(tmp_path) or os.path.getsize(tmp_path) == 0:
+                raise SolidWorksError("SolidWorks did not produce a screenshot")
+            with open(tmp_path, "rb") as fh:
+                data = base64.b64encode(fh.read()).decode("ascii")
+        finally:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        return {"content": [{"type": "image", "data": data,
+                            "mimeType": "image/png"}]}
 
     # -- modeling tools ----------------------------------------------------
     def _tool_batch(self, arguments: Dict[str, Any]) -> Dict[str, Any]:

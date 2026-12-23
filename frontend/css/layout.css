@@ -367,7 +367,7 @@ main {
   border-color: var(--accent);
   background: var(--accent-soft);
   transform: translateY(-1px);
-  box-shadow: 0 6px 14px -6px rgba(37, 99, 235, 0.22);
+  box-shadow: 0 6px 14px -6px var(--accent-glow);
 }
 
 .dropzone:active {
@@ -438,7 +438,7 @@ main {
   background: var(--bg-subtle);
   border-color: var(--border-strong);
   transform: translateX(2px);
-  box-shadow: 0 2px 8px -3px rgba(15, 23, 42, 0.12);
+  box-shadow: var(--shadow-hover);
 }
 
 .attachment-card:active {
@@ -448,7 +448,7 @@ main {
 .attachment-card.active {
   background: var(--accent-soft);
   border-color: var(--accent);
-  box-shadow: inset 3px 0 0 var(--accent), 0 2px 8px -3px rgba(37, 99, 235, 0.18);
+  box-shadow: inset 3px 0 0 var(--accent), 0 2px 8px -3px var(--accent-glow);
 }
 
 .attachment-card.selected:not(.active) {

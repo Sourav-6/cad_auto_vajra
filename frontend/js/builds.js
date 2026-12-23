@@ -7,6 +7,20 @@ import { deduplicatePromptLines, extractReviewText, presentNeedsInput, renderVer
 import { restoreBuildButton, setEngine, setKernel } from './engines.js';
 import { askSessionName, defaultSessionName, finishLiveSession, markLiveSession, noteLiveSession, scheduleSessionRefresh, setSessionStage } from './sessions.js';
 
+function handleBuildDoubt(data, resolvedJobId) {
+  const reviewText = extractReviewText(data);
+  if (!data?.needs_input && !reviewText) return;
+  const sig = `${resolvedJobId || ''}::${reviewText}`;
+  const repeatPrompt = Boolean(sig && state._lastAutoPoppedDoubtKey === sig && state.clarificationJobId === resolvedJobId);
+  state._lastAutoPoppedDoubtKey = sig;
+  presentNeedsInput({
+    ...data,
+    job_id: resolvedJobId,
+    clarification: reviewText,
+    _repeatPrompt: repeatPrompt,
+  });
+}
+
 export function triggerBuild(resumeJobId = null) {
 
   if (state.activeBuildId) {
@@ -123,7 +137,9 @@ export function triggerBuild(resumeJobId = null) {
   setPipelineStage(1, 'is-active');
   const clarificationTarget = String(resumeJobId || state.pendingSessionId || state.activeSessionId || '');
   if (clarificationTarget) state.dismissedClarifications.delete(clarificationTarget);
+  state._lastAutoPoppedDoubtKey = '';
   resetClarification();
+  studioActions.syncChatComposerState?.();
 
   const metricStatus = document.getElementById('metricStatus');
   state.validationLogged = false;
@@ -197,6 +213,7 @@ export function triggerBuild(resumeJobId = null) {
               state.pendingSessionId = '';
             }
             noteLiveSession(data.job_id, data.resumed ? 'resumed' : 'starting');
+            studioActions.refreshHistoryRail?.(data.job_id, { quiet: true });
           }
         } else if (data.type === 'checkpoint') {
           if (data.job_id) state.lastResumableJobId = data.job_id;
@@ -205,11 +222,13 @@ export function triggerBuild(resumeJobId = null) {
           if (cnt > 0) {
             appendLog(`[CHECKPOINT] Saved ${cnt} artifact(s) to checkpoint.`, 'muted');
           }
+          studioActions.refreshHistoryRail?.(data.job_id || state.lastResumableJobId, { quiet: true });
         } else if (data.type === 'log') {
           appendLog(data.text, data.level || 'muted');
         } else if (data.type === 'stage') {
           setSessionStage(state.lastResumableJobId, data.label || '');
           syncPipelineFromStageLabel(data.label || '', data.status || '');
+          studioActions.refreshHistoryRail?.(state.lastResumableJobId || state.activeSessionId, { quiet: true });
         } else if (data.type === 'feature') {
           bar.style.width = data.pct + '%';
           setPipelineStage(1, 'is-done');
@@ -223,6 +242,12 @@ export function triggerBuild(resumeJobId = null) {
           logValidation(data);
           setPipelineStage(3, data.ok ? 'is-done' : 'is-warn');
           renderVerificationDialog(data);
+          const valJobId = String(data.job_id || state.lastResumableJobId || state.pendingSessionId || state.activeSessionId || '');
+          if (data.needs_input || data.review_required) {
+            if (valJobId) state.lastResumableJobId = valJobId;
+            handleBuildDoubt(data, valJobId);
+          }
+          studioActions.refreshHistoryRail?.(valJobId, { quiet: true });
         } else if (data.type === 'complete') {
           state.pendingSessionName = '';
           state.pendingSessionId = '';
@@ -295,8 +320,7 @@ export function triggerBuild(resumeJobId = null) {
               if (!data.needs_input) {
                 appendLog('[REVIEW] Review required. Edit Specs/confirmation and click Build to run a new attempt in this session (no auto-rebuild).', 'warning');
               }
-              const reviewText = extractReviewText(data);
-              presentNeedsInput({ ...data, job_id: resolvedJobId, clarification: reviewText });
+              handleBuildDoubt(data, resolvedJobId);
             } else {
               playTactileSound('warn');
               setApproveReviewVisible(false);
@@ -350,17 +374,6 @@ export function triggerBuild(resumeJobId = null) {
             }
           }
 
-          logValidation(data.validation);
-          if (data.needs_input || data.review_required) {
-            const reviewText = extractReviewText(data);
-            if (data.needs_input || reviewText) {
-              presentNeedsInput({ ...data, job_id: resolvedJobId, clarification: reviewText });
-            }
-          }
-          playTactileSound('success');
-          appendLog(`[DONE] ${data.part_name} exported (.sc / .step).`, 'success');
-          appendLogLink('[EVIDENCE]', data.evidence_url);
-          appendLogLink('[VALIDATION]', data.validation_url);
           if ((data.resumable || data.review_required || data.needs_input) && resolvedJobId) {
             state.lastResumableJobId = resolvedJobId;
           }
@@ -370,6 +383,14 @@ export function triggerBuild(resumeJobId = null) {
             Boolean(data.resumable || data.review_required)
           );
           finishLiveSession(resolvedJobId);
+          logValidation(data.validation);
+          if (data.needs_input || data.review_required) {
+            handleBuildDoubt(data, resolvedJobId);
+          }
+          playTactileSound('success');
+          appendLog(`[DONE] ${data.part_name} exported (.sc / .step).`, 'success');
+          appendLogLink('[EVIDENCE]', data.evidence_url);
+          appendLogLink('[VALIDATION]', data.validation_url);
 
           state.eventSource.close();
           state.eventSource = null;
@@ -403,6 +424,8 @@ export function triggerBuild(resumeJobId = null) {
         if (droppedJobId) {
           markLiveSession(droppedJobId, 'stopped', true);
           finishLiveSession(droppedJobId);
+        } else {
+          studioActions.syncChatComposerState?.();
         }
         const metricStatus = document.getElementById('metricStatus');
         if (metricStatus) {
@@ -522,15 +545,16 @@ export async function fallbackDirectBuild() {
       }
     }
     logValidation(data.validation);
-    if (data.needs_input || reviewRequired) {
-      presentNeedsInput({ ...data, job_id: resolvedJobId, clarification: reviewText });
-    }
     if (resolvedJobId) {
       markLiveSession(
         resolvedJobId,
         data.ok === false ? (reviewRequired ? 'review_required' : 'failed') : (reviewRequired ? 'review_required' : 'completed'),
         Boolean(data.resumable || reviewRequired)
       );
+      studioActions.refreshHistoryRail?.(resolvedJobId, { quiet: true });
+    }
+    if (data.needs_input || reviewRequired) {
+      handleBuildDoubt({ ...data, clarification: reviewText }, resolvedJobId);
     }
     appendLogLink('[EVIDENCE]', data.evidence_url);
     appendLogLink('[VALIDATION]', data.validation_url);

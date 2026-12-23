@@ -69,11 +69,6 @@ OUTPUT_DIR.mkdir(exist_ok=True)
 UPLOADS_DIR.mkdir(exist_ok=True)
 
 try:
-    import build_full_model  # noqa: E402
-except ImportError:
-    build_full_model = None
-
-try:
     import cad_synthesizer  # noqa: E402
 except ImportError:
     cad_synthesizer = None
