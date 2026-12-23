@@ -1,0 +1,102 @@
+# Build SolidFlow CAD Studio as a standalone local Windows app (PyInstaller onedir).
+# Run from repo root:
+#   powershell -ExecutionPolicy Bypass -File .\build-cad-studio.ps1
+param(
+    [switch]$CleanOnly,
+    [switch]$SkipInstall,
+    [string]$Python = "python"
+)
+
+$ErrorActionPreference = "Stop"
+$root = $PSScriptRoot
+Set-Location $root
+
+$name = "CadStudio"
+$entry = Join-Path $root "frontend\server.py"
+$dist = Join-Path $root "dist"
+$build = Join-Path $root "build"
+$spec = Join-Path $root "$name.spec"
+
+if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) {
+    throw "Entrypoint not found: $entry (run from repo root)"
+}
+
+Write-Host "==> Cleaning old build artifacts"
+foreach ($p in @($dist, $build, $spec)) {
+    if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force }
+}
+if ($CleanOnly) { Write-Host "Clean complete."; exit 0 }
+
+if (-not $SkipInstall) {
+    Write-Host "==> Installing build/runtime deps"
+    & $Python -m pip install --upgrade pip
+    & $Python -m pip install --upgrade pyinstaller pymupdf pywin32
+}
+
+# Sanity check
+& $Python -c "import PyInstaller, fitz; print('PyInstaller+PyMuPDF OK')" | Write-Host
+
+Write-Host "==> Building $name (onedir)"
+$pyiArgs = @(
+    "-m", "PyInstaller",
+    "--noconfirm",
+    "--clean",
+    "--name", $name,
+    "--onedir",
+    "--console",                 # keep console for logs / Ctrl+C
+    "--paths", "frontend",
+    "--paths", "scripts",
+    "--paths", "scripts/bridges",
+    "--paths", "scripts/builders",
+    "--paths", "scripts/evidence",
+    "--paths", "scripts/blueprint",
+    "--paths", "scripts/solidworks",
+    # Frontend static assets + package
+    "--add-data", "frontend/index.html;frontend",
+    "--add-data", "frontend/css;frontend/css",
+    "--add-data", "frontend/js;frontend/js",
+    "--add-data", "frontend/studio;frontend/studio",
+    "--add-data", "frontend/pdf_cad.py;frontend",
+    # Scripts used by kernels/bridges/evidence at runtime
+    "--add-data", "scripts;scripts",
+    # Dynamic/optional imports
+    "--collect-submodules", "studio",
+    "--hidden-import", "pdf_cad",
+    "--hidden-import", "cad_synthesizer",
+    "--hidden-import", "codex_acp_bridge",
+    "--hidden-import", "api_agent_bridge",
+    "--hidden-import", "drawing_evidence",
+    "--hidden-import", "model_validation",
+    "--hidden-import", "solidworks_commands",
+    "--hidden-import", "solidworks_api",
+    "--hidden-import", "win32com",
+    "--hidden-import", "win32com.client",
+    "--hidden-import", "pythoncom",
+    "--hidden-import", "fitz",
+    "frontend/server.py"
+)
+
+& $Python @pyiArgs
+if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed ($LASTEXITCODE)" }
+
+# Ship a config template next to the EXE
+$outDir = Join-Path $dist $name
+Copy-Item -LiteralPath (Join-Path $root ".env.example") -Destination (Join-Path $outDir ".env.example") -Force
+
+# Convenience launcher (sets local defaults; user sets API_KEY in this window or .env)
+$launcher = @'
+$ErrorActionPreference = "Stop"
+$here = $PSScriptRoot
+$env:CAD_STUDIO_HOST = if ($env:CAD_STUDIO_HOST) { $env:CAD_STUDIO_HOST } else { "127.0.0.1" }
+$env:CAD_STUDIO_PORT = if ($env:CAD_STUDIO_PORT) { $env:CAD_STUDIO_PORT } else { "8080" }
+Set-Location $here
+Write-Host "Starting CAD Studio at http://$($env:CAD_STUDIO_HOST):$($env:CAD_STUDIO_PORT)"
+Write-Host "Set API_KEY/API_BASE_URL/API_MODEL in this window before launch if needed."
+& (Join-Path $here "CadStudio.exe")
+'@
+Set-Content -LiteralPath (Join-Path $outDir "Start-CadStudio.ps1") -Value $launcher -Encoding UTF8
+
+Write-Host ""
+Write-Host "==> Build complete: $outDir"
+Write-Host "Distribute the whole '$name' folder (onedir)."
+Write-Host "Prereqs on target machine: SolidCraft CLI and/or SolidWorks installed; API key env vars."
