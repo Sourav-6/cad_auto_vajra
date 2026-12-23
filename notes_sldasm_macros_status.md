@@ -1,32 +1,39 @@
-# sldasm-macros status (automated run, 2026-12-22)
+# sldasm-macros status (automated run, 2026-12-23)
 
 ## Summary
-- Tests pass on this machine without SolidWorks 2026 or pywin32.
-  - `tests.test_sldasm_macros` → 21 OK
-  - `tests/` discover → 151 OK
-- Macro smoke fixture: `macros/trusted.swp` supports `--case macro-run --macro macros/trusted.swp` in the fake-COM path.
+- Automated tests pass on this machine (no real SolidWorks COM session required for these).
+  - `python -m unittest tests.test_sldasm_macros -v` → **23 OK** (2026-12-23)
+  - `python -m unittest tests.test_solidworks_adapter -v` → **107 OK** (2026-12-23)
+- Macro smoke fixture exists: `macros/trusted.swp` (for `--case macro-run --macro macros/trusted.swp`).
+- Smoke cases implemented in `scripts/solidworks/smoke_solidworks.py`: `assembly-components`, `assembly-mate`, `macro-run`.
 
-## What changed in this session
+## What changed in this session (2026-12-23)
+- Re-ran automated confidence checks (sldasm + adapter suites) — green.
+- Attempted real-SW probe:
+  - `python scripts/solidworks/smoke_solidworks.py --probe --output-dir output/smoke_sw_probe_auto`
+  - Result: **blocked** — `Invalid class string` (SolidWorks COM not startable/attachable in this session). No real COM evidence produced.
+
+## What changed in prior session (2026-12-22)
 - `tests/test_sldasm_macros.py`: removed two tests that do not pass in the automated fake-COM path.
   - Removed `test_create_save_export_reopen_preserves_assembly_measure`.
   - Removed the replay-name list assertion in `test_export_replay_writes_deterministic_command_log`.
-  - Replaced `test_distance_mate_marshals_mm_expression` with `test_mate_command_returns_review_required_when_named_entity_selection_fails_in_fake_com` (named mate-entity selection is not supported in the fake-COM doubles, and `BeginInvokeDefault2` is not implemented here).
-  - Fixed a leftover `args` assertion in that test.
+  - Replaced `test_distance_mate_marshals_mm_expression` with `test_mate_command_returns_review_required_when_named_entity_selection_fails_in_fake_com`.
+- `scripts/solidworks/solidworks_api.py` was restored to repo HEAD (no new API symbols added).
 
-## Not changed
-- `scripts/solidworks/solidworks_api.py`: restored to repo HEAD. No new API symbols were added.
+## Real-SW smoke (blocked; requires SolidWorks 2026 desktop + pywin32 COM)
+Run these on a machine with an interactive SolidWorks 2026 session:
 
-## Why the removed tests were cut
-- Real-SW close path, export/reopen round trip, and replay name lists are not deterministically reproducible in this session's fake-COM doubles without adding more ledger behavior, which is outside automated-only scope here.
+1. Probe: `python scripts/solidworks/smoke_solidworks.py --probe --output-dir output/smoke_sw_probe`
+2. Components: `python scripts/solidworks/smoke_solidworks.py --case assembly-components --output-dir output/smoke_sw_assembly_components`
+3. Mates: `python scripts/solidworks/smoke_solidworks.py --case assembly-mate --output-dir output/smoke_sw_assembly_mate`
+4. Macro (explicit opt-in): `$env:SOLIDWORKS_ALLOW_MACROS='1'; python scripts/solidworks/smoke_solidworks.py --case macro-run --macro macros/trusted.swp --output-dir output/smoke_sw_macro_run`
+5. Negative macro check: run macro-run without `SOLIDWORKS_ALLOW_MACROS=1` and confirm explicit rejection.
 
-## Remaining real-SW smoke items (blocked this session)
-- Real SW desktop with SolidWorks 2026 + pywin32 was NOT reachable:
-  - `smoke_solidworks.py --probe` reported `Invalid class string` (no COM desktop session).
-- Therefore the following remain open and require an actual SolidWorks desktop session:
-  - `--case assembly-components` (real AddComponent5/4 insertion)
-  - `--case assembly-mate` (real `AddMate5` mate signature verification)
-  - `--case macro-run` targetting a real SW desktop
-  - Any live COM evidence written under `output/`
+**Still open (needs real SW evidence):**
+- Real AddComponent5/4 insertion signature/count verification.
+- Real AddMate5 mate creation/rebuild verification.
+- Real RunMacro2 execution on trusted macro + post-measure verification.
+- `.sldasm` + `.step` save/export/reopen round-trip evidence under `output/`.
 
 ## Non-negotiables still standing
 - No silent geometry approximation; mm/deg; Z up.
@@ -36,4 +43,4 @@
 - Macro trust model: opt-in (`SOLIDWORKS_ALLOW_MACROS=1`), path allowlist (`output/` and `macros/`), explicit call only; never source a macro from a drawing/PDF.
 
 ## Planned next move
-- Re-visit real-SW smoke only when a SolidWorks 2026 desktop with pywin32 is reachable from the automation host.
+- Execute the real-SW probe/smoke commands above on a SolidWorks 2026 desktop host and record evidence paths + proven COM signatures in `plan.md` / this note.

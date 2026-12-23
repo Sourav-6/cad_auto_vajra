@@ -603,33 +603,43 @@ def run_assembly_mate(output_dir: Path) -> Dict[str, Any]:
 
 
 def run_macro_case(output_dir: Path, macro_path: Optional[str] = None) -> Dict[str, Any]:
-    """Verify macro guardrails and, with explicit opt-in, run a trusted macro."""
+    """Verify macro guardrails and, with explicit opt-in, run a trusted macro.
+
+    The opt-in/allowlist guard is checked before any SolidWorks connection so it
+    can be verified on machines without a live COM session.  Actually executing a
+    macro (when ``macro_path`` is provided) requires SolidWorks + explicit opt-in.
+    """
     srv = server.SolidWorksServer()
     report: list = []
     outputs: Dict[str, str] = {}
     try:
-        call(srv, "new_design", {})
         candidate = macro_path or str(output_dir / "trusted.swp")
         saved_env = dict(os.environ)
         try:
+            # Guard check must not require SolidWorks: validate_macro_path runs
+            # before COM connect inside run_macro.
             os.environ.pop(api.MACRO_OPT_IN_ENV, None)
             denied = srv.call_tool("run_macro", {"path": candidate})
             require(bool(denied.get("isError")) and "disabled" in denied["content"][0]["text"],
                     "macro execution was not blocked without explicit opt-in")
             step("macro_guard", {"opt_in_required": True, "denied": True}, report)
+
             if macro_path:
+                # Real execution is COM-gated and requires explicit opt-in.
+                call(srv, "new_design", {})
                 os.environ[api.MACRO_OPT_IN_ENV] = "1"
                 os.environ.setdefault(api.MACRO_ROOTS_ENV, str(Path(macro_path).parent.resolve()))
                 result = call(srv, "run_macro", {"path": str(Path(macro_path).resolve())})
                 require(bool(result.get("ok")), "trusted macro did not report success")
-                step("macro_run", {"path": str(Path(macro_path).resolve())}, report)
+                step("macro_run", {"path": str(Path(macro_path).resolve()), "result": result}, report)
+
+                replay = output_dir / "SmokeMacro_replay.json"
+                replay_data = call(srv, "export_replay", {"path": str(replay)})
+                outputs["macro_replay"] = str(replay)
+                step("macro_replay", {"command_count": replay_data.get("command_count")}, report)
         finally:
             os.environ.clear()
             os.environ.update(saved_env)
-        replay = output_dir / "SmokeMacro_replay.json"
-        replay_data = call(srv, "export_replay", {"path": str(replay)})
-        outputs["macro_replay"] = str(replay)
-        step("macro_replay", {"command_count": replay_data.get("command_count")}, report)
         return {
             "ok": True,
             "case": "macro-run",

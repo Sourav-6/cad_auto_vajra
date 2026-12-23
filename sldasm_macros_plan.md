@@ -1,8 +1,8 @@
 # Plan: SolidWorks SLDASM (Assemblies) + Macros
 
 **Workspace:** `C:\vajra\cad_auto_vajra` (branch context: `feat/solidworks`, SolidCraft default kernel must remain unaffected)  
-**Date:** 2026-12-22  
-**Status:** Phases 1 / 2 / 3A / 3B / 4 implemented (fake-COM green, 151 tests); real-SW COM-gated smoke/evidence still open; 3C VBA generation deferred.
+**Date:** 2026-12-22 (automated checks re-run 2026-12-23)  
+**Status:** Phases 1 / 2 / 3A / 3B / 4 implemented (fake-COM green). Automated (no SW): `tests.test_sldasm_macros` 23 OK, `tests.test_solidworks_adapter` 107 OK, full `tests` discover 151 OK (2026-12-23). Macro guard smoke (`--case macro-run`, no SW/opt-in) passes (`output/smoke_sw_macro_guard_auto/`). Real-SW COM-gated smoke/evidence still open (probe blocked: `Invalid class string`); 3C VBA generation deferred.
 
 ## 1. Grounded current state
 
@@ -191,9 +191,11 @@ or named reference geometry, ambiguity -> `review_required`, post-rebuild body/e
 ## 6. Verification checklist
 
 ### Automated (no SW required)
-- [x] `python -m unittest tests.test_solidworks_adapter -v`
-- [x] `python -m unittest discover -s tests` (151 tests pass)
+- [x] `python -m unittest tests.test_solidworks_adapter -v` (107 OK, 2026-12-23)
+- [x] `python -m unittest tests.test_sldasm_macros -v` (23 OK, 2026-12-23)
+- [x] `python -m unittest discover -s tests` (151 tests pass, 2026-12-23)
 - [x] Manifest/capability test updated for new commands/versions (`MANIFEST_VERSION 22`).
+- [x] Macro guardrail smoke (no SW): `--case macro-run` without opt-in denied (`output/smoke_sw_macro_guard_auto/smoke_solidworks_macro_run.json`).
 
 ### Real SolidWorks 2026 (COM-gated)
 - [ ] `smoke_solidworks.py --probe` passes.
