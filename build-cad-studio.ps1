@@ -15,14 +15,14 @@ $name = "CadStudio"
 $entry = Join-Path $root "frontend\server.py"
 $dist = Join-Path $root "dist"
 $build = Join-Path $root "build"
-$spec = Join-Path $root "$name.spec"
+$spec = Join-Path $build "$name.spec"
 
 if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) {
     throw "Entrypoint not found: $entry (run from repo root)"
 }
 
 Write-Host "==> Cleaning old build artifacts"
-foreach ($p in @($dist, $build, $spec)) {
+foreach ($p in @($dist, $build, $spec, (Join-Path $root "$name.spec"))) {
     if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force }
 }
 if ($CleanOnly) { Write-Host "Clean complete."; exit 0 }
@@ -41,6 +41,7 @@ $pyiArgs = @(
     "-m", "PyInstaller",
     "--noconfirm",
     "--clean",
+    "--specpath", $build,         # keep generated .spec out of the repo root
     "--name", $name,
     "--onedir",
     "--console",                 # keep console for logs / Ctrl+C
@@ -65,6 +66,9 @@ $pyiArgs = @(
     "--hidden-import", "cad_synthesizer",
     "--hidden-import", "codex_acp_bridge",
     "--hidden-import", "api_agent_bridge",
+    "--hidden-import", "agent_api",
+    "--hidden-import", "agent_jobs",
+    "--hidden-import", "analytics_pdf",
     "--hidden-import", "drawing_evidence",
     "--hidden-import", "model_validation",
     "--hidden-import", "solidworks_commands",

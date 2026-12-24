@@ -3,6 +3,11 @@ __pycache__/
 *.py[cod]
 *$py.class
 
+# PyInstaller generated build artifacts
+build/
+dist/
+*.spec
+
 # SolidCraft lock, backup, and generated CAD output files
 .~*.sc.lock
 *.sc.lock
