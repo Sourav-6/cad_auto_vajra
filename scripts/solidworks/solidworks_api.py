@@ -1230,14 +1230,28 @@ class SolidWorksDocument:
 
     @staticmethod
     def _plane_params(face: Any) -> Optional[Tuple[List[float], List[float]]]:
-        """Return ``(point_mm, unit_normal)`` from ``ISurface.PlaneParams``."""
+        """Return ``(point_mm, unit_normal)`` for a planar face.
+
+        SolidWorks ``ISurface.PlaneParams`` returns ``[normal_xyz, root_xyz]``
+        with root in metres, and ``IFace2.Normal`` carries the face sense normal.
+        Fake-COM doubles used ``[root_xyz, normal_xyz]``, so detect the order
+        by which triple has unit length when ``IFace2.Normal`` is absent.
+        """
         surface = _safe_get(face, "GetSurface", None)
         values = _safe_get(surface, "PlaneParams", None) if surface is not None else None
         if values is None or len(list(values)) < 6:
             return None
-        raw = list(values)
-        return ([m_to_mm(raw[0]), m_to_mm(raw[1]), m_to_mm(raw[2])],
-                [float(raw[3]), float(raw[4]), float(raw[5])])
+        raw = [float(v) for v in values]
+        n0 = math.sqrt(sum(v * v for v in raw[0:3]))
+        n1 = math.sqrt(sum(v * v for v in raw[3:6]))
+        face_normal = _safe_get(face, "Normal", None)
+        if face_normal is not None and len(list(face_normal)) >= 3:
+            normal = [float(v) for v in list(face_normal)[:3]]
+            root = raw[3:6] if abs(n0 - 1.0) <= 0.01 else raw[0:3]
+            return ([m_to_mm(root[0]), m_to_mm(root[1]), m_to_mm(root[2])], normal)
+        if abs(n0 - 1.0) <= 0.01 and abs(n1 - 1.0) > 0.01:
+            return ([m_to_mm(raw[3]), m_to_mm(raw[4]), m_to_mm(raw[5])], raw[0:3])
+        return ([m_to_mm(raw[0]), m_to_mm(raw[1]), m_to_mm(raw[2])], raw[3:6])
 
     @staticmethod
     def _cylinder_params(face: Any
@@ -1265,21 +1279,40 @@ class SolidWorksDocument:
             f"{', '.join(available) if available else '(none)'}"
         )
 
-    def _component_faces(self, comp: Any) -> List[Any]:
-        get3 = getattr(comp, "GetBodies3", None)
-        if not callable(get3):
-            return []
+    def _component_bodies(self, comp: Any) -> List[Any]:
+        """Return solid bodies of ``comp`` in component-local coordinates.
+
+        ``IComponent2.GetBodies3(BodyType, ByRef BodyInfo)`` needs a
+        ``VT_BYREF | VT_VARIANT`` out parameter under pywin32 late binding;
+        ``GetBodies2(BodyType)`` is the legacy fallback.  Both return bodies in
+        the component's local frame, so callers must apply ``Transform2`` before
+        assembly-space measurement.
+        """
         raw = None
-        for args in ((SW_SOLID_BODY,), (SW_SOLID_BODY, None), (SW_SOLID_BODY, 0)):
+        get3 = getattr(comp, "GetBodies3", None)
+        if callable(get3):
             try:
-                raw = get3(*args)
-                break
-            except TypeError:
-                continue
+                import pythoncom
+                from win32com.client import VARIANT
+                out_info = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_VARIANT, None)
+                raw = get3(SW_SOLID_BODY, out_info)
             except Exception:
-                continue
+                raw = None
+        if raw is None:
+            get2 = getattr(comp, "GetBodies2", None)
+            if callable(get2):
+                for args in ((SW_SOLID_BODY,), (SW_SOLID_BODY, True),
+                             (SW_SOLID_BODY, False)):
+                    try:
+                        raw = get2(*args)
+                        break
+                    except Exception:
+                        continue
+        return self._component_body_info(raw)
+
+    def _component_faces(self, comp: Any) -> List[Any]:
         faces: List[Any] = []
-        for body in self._component_body_info(raw):
+        for body in self._component_bodies(comp):
             faces.extend(list(_safe_get(body, "GetFaces", []) or ()))
         return faces
 
@@ -1374,6 +1407,38 @@ class SolidWorksDocument:
                 return None
         return None
 
+    def _create_select_data(self) -> Any:
+        """Return an ``ISelectData`` with ``Mark = 1`` for mate selections.
+
+        SolidWorks exposes ``CreateSelectData`` on ``ISelectionMgr`` (DISPID 30).
+        Late-bound ``CDispatch`` does not always surface it as a named attribute,
+        so fall back to invoking DISPID 30 through ``_oleobj_``.
+        """
+        for owner in (getattr(self.doc, "SelectionManager", None), self.ext):
+            if owner is None:
+                continue
+            create = getattr(owner, "CreateSelectData", None)
+            if callable(create):
+                try:
+                    select_data = create()
+                    if select_data is not None:
+                        select_data.Mark = 1
+                        return select_data
+                except Exception:
+                    pass
+            oleobj = getattr(owner, "_oleobj_", None)
+            invoke_types = getattr(oleobj, "InvokeTypes", None)
+            if callable(invoke_types):
+                try:
+                    from win32com.client import Dispatch
+                    select_data = Dispatch(invoke_types(30, 0, 1, (9, 0), ()))
+                    if select_data is not None:
+                        select_data.Mark = 1
+                        return select_data
+                except Exception:
+                    pass
+        return None
+
     def _select_mate_entity(self, ref: Any, append: bool) -> str:
         """Select one mate reference by named entity or topology-resolved face."""
         if not isinstance(ref, dict):
@@ -1389,15 +1454,7 @@ class SolidWorksDocument:
             if not isinstance(selector, dict):
                 raise UnsupportedGeometry("mate 'face' selector must be a dict")
             face, description = self._resolve_mate_face(comp, selector, comp_name)
-            select_data = None
-            create = getattr(self.ext, "CreateSelectData", None)
-            if callable(create):
-                try:
-                    select_data = create()
-                    if select_data is not None:
-                        setattr(select_data, "Mark", 1)
-                except Exception:
-                    select_data = None
+            select_data = self._create_select_data()
             ok = False
             select4 = getattr(face, "Select4", None)
             if callable(select4):
@@ -1486,24 +1543,48 @@ class SolidWorksDocument:
         distance_m = mm_to_m(dist)
         args = (SW_MATE_TYPES[key], SW_MATE_ALIGNS[align_key], bool(flip),
                 distance_m, distance_m, distance_m, 1.0, 1.0,
-                0.0, 0.0, 0.0, False, bool(lock_rotation))
+                0.0, 0.0, 0.0, False, bool(lock_rotation), 0)
         raw = None
+        error_code = 0
+        out_status = None
+        attempts: List[Tuple[Callable[..., Any], tuple]] = []
         try:
-            raw = add5(*args)
-        except Exception as exc:
-            text = str(exc).lower()
-            if not ("parameter" in text or "argument" in text or "-2147352562" in text):
-                self.clear_selection()
-                raise SolidWorksError(f"AddMate5 failed for {key} mate: {exc}") from exc
+            import pythoncom
+            from win32com.client import VARIANT
+            out_status = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
+            attempts.append((add5, (*args, out_status)))
+        except Exception:
+            out_status = None
+        attempts.append((add5, args))
+        attempts.append((add5, (*args, 0)))
+        last_exc: Optional[Exception] = None
+        for fn, call_args in attempts:
             try:
-                raw = add5(*args, 0)
-            except Exception as exc2:
-                self.clear_selection()
-                raise SolidWorksError(f"AddMate5 failed for {key} mate: {exc2}") from exc2
+                raw = fn(*call_args)
+                break
+            except Exception as exc:
+                last_exc = exc
+                text = str(exc).lower()
+                if not ("parameter" in text or "argument" in text
+                        or "type mismatch" in text or "-2147352561" in text
+                        or "-2147352562" in text or "-2147352571" in text):
+                    self.clear_selection()
+                    raise SolidWorksError(f"AddMate5 failed for {key} mate: {exc}") from exc
+        if raw is None:
+            self.clear_selection()
+            raise SolidWorksError(
+                f"AddMate5 failed for {key} mate: {last_exc}"
+            )
         mate = raw[0] if isinstance(raw, tuple) and raw else raw
-        error_code = int(raw[1] or 0) if isinstance(raw, tuple) and len(raw) > 1 else 0
+        if isinstance(raw, tuple) and len(raw) > 1:
+            error_code = int(raw[1] or 0)
+        elif out_status is not None:
+            error_code = int(out_status.value or 0)
         self.clear_selection()
-        if mate is None or error_code:
+        # swAddMateError_e: 0 = ErrorUknown, 1 = NoError, >=2 are real errors.
+        # Older/fake COM implementations report 0 on success, so accept both 0
+        # and 1 as long as a Mate2 object was returned.
+        if mate is None or error_code not in (0, 1):
             raise SolidWorksError(
                 f"SolidWorks could not create {key} mate (AddMate5 error={error_code})"
             )
@@ -5715,19 +5796,7 @@ class SolidWorksDocument:
         if not components:
             return found
         for comp in components:
-            get3 = getattr(comp, "GetBodies3", None)
-            if not callable(get3):
-                continue
-            raw = None
-            for args in ((SW_SOLID_BODY,), (SW_SOLID_BODY, None), (SW_SOLID_BODY, 0)):
-                try:
-                    raw = get3(*args)
-                    break
-                except TypeError:
-                    continue
-                except Exception:
-                    continue
-            for body in self._component_body_info(raw):
+            for body in self._component_bodies(comp):
                 found.append(self._assembly_space_body(body, comp))
         return found
 
