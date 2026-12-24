@@ -647,7 +647,18 @@ class SolidWorksSession:
                 except Exception as exc:
                     errors.append(f"{name}: {exc}")
                     continue
+                # Late-bound pywin32 returns (ModelDoc2, Errors, Warnings) for OpenDoc6.
+                if isinstance(doc, (tuple, list)):
+                    doc = doc[0] if doc else None
                 if doc is not None:
+                    # gen_py early-bound IModelDoc2 hides IPartDoc methods such
+                    # as GetBodies2; normalise to late-bound IDispatch so opened
+                    # documents behave like NewDocument results.
+                    try:
+                        from win32com.client import dynamic as _com_dynamic
+                        doc = _com_dynamic.Dispatch(doc)
+                    except Exception:
+                        pass
                     return doc
                 errors.append(f"{name}: returned None")
             raise SolidWorksError(f"SolidWorks could not open {target!r}: {' | '.join(errors)}")
