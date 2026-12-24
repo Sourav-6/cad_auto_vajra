@@ -23,7 +23,20 @@ if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) {
 
 Write-Host "==> Cleaning old build artifacts"
 foreach ($p in @($dist, $build, $spec, (Join-Path $root "$name.spec"))) {
-    if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force }
+    if (-not (Test-Path -LiteralPath $p)) { continue }
+    try {
+        Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction Stop
+    } catch {
+        # A terminal whose working directory is inside build\ can hold the empty
+        # folder open on Windows; that does not block the build itself.
+        $item = Get-Item -LiteralPath $p -Force
+        $leftoverFiles = @(Get-ChildItem -LiteralPath $p -Recurse -Force -File -ErrorAction SilentlyContinue)
+        if ($item.PSIsContainer -and $leftoverFiles.Count -eq 0) {
+            Write-Warning "Could not remove empty directory '$p' (held open by another process); continuing."
+        } else {
+            throw
+        }
+    }
 }
 if ($CleanOnly) { Write-Host "Clean complete."; exit 0 }
 

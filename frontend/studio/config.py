@@ -32,11 +32,35 @@ def _load_dotenv_file(path):
         return False
 
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
-WORKSPACE_DIR = ROOT_DIR.parent
+def _resolve_dirs():
+    """Resolve app directories for both source checkout and PyInstaller bundle.
+
+    In a frozen onedir build, PyInstaller derives a bundled module's ``__file__``
+    from its module name (e.g. ``_internal/studio/config.pyc``), so relying on
+    ``Path(__file__).parent.parent`` lands in ``_internal`` instead of the
+    ``_internal/frontend`` directory where index.html/css/js are bundled.
+    """
+    source_root = Path(__file__).resolve().parent.parent
+    if getattr(sys, 'frozen', False):
+        meipass = Path(getattr(sys, '_MEIPASS', ''))
+        frontend = meipass / 'frontend'
+        root_dir = frontend if (frontend / 'index.html').is_file() else (
+            meipass if (meipass / 'index.html').is_file() else source_root
+        )
+        workspace_dir = Path(sys.executable).resolve().parent
+        scripts_dir = meipass / 'scripts'
+        if not scripts_dir.is_dir():
+            scripts_dir = workspace_dir / 'scripts'
+    else:
+        root_dir = source_root
+        workspace_dir = root_dir.parent
+        scripts_dir = workspace_dir / 'scripts'
+    return root_dir, workspace_dir, scripts_dir
+
+
+ROOT_DIR, WORKSPACE_DIR, SCRIPTS_DIR = _resolve_dirs()
 OUTPUT_DIR = WORKSPACE_DIR / 'output'
 JOBS_DIR = OUTPUT_DIR / 'jobs'
-SCRIPTS_DIR = WORKSPACE_DIR / 'scripts'
 UPLOADS_DIR = ROOT_DIR / 'uploads'
 
 SESSION_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
