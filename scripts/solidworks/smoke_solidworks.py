@@ -92,8 +92,11 @@ def require(condition: bool, message: str) -> None:
 def measure(srv: server.SolidWorksServer) -> Dict[str, Any]:
     data = call(srv, "measure", {})
     require(bool(data.get("closed")), "measure reported an open or invalid solid")
+    bodies = data.get("bodies") or []
     require(int((data.get("total") or {}).get("body_count") or 0) >= 1,
             "measure reported no solid body")
+    require(all(bool(body.get("closed")) for body in bodies),
+            "measure reported an open body")
     volume = (data.get("total") or {}).get("volume_mm3")
     require(isinstance(volume, (int, float)) and volume > 0,
             "measure reported no positive volume")
@@ -455,6 +458,10 @@ def run_assembly_components(output_dir: Path) -> Dict[str, Any]:
         inserted_a = call(srv, "execute", {"command": "assembly.add_component",
                                            "params": {"path": str(part_a),
                                                       "x": 0.0, "y": 0.0, "z": 0.0}})
+        measured_a = measure(srv)
+        require(len(measured_a.get("bodies") or []) == 1
+                and close(volume_of(measured_a), 4000.0),
+                "first inserted component did not measure as one 4,000 mm3 closed body")
         inserted_b = call(srv, "execute", {"command": "assembly.add_component",
                                            "params": {"path": str(part_b),
                                                       "x": 20.0, "y": 0.0, "z": 0.0}})
@@ -473,6 +480,12 @@ def run_assembly_components(output_dir: Path) -> Dict[str, Any]:
         right = max(boxes, key=lambda b: b["min"][0])
         require(close(float(right["min"][0]), float(left["max"][0]), tolerance=0.005),
                 f"assembly components do not touch: {left['max']} vs {right['min']}")
+        require(close(float(left["min"][0]), -10.0, tolerance=0.005)
+                and close(float(right["max"][0]), 30.0, tolerance=0.005),
+                f"unexpected assembly bounding box: {left['min']} .. {right['max']}")
+        validation = call(srv, "validate", {})
+        require(validation.get("ok") and validation.get("bodies") == 2,
+                f"validate rejected the assembly: {validation}")
         inspected = call(srv, "inspect_design", {"measure": False})
         require(len(inspected.get("components") or []) == 2,
                 "inspect_design did not list both assembly components")
@@ -481,6 +494,12 @@ def run_assembly_components(output_dir: Path) -> Dict[str, Any]:
             "body_count": len(bodies),
             "volume_mm3": volume_of(measured),
             "components": [c.get("name") for c in inspected["components"]],
+        }, report)
+        step("assembly_validation", {
+            "ok": validation["ok"],
+            "closed": validation["closed"],
+            "body_count": validation["bodies"],
+            "contact": True,
         }, report)
 
         asm_native = output_dir / "SmokeAssembly.sldasm"
@@ -494,7 +513,7 @@ def run_assembly_components(output_dir: Path) -> Dict[str, Any]:
         outputs.update({"assembly_sldasm": str(asm_native),
                         "assembly_step": str(asm_step),
                         "assembly_replay": str(replay)})
-        step("assembly_saved", {"sldasm": str(asm_native), "step": str(asm_step),
+        step("assembly_saved", {"sldasm": str(asm_native), "step_path": str(asm_step),
                                 "replay": str(replay)}, report)
 
         call(srv, "close_design", {})
@@ -571,10 +590,22 @@ def run_assembly_mate(output_dir: Path) -> Dict[str, Any]:
         right = max(boxes, key=lambda b: b['min'][0])
         require(close(float(right['min'][0]), float(left['max'][0]), tolerance=0.005),
                 f'mated components do not touch: {left["max"]} vs {right["min"]}')
+        require(close(float(left['min'][0]), -10.0, tolerance=0.005)
+                and close(float(right['max'][0]), 30.0, tolerance=0.005),
+                f'unexpected mated bounding box: {left["min"]} .. {right["max"]}')
+        validation = call(srv, 'validate', {})
+        require(validation.get('ok') and validation.get('bodies') == 2,
+                f'validate rejected the mated assembly: {validation}')
         step('assembly_mate', {'mate': mate.get('mate'), 'type': mate.get('type'),
                                'entity1': mate.get('entity1'),
                                'entity2': mate.get('entity2'),
                                'volume_mm3': volume_of(measured)}, report)
+        step('assembly_validation', {
+            'ok': validation['ok'],
+            'closed': validation['closed'],
+            'body_count': validation['bodies'],
+            'contact': True,
+        }, report)
 
         asm_native = output_dir / 'SmokeMatedAssembly.sldasm'
         asm_step = output_dir / 'SmokeMatedAssembly.step'
@@ -587,6 +618,8 @@ def run_assembly_mate(output_dir: Path) -> Dict[str, Any]:
         outputs.update({'assembly_sldasm': str(asm_native),
                         'assembly_step': str(asm_step),
                         'assembly_replay': str(replay)})
+        step('assembly_saved', {'sldasm': str(asm_native), 'step_path': str(asm_step),
+                                'replay': str(replay)}, report)
         return {
             'ok': True,
             'case': 'assembly-mate',
