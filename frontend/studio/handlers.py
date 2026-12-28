@@ -15,7 +15,7 @@ from http.server import HTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 from socketserver import ThreadingMixIn
 
-from . import agent_api, analytics_pdf, build_runner, builds, config, history, kernels, preview, sessions
+from . import agent_api, analytics_pdf, auth, build_runner, builds, config, db, history, kernels, preview, sessions
 
 
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
@@ -105,6 +105,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         origin = self._cors_origin()
         if origin:
             self.send_header('Access-Control-Allow-Origin', origin)
+            self.send_header('Access-Control-Allow-Credentials', 'true')
             self.send_header('Vary', 'Origin')
 
     def _require_local_request(self):
@@ -132,44 +133,170 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization')
         self.end_headers()
 
+    def _auth_user(self):
+        try:
+            return auth.require_user(self)
+        except auth.AuthError as exc:
+            self.send_json({'ok': False, 'error': exc.message}, exc.status)
+            return None
+
+    def _auth_admin(self):
+        try:
+            return auth.require_admin(self)
+        except auth.AuthError as exc:
+            self.send_json({'ok': False, 'error': exc.message}, exc.status)
+            return None
+
+    def _check_job_access(self, user, job_id):
+        if auth.can_access_job(user, job_id):
+            return True
+        self.send_json({'ok': False, 'error': 'Forbidden: session belongs to another user.'}, 403)
+        return False
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         if agent_api.dispatch(self, 'GET', parsed):
             return
         path = parsed.path
 
-        if path == '/api/status':
+        if path == '/api/auth/status':
+            self.send_json(auth.auth_status_payload(self))
+        elif path == '/api/admin/usage/summary':
+            if not self._auth_admin():
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            date_from = (qs.get('from', [''])[0] or '').strip() or None
+            date_to = (qs.get('to', [''])[0] or '').strip() or None
+            self.send_json({'ok': True, 'users': db.get_admin_usage_summary(date_from=date_from, date_to=date_to)})
+        elif re.fullmatch(r'/api/admin/usage/users/\d+/sessions', path):
+            if not self._auth_admin():
+                return
+            uid = int(path.split('/')[5])
+            qs = urllib.parse.parse_qs(parsed.query)
+            include_deleted = qs.get('include_deleted', ['1'])[0] not in ('0', 'false', 'no')
+            target_user = db.get_user_by_id(uid)
+            if not target_user:
+                self.send_json({'ok': False, 'error': 'User not found'}, 404)
+                return
+            rows = db.list_working_sessions(user_id=uid, include_deleted=include_deleted, limit=500)
+            self.send_json({'ok': True, 'user': db.public_user_dict(target_user), 'sessions': rows})
+        elif path == '/api/admin/usage/events':
+            if not self._auth_admin():
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            uid_raw = (qs.get('user_id', [''])[0] or '').strip()
+            uid = int(uid_raw) if uid_raw.isdigit() else None
+            job_id = (qs.get('job_id', [''])[0] or '').strip() or None
+            try:
+                limit = int(qs.get('limit', ['200'])[0])
+            except ValueError:
+                limit = 200
+            self.send_json({'ok': True, 'events': db.get_usage_events(user_id=uid, job_id=job_id, limit=limit)})
+        elif path == '/api/admin/users':
+            if not self._auth_admin():
+                return
+            self.send_json({'ok': True, 'users': [db.public_user_dict(u) for u in db.list_users()]})
+        elif path == '/api/admin/audit':
+            if not self._auth_admin():
+                return
+            self.send_json({'ok': True, 'logs': db.list_audit_logs(limit=100)})
+        elif path == '/api/status':
+            if not self._auth_user():
+                return
             self.handle_status()
         elif path == '/api/codex_options':
+            if not self._auth_user():
+                return
             self.handle_codex_options(parsed.query)
         elif path == '/api/api_options':
+            if not self._auth_user():
+                return
             self.handle_api_options(parsed.query)
         elif path == '/api/conversion':
+            if not self._auth_user():
+                return
             job_id = urllib.parse.parse_qs(parsed.query).get('id', [''])[0]
             job = config.pdf_cad.get_job(job_id) if re.fullmatch(r'[0-9a-f]{32}', job_id) else {}
             self.send_json(job if job else {'ok': False, 'error': 'Conversion job not found'}, 200 if job else 404)
         elif path == '/api/analyze':
+            user = self._auth_user()
+            if not user:
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            jid = (qs.get('job_id', [''])[0] or '').strip()
+            if jid and not self._check_job_access(user, jid):
+                return
             self.send_json(preview.analyze_drawing(parsed.query))
         elif path == '/api/preview_3d':
+            if not self._auth_user():
+                return
             self._send_binary_or_json(*preview.render_preview_3d_png(parsed.query), content_type='image/png')
         elif path == '/api/pdf_preview':
+            if not self._auth_user():
+                return
             self._send_binary_or_json(*preview.render_pdf_preview_png(parsed.query), content_type='image/png')
         elif path == '/api/open_folder':
             if not self._require_local_request():
                 return
+            if not self._auth_user():
+                return
             self.handle_open_folder()
         elif path == '/api/resumable_jobs':
-            self.send_json(sessions.resumable_jobs_payload())
+            user = self._auth_user()
+            if not user:
+                return
+            is_admin = (user.get('role') == 'admin')
+            items = []
+            for session in sessions._scan_sessions(limit=200, user_id=user['id'], is_admin=is_admin):
+                if not session.get('resumable'):
+                    continue
+                items.append({
+                    'job_id': session['id'],
+                    'status': session['status'],
+                    'failure_reason': session.get('failure_reason', ''),
+                    'model': session.get('model', ''),
+                    'completed_outputs': session.get('completed_outputs') or [],
+                    'has_partial': bool(session.get('partial')),
+                    'updated_at': session.get('updated_at', ''),
+                    'title': session.get('title', ''),
+                })
+            self.send_json({'ok': True, 'jobs': items[:8]})
         elif path == '/api/sessions':
-            self.handle_sessions(parsed.query)
+            user = self._auth_user()
+            if not user:
+                return
+            self.handle_sessions(parsed.query, user=user)
         elif path == '/api/sessions/history':
+            user = self._auth_user()
+            if not user:
+                return
+            jid = str(urllib.parse.parse_qs(parsed.query).get('job_id', [''])[0] or '').strip()
+            if jid and not self._check_job_access(user, jid):
+                return
             self.handle_session_history(parsed.query)
         elif path == '/api/sessions/analytics_pdf':
+            user = self._auth_user()
+            if not user:
+                return
+            jid = str(urllib.parse.parse_qs(parsed.query).get('job_id', [''])[0] or '').strip()
+            if jid and not self._check_job_access(user, jid):
+                return
             self.handle_session_analytics_pdf(parsed.query)
         elif path == '/api/stream_build':
-            self.handle_stream_build(parsed.query)
+            user = self._auth_user()
+            if not user:
+                return
+            self.handle_stream_build(parsed.query, user=user)
         elif path.startswith('/output/'):
-            self._serve_output_file(urllib.parse.unquote(path[len('/output/'):]))
+            rel_out = urllib.parse.unquote(path[len('/output/'):])
+            if rel_out.lower().startswith('jobs/'):
+                user = self._auth_user()
+                if not user:
+                    return
+                parts = rel_out.split('/')
+                if len(parts) >= 2 and parts[1] and not self._check_job_access(user, parts[1]):
+                    return
+            self._serve_output_file(rel_out)
         elif path.startswith('/uploads/'):
             self._serve_upload_file(urllib.parse.unquote(path[len('/uploads/'):]))
         elif path in ('/', '/index.html'):
@@ -219,11 +346,71 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         if not self._require_local_request():
             return
 
-        if path == '/api/build':
-            self.handle_build()
+        if path == '/api/auth/setup':
+            try:
+                data = self._read_json_body(max_bytes=16384)
+                payload, cookie = auth.setup_first_admin(data, self)
+                self.send_json(payload, 201, extra_headers={'Set-Cookie': cookie})
+            except auth.AuthError as exc:
+                self.send_json({'ok': False, 'error': exc.message}, exc.status)
+            except ValueError as exc:
+                self.send_json({'ok': False, 'error': str(exc)}, 400)
+        elif path == '/api/auth/register':
+            try:
+                data = self._read_json_body(max_bytes=16384)
+                payload, cookie = auth.register_user(data, self)
+                self.send_json(payload, 201, extra_headers={'Set-Cookie': cookie})
+            except auth.AuthError as exc:
+                self.send_json({'ok': False, 'error': exc.message}, exc.status)
+            except ValueError as exc:
+                self.send_json({'ok': False, 'error': str(exc)}, 400)
+        elif path == '/api/auth/login':
+            try:
+                data = self._read_json_body(max_bytes=16384)
+                payload, cookie = auth.login_user(data, self)
+                self.send_json(payload, 200, extra_headers={'Set-Cookie': cookie})
+            except auth.AuthError as exc:
+                self.send_json({'ok': False, 'error': exc.message}, exc.status)
+            except ValueError as exc:
+                self.send_json({'ok': False, 'error': str(exc)}, 400)
+        elif path == '/api/auth/logout':
+            payload, cookie = auth.logout_user(self)
+            self.send_json(payload, 200, extra_headers={'Set-Cookie': cookie})
+        elif path == '/api/admin/users':
+            actor = self._auth_admin()
+            if not actor:
+                return
+            try:
+                data = self._read_json_body(max_bytes=16384)
+                self.send_json(auth.admin_create_user(actor, data), 201)
+            except auth.AuthError as exc:
+                self.send_json({'ok': False, 'error': exc.message}, exc.status)
+            except ValueError as exc:
+                self.send_json({'ok': False, 'error': str(exc)}, 400)
+        elif re.fullmatch(r'/api/admin/users/\d+/update', path):
+            actor = self._auth_admin()
+            if not actor:
+                return
+            uid = int(path.split('/')[4])
+            try:
+                data = self._read_json_body(max_bytes=16384)
+                self.send_json(auth.admin_update_user(actor, uid, data), 200)
+            except auth.AuthError as exc:
+                self.send_json({'ok': False, 'error': exc.message}, exc.status)
+            except ValueError as exc:
+                self.send_json({'ok': False, 'error': str(exc)}, 400)
+        elif path == '/api/build':
+            user = self._auth_user()
+            if not user:
+                return
+            self.handle_build(user=user)
         elif path == '/api/convert':
+            if not self._auth_user():
+                return
             self.handle_convert()
         elif path == '/api/execute_raw':
+            if not self._auth_user():
+                return
             try:
                 req = self._read_json_body()
             except ValueError as exc:
@@ -231,10 +418,16 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 return
             self.send_json(build_runner.execute_raw_code(req))
         elif path == '/api/test_opencode':
+            if not self._auth_user():
+                return
             self.handle_test_opencode()
         elif path == '/api/open_folder':
+            if not self._auth_user():
+                return
             self.handle_open_folder()
         elif path == '/api/upload':
+            if not self._auth_user():
+                return
             try:
                 req = self._read_json_body(max_bytes=64 * 1024 * 1024)
             except ValueError as exc:
@@ -243,17 +436,34 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             status_code, payload = preview.process_uploads(req)
             self.send_json(payload, status_code)
         elif path == '/api/stop_build':
+            if not self._auth_user():
+                return
             self.handle_stop_build()
         elif path == '/api/sessions/create':
-            self.handle_create_session()
+            user = self._auth_user()
+            if not user:
+                return
+            self.handle_create_session(user=user)
         elif path == '/api/sessions/delete':
-            self.handle_delete_session()
+            user = self._auth_user()
+            if not user:
+                return
+            self.handle_delete_session(user=user)
         elif path == '/api/sessions/open_folder':
-            self.handle_open_session_folder()
+            user = self._auth_user()
+            if not user:
+                return
+            self.handle_open_session_folder(user=user)
         elif path == '/api/sessions/approve':
-            self.handle_approve_session()
+            user = self._auth_user()
+            if not user:
+                return
+            self.handle_approve_session(user=user)
         elif path == '/api/sessions/clarify':
-            self.handle_session_clarify()
+            user = self._auth_user()
+            if not user:
+                return
+            self.handle_session_clarify(user=user)
         else:
             self.send_error(404, 'API endpoint not found')
 
@@ -504,11 +714,13 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         except Exception as e:
             self.send_json({'ok': False, 'error': str(e)}, 500)
 
-    def handle_build(self):
+    def handle_build(self, user=None):
         try:
             req = self._read_json_body()
         except ValueError as exc:
             self.send_json({'ok': False, 'error': str(exc)}, 400)
+            return
+        if user and req.get('session_id') and not self._check_job_access(user, str(req.get('session_id'))):
             return
         status_code, payload = build_runner.run_direct_build(req)
         self.send_json(payload, status_code)
@@ -534,45 +746,51 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             raise ValueError('JSON request body must be an object.')
         return data
 
-    def handle_sessions(self, query=""):
+    def handle_sessions(self, query="", user=None):
         try:
             limit = int(urllib.parse.parse_qs(query).get('limit', ['50'])[0])
         except (TypeError, ValueError):
             limit = 50
         limit = max(1, min(limit, 500))
         try:
-            items = sessions._scan_sessions(limit=limit)
+            uid = user['id'] if user else None
+            is_admin = (user.get('role') == 'admin') if user else True
+            items = sessions._scan_sessions(limit=limit, user_id=uid, is_admin=is_admin)
             self.send_json({'ok': True, 'sessions': items, 'active_builds': len(builds._active_job_ids())})
         except Exception as exc:
             self.send_json({'ok': False, 'error': str(exc)}, status=500)
 
-    def handle_create_session(self):
+    def handle_create_session(self, user=None):
         try:
             data = self._read_json_body()
             name = str(data.get('name') or '').strip()
             engine = str(data.get('engine') or '').strip().lower()
             backend = str(data.get('backend') or data.get('kernel') or '').strip().lower()
-            session = sessions._create_session(name, engine=engine, backend=backend)
+            session = sessions._create_session(name, engine=engine, backend=backend, user_id=user['id'] if user else None)
             self.send_json({'ok': True, 'session': session})
         except Exception as exc:
             self.send_json({'ok': False, 'error': str(exc)}, status=500)
 
-    def handle_delete_session(self):
+    def handle_delete_session(self, user=None):
         try:
             data = self._read_json_body()
             job_id = str(data.get('job_id') or '').strip()
             if not job_id:
                 self.send_json({'ok': False, 'error': 'job_id is required'}, status=400)
                 return
+            if user and not self._check_job_access(user, job_id):
+                return
             result = sessions._delete_session(job_id)
             self.send_json(result, status=200 if result.get('ok') else 400)
         except Exception as exc:
             self.send_json({'ok': False, 'error': str(exc)}, status=500)
 
-    def handle_approve_session(self):
+    def handle_approve_session(self, user=None):
         try:
             data = self._read_json_body()
             job_id = str(data.get('job_id') or '').strip()
+            if user and job_id and not self._check_job_access(user, job_id):
+                return
             status_code, payload = sessions.approve_session(job_id)
             self.send_json(payload, status=status_code)
         except Exception as exc:
@@ -605,18 +823,24 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         except Exception as exc:
             self.send_json({'ok': False, 'error': str(exc)}, status=500)
 
-    def handle_session_clarify(self):
+    def handle_session_clarify(self, user=None):
         try:
             data = self._read_json_body()
+            jid = str(data.get('job_id') or '').strip()
+            if user and jid and not self._check_job_access(user, jid):
+                return
             status_code, payload = history.record_user_clarification(data)
             self.send_json(payload, status=status_code)
         except Exception as exc:
             self.send_json({'ok': False, 'error': str(exc)}, status=500)
 
-    def handle_open_session_folder(self):
+    def handle_open_session_folder(self, user=None):
         try:
             data = self._read_json_body()
-            target = sessions._resolve_session_dir(str(data.get('job_id') or '').strip())
+            jid = str(data.get('job_id') or '').strip()
+            if user and jid and not self._check_job_access(user, jid):
+                return
+            target = sessions._resolve_session_dir(jid)
             if target is None:
                 self.send_json({'ok': False, 'error': 'Unknown session'}, status=404)
                 return
@@ -639,8 +863,14 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         except Exception as e:
             self.send_json({'ok': False, 'error': str(e)}, status=500)
 
-    def handle_stream_build(self, query):
+    def handle_stream_build(self, query, user=None):
         params = urllib.parse.parse_qs(query)
+        sid_check = (params.get('session_id', [''])[0] or '').strip()
+        if user and sid_check and not self._check_job_access(user, sid_check):
+            return
+        res_check = (params.get('resume_job', [''])[0] or '').strip()
+        if user and res_check and not self._check_job_access(user, res_check):
+            return
         try:
             speed = float(params.get('speed', ['1.0'])[0])
         except (TypeError, ValueError):
@@ -734,18 +964,23 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         finally:
             builds._unregister_build(build_id)
 
-    def send_json(self, data, status=200):
+    def send_json(self, data, status=200, extra_headers=None):
         content = json.dumps(data, ensure_ascii=False).encode('utf-8')
         self.send_response(status)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Content-Length', str(len(content)))
+        if extra_headers:
+            for hk, hv in extra_headers.items():
+                self.send_header(hk, hv)
         self._send_cors_headers()
         self.end_headers()
         self.wfile.write(content)
 
 
 def main():
+    db.init_db()
+    auth.bootstrap_env_admin()
     raw_port = os.environ.get('CAD_STUDIO_PORT', '').strip()
     try:
         port = int(raw_port) if raw_port else 8080
