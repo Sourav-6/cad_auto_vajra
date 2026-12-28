@@ -46,10 +46,10 @@ def extract_drawing_data(file_path, dpi=200):
                 if len(doc) > 0:
                     text = "\n".join(page.get_text() for page in doc)
                     
-                    # Check for target volume
-                    vm = re.search(r'volume\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(mm3|mm³|in3)?', text, re.I)
+                    # Check for target volume (supports comma separators like 12,345.67 mm3)
+                    vm = re.search(r'volume\s*[:=]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(mm3|mm³|in3|in³)?', text, re.I)
                     if vm:
-                        target_vol = float(vm.group(1))
+                        target_vol = float(vm.group(1).replace(',', ''))
                         if vm.group(2) and 'in' in vm.group(2).lower():
                             target_vol *= (25.4 ** 3)
                     
@@ -94,17 +94,24 @@ def extract_drawing_data(file_path, dpi=200):
             print(f"[BLUEPRINT ANALYZER] PDF extraction notice: {e}")
 
     if img is None:
-        img = cv2.imread(str(path), cv2.IMREAD_COLOR)
+        try:
+            raw_bytes = np.fromfile(str(path), dtype=np.uint8)
+            if raw_bytes.size > 0:
+                img = cv2.imdecode(raw_bytes, cv2.IMREAD_COLOR)
+        except Exception:
+            img = cv2.imread(str(path), cv2.IMREAD_COLOR)
 
     if img is None:
         raise ValueError(f"Could not load drawing image from {file_path}")
 
-    # Extract all dimension numbers from text
+    # Extract all dimension numbers from text (skip bare 4-digit years)
     dim_matches = re.finditer(r'(?:(?:[Ø⌀]|dia(?:meter)?|R|rad(?:ius)?)\s*[:=]?\s*)?(\d+(?:\.\d+)?)\s*(mm|cm|in|")?', text, re.I)
     callout_numbers = []
     for m in dim_matches:
         v = float(m.group(1))
         unit = (m.group(2) or "").lower()
+        if not unit and 1900 <= v <= 2100 and float(v).is_integer():
+            continue
         if unit in ('in', '"'):
             v *= 25.4
         elif unit == 'cm':
@@ -960,7 +967,7 @@ def analyze_and_synthesize(file_path, prompt="", dims=None):
                 hi = float(m.group(2))
                 if hi < lo:
                     lo, hi = hi, lo
-                dims['thick_val'] = max(1.0, hi - lo)
+                dims['thick_val'] = max(1.0, round((lo + hi) / 2.0, 4))
                 dims['thick'] = f"{dims['thick_val']} mm"
     
     # ==============================================================================

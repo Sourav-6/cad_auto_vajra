@@ -1,6 +1,7 @@
 """Per-session clarification interaction history and measurement analytics."""
 
 import json
+import math
 import os
 import threading
 import time
@@ -41,7 +42,21 @@ def _write_store(job_dir: Path, payload: dict) -> None:
     path = Path(job_dir) / INTERACTIONS_FILENAME
     tmp = path.with_suffix('.tmp')
     tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding='utf-8')
-    os.replace(str(tmp), str(path))
+    try:
+        for attempt in range(8):
+            try:
+                os.replace(str(tmp), str(path))
+                return
+            except PermissionError:
+                if attempt == 7:
+                    raise
+                time.sleep(0.015 * (attempt + 1))
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _float_or_none(val):
@@ -49,9 +64,17 @@ def _float_or_none(val):
         return None
     try:
         num = float(val)
-        return num if num == num else None
+        return num if math.isfinite(num) else None
     except (TypeError, ValueError):
         return None
+
+
+def _first_float(*values):
+    for value in values:
+        num = _float_or_none(value)
+        if num is not None:
+            return num
+    return None
 
 
 def _int_or_none(val):
@@ -441,7 +464,7 @@ def extract_measurement_logs(job_dir: str | Path, events: list[dict] | None = No
     val = sessions._read_json_file(target / 'validation.json') or {}
     meta = sessions._read_json_file(target / 'session.json') or {}
     if not records:
-        v = _float_or_none(val.get('volume_mm3')) or _float_or_none(meta.get('volume_mm3'))
+        v = _first_float(val.get('volume_mm3'), meta.get('volume_mm3'))
         if v is not None:
             _add_record(
                 source='validation.json' if val.get('volume_mm3') is not None else 'session.json',
@@ -650,12 +673,13 @@ def extract_identified_measurements(
         rows.append(row)
 
     # 1. Target vs Measured Total Volume summary row
-    target_vol = (
-        _extract_expected_volume_from_validation(validation)
-        or _float_or_none(meta.get('target_volume_mm3'))
-        or _float_or_none(evidence.get('target_volume_mm3') or evidence.get('target_vol'))
+    target_vol = _first_float(
+        _extract_expected_volume_from_validation(validation),
+        meta.get('target_volume_mm3'),
+        evidence.get('target_volume_mm3'),
+        evidence.get('target_vol'),
     )
-    measured_vol = _float_or_none(validation.get('volume_mm3')) or _float_or_none(meta.get('volume_mm3'))
+    measured_vol = _first_float(validation.get('volume_mm3'), meta.get('volume_mm3'))
     if measured_vol is None and meas_logs:
         measured_vol = meas_logs[-1].get('volume_mm3')
     if target_vol is not None or measured_vol is not None:
@@ -991,7 +1015,7 @@ def _synthesize_legacy_events(
             'metrics': {
                 k: v
                 for k, v in (
-                    ('volume_mm3', _float_or_none(val.get('volume_mm3')) or _float_or_none(meta.get('volume_mm3'))),
+                    ('volume_mm3', _first_float(val.get('volume_mm3'), meta.get('volume_mm3'))),
                     ('closed', val.get('closed')),
                     ('body_count', _int_or_none(val.get('body_count'))),
                     ('features', _int_or_none(meta.get('features'))),
@@ -1050,11 +1074,12 @@ def compute_session_analytics(
     meta = sessions._read_json_file(target / 'session.json') or {}
     measurement_file = sessions._read_json_file(target / 'measurement.json') or {}
 
-    target_vol = (
-        _extract_expected_volume_from_validation(validation)
-        or _float_or_none(meta.get('target_volume_mm3'))
-        or _float_or_none(evidence.get('target_volume_mm3') or evidence.get('target_vol'))
-        or _float_or_none(measurement_file.get('expected_volume_mm3') if isinstance(measurement_file, dict) else None)
+    target_vol = _first_float(
+        _extract_expected_volume_from_validation(validation),
+        meta.get('target_volume_mm3'),
+        evidence.get('target_volume_mm3'),
+        evidence.get('target_vol'),
+        measurement_file.get('expected_volume_mm3') if isinstance(measurement_file, dict) else None,
     )
     if target_vol is None:
         for ev in reversed(events):
@@ -1539,10 +1564,14 @@ class BuildHistoryTracker:
             end_kind = 'build_completed'
             end_status = 'completed'
             end_title = f"Completed {data.get('part_name') or 'model'}"
+        elif review_required:
+            end_kind = 'build_review_required'
+            end_status = 'review_required'
+            end_title = str(data.get('error') or data.get('summary') or 'Review required')
         else:
             end_kind = 'build_failed'
-            end_status = 'review_required' if review_required else 'failed'
-            end_title = str(data.get('error') or data.get('summary') or ('Review required' if review_required else 'Build failed'))
+            end_status = 'failed'
+            end_title = str(data.get('error') or data.get('summary') or 'Build failed')
 
         append_interaction(
             self.job_dir,

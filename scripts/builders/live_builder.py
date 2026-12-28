@@ -16,22 +16,20 @@ import re
 import json
 import time
 import socket
+import threading
+import queue
 import argparse
 import subprocess
 from pathlib import Path
 
-# Add project root and scripts directory to sys.path
+# Add project root and scripts directories to sys.path
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
+for _p in (ROOT_DIR, SCRIPTS_DIR, SCRIPTS_DIR / 'blueprint'):
+    if _p.is_dir() and str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
-try:
-    import blueprint_analyzer
-except ImportError:
-    from scripts import blueprint_analyzer
+import blueprint_analyzer
 
 def get_solidcraft_args(host='127.0.0.1', port=27878):
     """
@@ -68,29 +66,44 @@ def get_solidcraft_args(host='127.0.0.1', port=27878):
     finally:
         s.close()
 
+    allow_any = os.environ.get('CAD_STUDIO_ALLOW_ANY_PATH', '').strip() == '1'
     if is_live:
         args = [cli_path, 'mcp', '--connect', f'{host}:{port}']
         if token:
             args.extend(['--token', token])
-        args.append('--allow-any-path')
+        if allow_any:
+            args.append('--allow-any-path')
         return args, True, f"SolidCraft Desktop GUI ({host}:{port})"
     else:
-        return [cli_path, 'mcp', '--headless', '--allow-any-path'], False, "SolidCraft Headless MCP Engine"
+        args = [cli_path, 'mcp', '--headless']
+        if allow_any:
+            args.append('--allow-any-path')
+        return args, False, "SolidCraft Headless MCP Engine"
 
-def rpc_call(proc, method, params=None, msg_id=1):
+def rpc_call(proc, out_q, method, params=None, msg_id=1, timeout_s=120.0):
     req = {'jsonrpc': '2.0', 'id': msg_id, 'method': method}
     if params:
         req['params'] = params
     payload = json.dumps(req) + '\n'
     proc.stdin.write(payload)
     proc.stdin.flush()
-    line = proc.stdout.readline()
-    if not line:
-        return None
-    try:
-        return json.loads(line)
-    except Exception:
-        return None
+    deadline = time.monotonic() + timeout_s
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"Timed out waiting for SolidCraft RPC reply id={msg_id}")
+        try:
+            line = out_q.get(timeout=min(0.5, remaining))
+        except queue.Empty:
+            continue
+        if line is None:
+            return None
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(msg, dict) and msg.get('id') == msg_id:
+            return msg
 
 def find_candidate_drawings():
     candidates = []
@@ -124,9 +137,9 @@ def analyze_and_build(drawing_path, execute=True):
 
     # Clean display of extracted details
     units = "MMGS"
-    if "ips" in text.lower() or "inch" in text.lower():
+    if re.search(r'\b(?:ips|inch(?:es)?)\b', text, re.I):
         units = "IPS (Inches)"
-    elif "mmgs" in text.lower() or "mm" in text.lower():
+    elif re.search(r'\b(?:mmgs|mm)\b', text, re.I):
         units = "MMGS (Millimeters)"
 
     first_lines = [l.strip() for l in text.splitlines() if l.strip()]
@@ -201,71 +214,114 @@ def analyze_and_build(drawing_path, execute=True):
     sc_file = output_dir / f"{slug}.sc"
     step_file = output_dir / f"{slug}.step"
 
-    proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8')
+    proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace', bufsize=1)
+    out_q = queue.Queue()
 
-    msg_id = 1
-    # 1. Initialize
-    init_res = rpc_call(proc, 'initialize', {'protocolVersion': '2024-11-05', 'capabilities': {}, 'clientInfo': {'name': 'solidflow-live', 'version': '2.0'}}, msg_id=msg_id)
-    msg_id += 1
-
-    # 2. Reset canvas
-    print("→ Resetting SolidCraft canvas (new design)...")
-    rpc_call(proc, 'tools/call', {'name': 'new_design', 'arguments': {}}, msg_id=msg_id)
-    msg_id += 1
-
-    # 3. Stream feature batches
-    for i, (step_name, cmds) in enumerate(steps, start=1):
-        print(f"→ [{i}/{len(steps)}] Building: {step_name} ({len(cmds)} ops)...", end="", flush=True)
-        res = rpc_call(proc, 'tools/call', {'name': 'batch', 'arguments': {'commands': cmds, 'verbose': False}}, msg_id=msg_id)
-        msg_id += 1
-        print(" ✓ Done")
-        time.sleep(0.1)
-
-    # 4. Measure volumetric accuracy
-    print("\n--------------------------------------------------------------------")
-    print(" 5. VOLUMETRIC ACCURACY & PHYSICAL VALIDATION")
-    print("--------------------------------------------------------------------")
-    meas_res = rpc_call(proc, 'tools/call', {'name': 'measure', 'arguments': {}}, msg_id=msg_id)
-    msg_id += 1
-
-    measured_vol = None
-    if meas_res and 'result' in meas_res:
+    def _drain_stdout():
         try:
-            content = json.loads(meas_res['result']['content'][0]['text'])
-            total = content.get('total', {})
-            measured_vol = total.get('volume_mm3')
-            area = total.get('area_mm2')
-            mass = total.get('mass_g')
-            bodies = content.get('bodies', [])
-            bbox = bodies[0].get('bbox', {}) if bodies else {}
-            
-            print(f"Measured Volume:      {measured_vol:,.2f} mm³")
-            print(f"Surface Area:         {area:,.2f} mm²")
-            print(f"Total Mass:           {mass:,.2f} g")
-            if bbox:
-                print(f"Bounding Box:         X:[{bbox.get('min', [0])[0]:.1f}, {bbox.get('max', [0])[0]:.1f}], Y:[{bbox.get('min', [0,0])[1]:.1f}, {bbox.get('max', [0,0])[1]:.1f}], Z:[{bbox.get('min', [0,0,0])[2]:.1f}, {bbox.get('max', [0,0,0])[2]:.1f}] mm")
+            for line in proc.stdout:
+                out_q.put(line)
+        except Exception:
+            pass
+        finally:
+            out_q.put(None)
 
-            if target_vol and measured_vol:
-                err = abs(measured_vol - target_vol) / target_vol * 100
-                print(f"Target Volume:        {target_vol:,.2f} mm³")
-                print(f"Difference:           {measured_vol - target_vol:+,.2f} mm³ ({err:.2f}% error)")
-                if err < 1.0:
-                    print("Accuracy Status:      ✓ HIGH PRECISION (< 1% error - Mechanical Standard Met)")
-                elif err < 5.0:
-                    print("Accuracy Status:      ~ ACCEPTABLE (< 5% error)")
-                else:
-                    print(f"Accuracy Status:      Noticeable variance ({err:.2f}%)")
-        except Exception as pe:
-            print(f"Notice: Parsing measurement: {pe}")
+    def _drain_stderr():
+        try:
+            for _ in proc.stderr:
+                pass
+        except Exception:
+            pass
 
-    # 5. Save & Export
-    rpc_call(proc, 'tools/call', {'name': 'save', 'arguments': {'path': str(sc_file)}}, msg_id=msg_id)
-    msg_id += 1
-    rpc_call(proc, 'tools/call', {'name': 'export', 'arguments': {'path': str(step_file)}}, msg_id=msg_id)
-    msg_id += 1
+    threading.Thread(target=_drain_stdout, daemon=True).start()
+    threading.Thread(target=_drain_stderr, daemon=True).start()
 
-    proc.stdin.close()
-    proc.terminate()
+    try:
+        msg_id = 1
+        # 1. Initialize
+        rpc_call(proc, out_q, 'initialize', {'protocolVersion': '2024-11-05', 'capabilities': {}, 'clientInfo': {'name': 'solidflow-live', 'version': '2.0'}}, msg_id=msg_id)
+        msg_id += 1
+
+        # 2. Reset canvas
+        print("→ Resetting SolidCraft canvas (new design)...")
+        rpc_call(proc, out_q, 'tools/call', {'name': 'new_design', 'arguments': {}}, msg_id=msg_id)
+        msg_id += 1
+
+        # 3. Stream feature batches
+        for i, (step_name, cmds) in enumerate(steps, start=1):
+            print(f"→ [{i}/{len(steps)}] Building: {step_name} ({len(cmds)} ops)...", end="", flush=True)
+            res = rpc_call(proc, out_q, 'tools/call', {'name': 'batch', 'arguments': {'commands': cmds, 'verbose': False}}, msg_id=msg_id)
+            msg_id += 1
+            if not res or res.get('error') or (res.get('result') or {}).get('isError'):
+                print(" ! Notice")
+            else:
+                print(" ✓ Done")
+            time.sleep(0.1)
+
+        # 4. Measure volumetric accuracy
+        print("\n--------------------------------------------------------------------")
+        print(" 5. VOLUMETRIC ACCURACY & PHYSICAL VALIDATION")
+        print("--------------------------------------------------------------------")
+        meas_res = rpc_call(proc, out_q, 'tools/call', {'name': 'measure', 'arguments': {}}, msg_id=msg_id)
+        msg_id += 1
+
+        measured_vol = None
+        if meas_res and 'result' in meas_res:
+            try:
+                content = json.loads(meas_res['result']['content'][0]['text'])
+                total = content.get('total') or {}
+                measured_vol = total.get('volume_mm3')
+                area = total.get('area_mm2')
+                mass = total.get('mass_g')
+                bodies = content.get('bodies') or []
+                bbox = bodies[0].get('bbox', {}) if bodies else {}
+
+                if measured_vol is not None:
+                    print(f"Measured Volume:      {measured_vol:,.2f} mm³")
+                if area is not None:
+                    print(f"Surface Area:         {area:,.2f} mm²")
+                if mass is not None:
+                    print(f"Total Mass:           {mass:,.2f} g")
+                if bbox:
+                    print(f"Bounding Box:         X:[{bbox.get('min', [0])[0]:.1f}, {bbox.get('max', [0])[0]:.1f}], Y:[{bbox.get('min', [0,0])[1]:.1f}, {bbox.get('max', [0,0])[1]:.1f}], Z:[{bbox.get('min', [0,0,0])[2]:.1f}, {bbox.get('max', [0,0,0])[2]:.1f}] mm")
+
+                if target_vol and measured_vol:
+                    err = abs(measured_vol - target_vol) / target_vol * 100
+                    print(f"Target Volume:        {target_vol:,.2f} mm³")
+                    print(f"Difference:           {measured_vol - target_vol:+,.2f} mm³ ({err:.2f}% error)")
+                    if err < 1.0:
+                        print("Accuracy Status:      ✓ HIGH PRECISION (< 1% error - Mechanical Standard Met)")
+                    elif err < 5.0:
+                        print("Accuracy Status:      ~ ACCEPTABLE (< 5% error)")
+                    else:
+                        print(f"Accuracy Status:      Noticeable variance ({err:.2f}%)")
+            except Exception as pe:
+                print(f"Notice: Parsing measurement: {pe}")
+
+        # 5. Save & Export
+        save_res = rpc_call(proc, out_q, 'tools/call', {'name': 'save', 'arguments': {'path': str(sc_file)}}, msg_id=msg_id)
+        msg_id += 1
+        exp_res = rpc_call(proc, out_q, 'tools/call', {'name': 'export', 'arguments': {'path': str(step_file)}}, msg_id=msg_id)
+        msg_id += 1
+        if (save_res or {}).get('error') or ((save_res or {}).get('result') or {}).get('isError'):
+            raise RuntimeError(f"Save failed: {save_res}")
+        if (exp_res or {}).get('error') or ((exp_res or {}).get('result') or {}).get('isError'):
+            raise RuntimeError(f"Export failed: {exp_res}")
+    finally:
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                if pipe:
+                    pipe.close()
+            except Exception:
+                pass
+        try:
+            proc.terminate()
+            proc.wait(timeout=4)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
 
     print("\n--------------------------------------------------------------------")
     print(" 6. EXPORT ARTIFACTS GENERATED")
@@ -277,6 +333,11 @@ def analyze_and_build(drawing_path, execute=True):
     print("=" * 68)
 
 def main():
+    if hasattr(sys.stdout, 'reconfigure'):
+        try:
+            sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+        except Exception:
+            pass
     parser = argparse.ArgumentParser(description="Live SolidCraft CAD Builder & 2D Blueprint Analyzer")
     parser.add_argument('drawing', nargs='?', default=None, help="Path to input 2D blueprint (PDF, PNG, JPG)")
     parser.add_argument('--dry-run', action='store_true', help="Analyze blueprint without executing in SolidCraft")

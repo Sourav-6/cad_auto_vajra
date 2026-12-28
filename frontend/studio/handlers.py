@@ -224,14 +224,23 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         elif path == '/api/convert':
             self.handle_convert()
         elif path == '/api/execute_raw':
-            req = self._read_json_body()
+            try:
+                req = self._read_json_body()
+            except ValueError as exc:
+                self.send_json({'ok': False, 'error': str(exc)}, 400)
+                return
             self.send_json(build_runner.execute_raw_code(req))
         elif path == '/api/test_opencode':
             self.handle_test_opencode()
         elif path == '/api/open_folder':
             self.handle_open_folder()
         elif path == '/api/upload':
-            status_code, payload = preview.process_uploads(self._read_json_body())
+            try:
+                req = self._read_json_body(max_bytes=64 * 1024 * 1024)
+            except ValueError as exc:
+                self.send_json({'ok': False, 'error': str(exc)}, 400)
+                return
+            status_code, payload = preview.process_uploads(req)
             self.send_json(payload, status_code)
         elif path == '/api/stop_build':
             self.handle_stop_build()
@@ -331,7 +340,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         params = urllib.parse.parse_qs(query)
         force_refresh = params.get('refresh', ['0'])[0] in ('1', 'true', 'yes')
         if config.codex_acp_bridge:
-            importlib.reload(config.codex_acp_bridge)
+            if os.environ.get('CAD_STUDIO_DEV_RELOAD', '').strip() == '1':
+                importlib.reload(config.codex_acp_bridge)
             opts = config.codex_acp_bridge.list_codex_options(force_refresh=force_refresh)
             self.send_json({'ok': True, **opts})
         else:
@@ -344,7 +354,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         for _dotenv_candidate in (workspace_dir / '.env', config.ROOT_DIR / '.env'):
             config._load_dotenv_file(_dotenv_candidate)
         if config.api_agent_bridge:
-            importlib.reload(config.api_agent_bridge)
+            if os.environ.get('CAD_STUDIO_DEV_RELOAD', '').strip() == '1':
+                importlib.reload(config.api_agent_bridge)
             opts = config.api_agent_bridge.list_api_models(force_refresh=force_refresh)
             self.send_json({'ok': True, **opts})
         else:
@@ -414,7 +425,11 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         self.send_json(data)
 
     def handle_test_opencode(self):
-        req = self._read_json_body()
+        try:
+            req = self._read_json_body()
+        except ValueError as exc:
+            self.send_json({'ok': False, 'error': str(exc)}, 400)
+            return
         host = str(req.get('host', '127.0.0.1') or '').strip()
         if not _is_loopback_host(host):
             self.send_json({'ok': False, 'error': 'Only loopback hosts (127.0.0.1, localhost, ::1) are allowed.'}, 400)
@@ -448,7 +463,11 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         })
 
     def handle_convert(self):
-        length = int(self.headers.get('Content-Length', 0))
+        try:
+            length = int(self.headers.get('Content-Length', 0))
+        except (TypeError, ValueError):
+            self.send_json({'ok': False, 'error': 'Invalid Content-Length header.'}, 400)
+            return
         if length < 1 or length > 8192:
             self.send_json({'ok': False, 'error': 'Invalid request size.'}, 400)
             return
@@ -486,20 +505,34 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             self.send_json({'ok': False, 'error': str(e)}, 500)
 
     def handle_build(self):
-        req = self._read_json_body()
+        try:
+            req = self._read_json_body()
+        except ValueError as exc:
+            self.send_json({'ok': False, 'error': str(exc)}, 400)
+            return
         status_code, payload = build_runner.run_direct_build(req)
         self.send_json(payload, status_code)
 
-    def _read_json_body(self):
+    def _read_json_body(self, max_bytes=16 * 1024 * 1024):
+        raw_len = self.headers.get('Content-Length', '0')
         try:
-            content_length = int(self.headers.get('Content-Length', 0))
+            content_length = int(raw_len)
         except (TypeError, ValueError):
-            content_length = 0
+            raise ValueError('Invalid Content-Length header.')
+        if content_length < 0:
+            raise ValueError('Invalid Content-Length header.')
+        if content_length > max_bytes:
+            raise ValueError(f'Request body exceeds {max_bytes // (1024 * 1024)} MB limit.')
         body = self.rfile.read(content_length) if content_length > 0 else b'{}'
         if not body:
             return {}
-        data = json.loads(body.decode('utf-8'))
-        return data if isinstance(data, dict) else {}
+        try:
+            data = json.loads(body.decode('utf-8'))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError('Invalid JSON request body.') from exc
+        if not isinstance(data, dict):
+            raise ValueError('JSON request body must be an object.')
+        return data
 
     def handle_sessions(self, query=""):
         try:
@@ -608,7 +641,12 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
 
     def handle_stream_build(self, query):
         params = urllib.parse.parse_qs(query)
-        speed = float(params.get('speed', ['1.0'])[0])
+        try:
+            speed = float(params.get('speed', ['1.0'])[0])
+        except (TypeError, ValueError):
+            speed = 1.0
+        if not (speed == speed and 0.1 <= speed <= 10.0):
+            speed = 1.0
         model = str((params.get('model', [''])[0] or '')).strip()
         reasoning = params.get('reasoning', ['high'])[0]
         fast_mode = params.get('fast_mode', ['off'])[0]
@@ -708,7 +746,13 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
 
 
 def main():
-    port = int(os.environ.get('CAD_STUDIO_PORT', '8080'))
+    raw_port = os.environ.get('CAD_STUDIO_PORT', '').strip()
+    try:
+        port = int(raw_port) if raw_port else 8080
+    except ValueError:
+        port = 8080
+    if not (1 <= port <= 65535):
+        port = 8080
     server_address = (os.environ.get('CAD_STUDIO_HOST', '127.0.0.1'), port)
     httpd = ThreadedHTTPServer(server_address, CADStudioHandler)
     print("\n=======================================================")

@@ -393,7 +393,7 @@ def validate_model(
     if expected_volume_mm3 is not None:
         actual_volume = None
         if isinstance(measure_data, dict):
-            actual_volume = measure_data.get("total", {}).get("volume_mm3")
+            actual_volume = (measure_data.get("total") or {}).get("volume_mm3")
             if actual_volume is None and bodies:
                 try:
                     actual_volume = sum(float(body.get("volume_mm3") or 0) for body in bodies)
@@ -468,14 +468,17 @@ def validate_model(
     needs_input = bool(missing_references)
 
     for check in failed_checks:
-        if check.get("detail"):
-            findings.append(str(check["detail"]))
+        detail = str(check.get("detail") or "").strip()
+        if detail and detail not in findings:
+            findings.append(detail)
     if missing_references:
-        findings.append(
-            "Missing referenced drawing(s): " + ", ".join(missing_references)
-        )
+        msg = "Missing referenced drawing(s): " + ", ".join(missing_references)
+        if msg not in findings:
+            findings.append(msg)
     if isinstance(evidence, dict) and evidence.get("needs_ocr"):
-        findings.append("One or more raster drawings require OCR/visual inspection.")
+        msg = "One or more raster drawings require OCR/visual inspection."
+        if msg not in findings:
+            findings.append(msg)
 
     ok = bool(artifacts.get("ok")) and not failed_checks
 
@@ -496,7 +499,15 @@ def validate_model(
             "action": "Provide a clearer drawing/PDF or confirm the interpreted dimensions.",
         })
     if not artifacts.get("ok"):
-        missing = [name for name in ("sc", "step") if not (artifacts.get(name) or {}).get("exists")]
+        checks_by_name = {
+            str(chk.get("name") or ""): chk
+            for chk in (artifacts.get("checks") or [])
+            if isinstance(chk, dict)
+        }
+        missing = [
+            name for name in ("native_sc", "step")
+            if name in checks_by_name and not checks_by_name[name].get("ok")
+        ]
         detail = "No .sc/.step artifact was produced for this run." if missing else "Required build artifacts are missing/invalid."
         review_items.append({
             "item": "Build artifact status",

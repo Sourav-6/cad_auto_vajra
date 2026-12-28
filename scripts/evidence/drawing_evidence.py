@@ -142,12 +142,12 @@ def _unit_factor(unit: str | None) -> float | None:
 def detect_units(text: str) -> str | None:
     """Return the drawing's declared unit system, if one can be identified."""
     upper = (text or "").upper()
-    if re.search(r"DIMENSIONS\s+ARE\s+IN\s+INCH|INCH(?:ES)?|IPS\b", upper):
+    if re.search(r"DIMENSIONS\s+ARE\s+IN\s+INCH|\bINCH(?:ES)?\b|\bIPS\b", upper):
         return "inch"
-    if re.search(r"DIMENSIONS\s+ARE\s+IN\s+MILLIMET|MILLIMET|MMGS\b", upper):
+    if re.search(r"DIMENSIONS\s+ARE\s+IN\s+MILLIMET|\bMILLIMET|\bMMGS\b|\bMM\b", upper):
         return "mm"
-    if re.search(r"\bMM\b", upper):
-        return "mm"
+    if re.search(r"DIMENSIONS\s+ARE\s+IN\s+CENTIMET|\bCENTIMET|\bCM\b", upper):
+        return "cm"
     return None
 
 
@@ -583,6 +583,8 @@ def _extract_pdf(path: Path, output_dir: Path | None, dpi: int, render_crops: bo
     path_count = sum(page["vector"]["path_count"] for page in pages)
     if not text and image_count:
         document_type = "raster"
+    elif image_count and (path_count or text):
+        document_type = "mixed"
     elif path_count or text:
         document_type = "vector"
     elif image_count:
@@ -688,18 +690,46 @@ def extract_evidence(
     return _extract_image(path, output_dir, render_crops)
 
 
+def _strip_upload_hash(stem: str) -> str:
+    return re.sub(r"_[0-9a-f]{6,12}$", "", str(stem or "").lower())
+
+
 def _resolve_documents(
     documents: list[dict],
     paths: Sequence[Path],
     search_dirs: Sequence[Path] | None,
 ) -> None:
     """Attach resolved file names to references and load referenced drawings once."""
-    search_dirs = [Path(p) for p in (search_dirs or [])]
-    search_dirs.extend(path.parent for path in paths)
-    search_dirs.extend([Path.cwd(), Path(__file__).resolve().parent.parent])
-    by_stem = {Path(doc["name"]).stem.lower(): doc for doc in documents}
-    queue = list(documents)
+    search_roots = [Path(p) for p in (search_dirs or [])]
+    search_roots.extend(path.parent for path in paths)
+    # Deduplicate search dirs while preserving order; avoid scanning cwd or scripts/.
+    dedup_dirs: list[Path] = []
+    seen_dirs: set[Path] = set()
+    for d in search_roots:
+        try:
+            rd = d.resolve()
+        except OSError:
+            continue
+        if rd not in seen_dirs:
+            seen_dirs.add(rd)
+            dedup_dirs.append(rd)
 
+    by_stem: dict[str, dict] = {}
+    visited_paths: set[Path] = set()
+    visited_hashes: set[str] = set()
+    for doc in documents:
+        stem_low = Path(doc["name"]).stem.lower()
+        by_stem[stem_low] = doc
+        by_stem[_strip_upload_hash(stem_low)] = doc
+        if doc.get("path"):
+            try:
+                visited_paths.add(Path(doc["path"]).resolve())
+            except OSError:
+                pass
+        if doc.get("sha256"):
+            visited_hashes.add(str(doc["sha256"]))
+
+    queue = list(documents)
     while queue:
         doc = queue.pop(0)
         resolved: list[dict] = []
@@ -707,20 +737,51 @@ def _resolve_documents(
             key = reference.lower()
             target = by_stem.get(key)
             if target is None:
-                for directory in search_dirs:
-                    if not directory.exists():
+                for directory in dedup_dirs:
+                    if not directory.is_dir():
+                        continue
+                    try:
+                        candidates = list(directory.iterdir())
+                    except OSError:
                         continue
                     matches = [
                         candidate
-                        for candidate in directory.glob(f"{reference}*")
-                        if candidate.is_file() and candidate.suffix.lower() in (".pdf", ".png", ".jpg", ".jpeg")
+                        for candidate in candidates
+                        if candidate.is_file()
+                        and candidate.suffix.lower() in (".pdf", ".png", ".jpg", ".jpeg")
+                        and (
+                            candidate.stem.lower() == key
+                            or _strip_upload_hash(candidate.stem) == key
+                        )
                     ]
                     if matches:
-                        target = extract_evidence(matches[0], output_dir=None, render_crops=False)
-                        target["resolved_from"] = str(matches[0])
-                        documents.append(target)
-                        by_stem[Path(target["name"]).stem.lower()] = target
-                        queue.append(target)
+                        cand_path = matches[0].resolve()
+                        if cand_path in visited_paths:
+                            target = next(
+                                (d for d in documents if d.get("path") and Path(d["path"]).resolve() == cand_path),
+                                None,
+                            )
+                            if target is not None:
+                                by_stem[key] = target
+                            break
+                        visited_paths.add(cand_path)
+                        cand_doc = extract_evidence(cand_path, output_dir=None, render_crops=False)
+                        cand_hash = str(cand_doc.get("sha256") or "")
+                        if cand_hash and cand_hash in visited_hashes:
+                            target = next((d for d in documents if str(d.get("sha256") or "") == cand_hash), None)
+                            if target is not None:
+                                by_stem[key] = target
+                            break
+                        if cand_hash:
+                            visited_hashes.add(cand_hash)
+                        cand_doc["resolved_from"] = str(cand_path)
+                        documents.append(cand_doc)
+                        by_stem[key] = cand_doc
+                        cand_stem = Path(cand_doc["name"]).stem.lower()
+                        by_stem[cand_stem] = cand_doc
+                        by_stem[_strip_upload_hash(cand_stem)] = cand_doc
+                        queue.append(cand_doc)
+                        target = cand_doc
                         break
             resolved.append(
                 {
@@ -826,9 +887,7 @@ def write_evidence_manifest(
         for doc in documents
         for constraint in doc.get("assembly_constraints", [])
     ]
-    document_type = "assembly" if (assembly_items or any(
-        doc.get("resolved_references") for doc in documents
-    )) else "single_part"
+    document_type = "assembly" if (assembly_items or assembly_constraints or len(documents) > 1) else "single_part"
 
     units = next((doc.get("units") for doc in documents if doc.get("units")), None)
     missing = [

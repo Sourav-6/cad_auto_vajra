@@ -2,9 +2,12 @@
 
 import importlib
 import json
+import os
+import queue
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -84,7 +87,7 @@ def _prepare_agent_job(
 def _agent_status_for_result(res_obj):
     if res_obj.get('ok'):
         return 'completed'
-    if res_obj.get('review_required'):
+    if res_obj.get('needs_input') or res_obj.get('review_required'):
         return 'review_required'
     return 'failed'
 
@@ -92,7 +95,6 @@ def _agent_status_for_result(res_obj):
 def execute_raw_code(req):
     """Execute arbitrary JSON commands or Python script from ChatGPT Pro in SolidCraft."""
     output_dir = sessions._output_dir()
-    scripts_dir = Path(config.server_attr('SCRIPTS_DIR', config.SCRIPTS_DIR))
     raw_code = str(req.get('code') or '').strip()
     fmt = req.get('format', 'auto')
 
@@ -117,27 +119,38 @@ def execute_raw_code(req):
             proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8')
             init_req = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2024-11-05', 'capabilities': {}, 'clientInfo': {'name': 'chatgpt-bridge', 'version': '1.0'}}}) + '\n'
             batch_req = json.dumps({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'batch', 'arguments': {'commands': commands, 'verbose': True}}}) + '\n'
-            save_req = json.dumps({'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'save', 'arguments': {'path': str(output_dir / 'chatgpt_design.sc')}}}) + '\n'
-            export_req = json.dumps({'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call', 'params': {'name': 'export', 'arguments': {'path': str(output_dir / 'chatgpt_design.step')}}}) + '\n'
+            sc_target = output_dir / 'chatgpt_design.sc'
+            step_target = output_dir / 'chatgpt_design.step'
+            save_req = json.dumps({'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {'name': 'save', 'arguments': {'path': str(sc_target)}}}) + '\n'
+            export_req = json.dumps({'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call', 'params': {'name': 'export', 'arguments': {'path': str(step_target)}}}) + '\n'
 
-            stdout, _stderr = proc.communicate(input=init_req + batch_req + save_req + export_req, timeout=60)
+            stdout, stderr = proc.communicate(input=init_req + batch_req + save_req + export_req, timeout=60)
             results = []
-            for line in stdout.strip().splitlines():
+            errors = []
+            for line in (stdout or '').strip().splitlines():
                 try:
                     msg = json.loads(line)
-                    if msg.get('id') == 2:
-                        results.append(msg.get('result'))
                 except Exception:
-                    pass
+                    continue
+                mid = msg.get('id')
+                res_obj = msg.get('result') if isinstance(msg.get('result'), dict) else {}
+                if mid == 2:
+                    results.append(msg.get('result'))
+                    if msg.get('error') or res_obj.get('isError'):
+                        errors.append(str(msg.get('error') or res_obj.get('content') or 'Batch execution failed'))
+                elif mid in (3, 4) and (msg.get('error') or res_obj.get('isError')):
+                    errors.append(str(msg.get('error') or res_obj.get('content') or f'Step {mid} failed'))
 
+            has_outputs = sc_target.is_file() and sc_target.stat().st_size > 0 and step_target.is_file() and step_target.stat().st_size > 0
+            ok = (proc.returncode == 0) and not errors and has_outputs
             return {
-                'ok': True,
+                'ok': ok,
                 'mode': 'live_gui' if is_live else 'headless_mcp',
-                'message': f'Successfully executed {len(commands)} SolidCraft commands from ChatGPT Pro',
+                'message': f'Successfully executed {len(commands)} SolidCraft commands from ChatGPT Pro' if ok else ('; '.join(errors)[:400] or (stderr or 'SolidCraft execution failed')[:400]),
                 'command_count': len(commands),
                 'results': results,
-                'step_url': '/output/chatgpt_design.step',
-                'sc_url': '/output/chatgpt_design.sc'
+                'step_url': '/output/chatgpt_design.step' if step_target.is_file() else '',
+                'sc_url': '/output/chatgpt_design.sc' if sc_target.is_file() else '',
             }
         except Exception as e:
             return {'ok': False, 'error': str(e)}
@@ -220,7 +233,8 @@ def run_direct_build(req):
                 tracker.model = model
             if not model:
                 return 400, {'ok': False, 'status': 'error', 'error': 'Select or type an API model before building.'}
-            importlib.reload(config.api_agent_bridge)
+            if os.environ.get('CAD_STUDIO_DEV_RELOAD', '').strip() == '1':
+                importlib.reload(config.api_agent_bridge)
             prep = _prepare_agent_job('api', selected_filenames, primary_filename, prompt, kernel, requested_session_dir, session_name)
             job_dir, sc_path, step_path = prep['job_dir'], prep['sc_path'], prep['step_path']
             sessions._write_session_meta(job_dir, engine=engine, backend=kernel, prompt=prompt)
@@ -242,7 +256,8 @@ def run_direct_build(req):
                 verify_phase=verify_phase,
             )
             elapsed = round(time.time() - t0, 2)
-            sessions._copy_latest_outputs(sc_path, step_path)
+            if res_api.get('ok'):
+                sessions._copy_latest_outputs(sc_path, step_path)
             if job_dir is not None:
                 sessions._write_session_meta(
                     job_dir,
@@ -275,7 +290,7 @@ def run_direct_build(req):
                 'features': res_api.get('features', 1),
                 'live': is_live,
                 'volume_mm3': res_api.get('volume_mm3'),
-                'closed': res_api.get('closed', True),
+                'closed': res_api.get('closed'),
                 'body_count': res_api.get('body_count'),
                 'validation': validation,
                 'usage': res_api.get('usage'),
@@ -291,7 +306,8 @@ def run_direct_build(req):
             return 200, payload
 
         if engine == 'codex' and config.codex_acp_bridge:
-            importlib.reload(config.codex_acp_bridge)
+            if os.environ.get('CAD_STUDIO_DEV_RELOAD', '').strip() == '1':
+                importlib.reload(config.codex_acp_bridge)
             prep = _prepare_agent_job('codex', selected_filenames, primary_filename, prompt, kernel, requested_session_dir, session_name)
             job_dir, sc_path, step_path = prep['job_dir'], prep['sc_path'], prep['step_path']
             sessions._write_session_meta(job_dir, engine=engine, backend=kernel, prompt=prompt)
@@ -315,7 +331,8 @@ def run_direct_build(req):
                 verify_phase=verify_phase,
             )
             elapsed = round(time.time() - t0, 2)
-            sessions._copy_latest_outputs(sc_path, step_path)
+            if res_codex.get('ok'):
+                sessions._copy_latest_outputs(sc_path, step_path)
             if job_dir is not None:
                 sessions._write_session_meta(
                     job_dir,
@@ -348,7 +365,7 @@ def run_direct_build(req):
                 'features': res_codex.get('features', 1),
                 'live': is_live,
                 'volume_mm3': res_codex.get('volume_mm3'),
-                'closed': res_codex.get('closed', True),
+                'closed': res_codex.get('closed'),
                 'body_count': res_codex.get('body_count'),
                 'validation': validation,
                 'usage': res_codex.get('usage'),
@@ -364,12 +381,13 @@ def run_direct_build(req):
             return 200, payload
 
         if config.cad_synthesizer:
-            for mod_name in ('drawing_evidence', 'blueprint_analyzer'):
-                try:
-                    importlib.reload(importlib.import_module(mod_name))
-                except ImportError:
-                    pass
-            importlib.reload(config.cad_synthesizer)
+            if os.environ.get('CAD_STUDIO_DEV_RELOAD', '').strip() == '1':
+                for mod_name in ('drawing_evidence', 'blueprint_analyzer'):
+                    try:
+                        importlib.reload(importlib.import_module(mod_name))
+                    except ImportError:
+                        pass
+                importlib.reload(config.cad_synthesizer)
             steps, part_title = config.cad_synthesizer.synthesize_model_for_input(
                 prompt=prompt,
                 drawing_name=primary_filename,
@@ -402,30 +420,41 @@ def run_direct_build(req):
         save_req = json.dumps({'jsonrpc': '2.0', 'id': 5, 'method': 'tools/call', 'params': {'name': 'save', 'arguments': {'path': str(sc_path)}}}) + '\n'
         export_req = json.dumps({'jsonrpc': '2.0', 'id': 6, 'method': 'tools/call', 'params': {'name': 'export', 'arguments': {'path': str(step_path)}}}) + '\n'
 
-        stdout, _ = proc.communicate(input=init_req + new_req + batch_req + meas_req + save_req + export_req, timeout=60)
+        stdout, stderr = proc.communicate(input=init_req + new_req + batch_req + meas_req + save_req + export_req, timeout=60)
         elapsed = round(time.time() - t0, 2)
 
         measured_vol = None
         is_closed = None
-        for line in stdout.splitlines():
+        rpc_errors = []
+        for line in (stdout or '').splitlines():
             try:
                 msg = json.loads(line)
-                if msg.get('id') == 4 and 'result' in msg:
-                    m_text = msg['result']['content'][0]['text']
-                    m_data = json.loads(m_text)
-                    measured_vol = m_data.get('total', {}).get('volume_mm3')
-                    bodies = m_data.get('bodies', [])
-                    if bodies:
-                        is_closed = bodies[0].get('closed')
             except Exception:
-                pass
+                continue
+            mid = msg.get('id')
+            res_obj = msg.get('result') if isinstance(msg.get('result'), dict) else {}
+            if mid in (3, 5, 6) and (msg.get('error') or res_obj.get('isError')):
+                rpc_errors.append(str(msg.get('error') or res_obj.get('content') or f'Step {mid} failed'))
+            if mid == 4 and 'result' in msg:
+                try:
+                    m_text = res_obj['content'][0]['text']
+                    m_data = json.loads(m_text)
+                    measured_vol = (m_data.get('total') or {}).get('volume_mm3')
+                    bodies = m_data.get('bodies') or []
+                    if bodies:
+                        is_closed = all(bool(b.get('closed')) for b in bodies if isinstance(b, dict))
+                except Exception:
+                    pass
 
-        sessions._copy_latest_outputs(sc_path, step_path)
+        artifacts_ok = sc_path.is_file() and sc_path.stat().st_size > 0 and step_path.is_file() and step_path.stat().st_size > 0
+        build_ok = (proc.returncode == 0) and not rpc_errors and artifacts_ok
+        if build_ok:
+            sessions._copy_latest_outputs(sc_path, step_path)
         if job_dir is not None:
-            copied = sessions._archive_session_outputs(job_dir, sc_path, step_path)
+            copied = sessions._archive_session_outputs(job_dir, sc_path, step_path) if artifacts_ok else False
             sessions._write_session_meta(
                 job_dir,
-                status='completed' if copied else 'failed',
+                status='completed' if (build_ok and copied) else 'failed',
                 engine=engine,
                 part_name=part_title,
                 volume_mm3=measured_vol,
@@ -434,18 +463,18 @@ def run_direct_build(req):
             )
 
         payload = {
-            'ok': True,
+            'ok': build_ok,
             'job_id': job_dir.name if job_dir is not None else '',
             'part_name': part_title,
-            'message': f'Built {part_title} ({elapsed}s)',
+            'message': f'Built {part_title} ({elapsed}s)' if build_ok else ('; '.join(rpc_errors)[:300] or (stderr or 'Build did not produce valid outputs.')[:300]),
             'features': len(steps),
             'live': is_live,
             'volume_mm3': measured_vol,
             'closed': is_closed,
-            'step_file': sessions._output_url(step_path),
-            'sc_file': sessions._output_url(sc_path),
-            'step_url': sessions._output_url(step_path),
-            'sc_url': sessions._output_url(sc_path),
+            'step_file': sessions._output_url(step_path) if step_path.is_file() else '',
+            'sc_file': sessions._output_url(sc_path) if sc_path.is_file() else '',
+            'step_url': sessions._output_url(step_path) if step_path.is_file() else '',
+            'sc_url': sessions._output_url(sc_path) if sc_path.is_file() else '',
             'elapsed_s': elapsed
         }
         tracker.record_completion(payload)
@@ -538,7 +567,8 @@ def run_stream_build(
         for _dotenv_candidate in (workspace_dir / '.env', config.ROOT_DIR / '.env'):
             config._load_dotenv_file(_dotenv_candidate)
         try:
-            importlib.reload(bridge)
+            if os.environ.get('CAD_STUDIO_DEV_RELOAD', '').strip() == '1':
+                importlib.reload(bridge)
             if is_api:
                 api_status = bridge.get_api_status()
                 if not (api_status.get('available') or api_status.get('configured')):
@@ -720,12 +750,13 @@ def run_stream_build(
 
     try:
         if config.cad_synthesizer:
-            for mod_name in ('drawing_evidence', 'blueprint_analyzer'):
-                try:
-                    importlib.reload(importlib.import_module(mod_name))
-                except ImportError:
-                    pass
-            importlib.reload(config.cad_synthesizer)
+            if os.environ.get('CAD_STUDIO_DEV_RELOAD', '').strip() == '1':
+                for mod_name in ('drawing_evidence', 'blueprint_analyzer'):
+                    try:
+                        importlib.reload(importlib.import_module(mod_name))
+                    except ImportError:
+                        pass
+                importlib.reload(config.cad_synthesizer)
             feature_steps, part_title = config.cad_synthesizer.synthesize_model_for_input(
                 prompt=prompt,
                 drawing_name=primary_filename,
@@ -828,21 +859,60 @@ def run_stream_build(
     emit('stage', {'stage': 3, 'status': 'in-progress', 'label': f'Streaming to {dest_desc}'})
     emit('log', {'text': f'Connecting live interaction stream to {dest_desc}...', 'level': 'cherry'})
 
+    proc = None
     try:
-        proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', bufsize=1)
+        proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace', bufsize=1)
         builds._set_build_proc(build_id, proc)
+        out_q = queue.Queue()
+
+        def _drain_stdout():
+            try:
+                for line in proc.stdout:
+                    out_q.put(line)
+            except Exception:
+                pass
+            finally:
+                out_q.put(None)
+
+        def _drain_stderr():
+            try:
+                for _ in proc.stderr:
+                    pass
+            except Exception:
+                pass
+
+        threading.Thread(target=_drain_stdout, daemon=True).start()
+        threading.Thread(target=_drain_stderr, daemon=True).start()
 
         msg_id = 1
-        def rpc(method, rpc_params=None):
+        def rpc(method, rpc_params=None, timeout_s=120.0):
             nonlocal msg_id
-            payload = {'jsonrpc': '2.0', 'id': msg_id, 'method': method}
+            req_id = msg_id
+            msg_id += 1
+            payload = {'jsonrpc': '2.0', 'id': req_id, 'method': method}
             if rpc_params:
                 payload['params'] = rpc_params
             proc.stdin.write(json.dumps(payload) + '\n')
             proc.stdin.flush()
-            msg_id += 1
-            line = proc.stdout.readline()
-            return json.loads(line) if line else None
+            deadline = time.monotonic() + timeout_s
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(f'CAD engine timed out waiting for {method}')
+                if cancel_event.is_set():
+                    return None
+                try:
+                    line = out_q.get(timeout=min(0.5, remaining))
+                except queue.Empty:
+                    continue
+                if line is None:
+                    return None
+                try:
+                    msg = json.loads(line)
+                    if isinstance(msg, dict) and msg.get('id') == req_id:
+                        return msg
+                except json.JSONDecodeError:
+                    continue
 
         rpc('initialize', {'protocolVersion': '2024-11-05', 'capabilities': {}, 'clientInfo': {'name': 'solidflow-live', 'version': '2.0'}})
 
@@ -887,32 +957,37 @@ def run_stream_build(
             time.sleep(0.45 / speed)
 
         measured_vol = None
-        is_closed = True
+        is_closed = None
         measuring_event = {'phase': 'measuring'}
         if job_dir is not None:
             measuring_event['job_id'] = job_dir.name
         emit('metrics', measuring_event)
         m_res = rpc('tools/call', {'name': 'measure', 'arguments': {}})
         try:
-            m_txt = m_res.get('result', {}).get('content', [{}])[0].get('text', '')
+            m_txt = (m_res or {}).get('result', {}).get('content', [{}])[0].get('text', '')
             m_data = json.loads(m_txt) if m_txt else {}
-            measured_vol = m_data.get('total', {}).get('volume_mm3')
-            bodies = m_data.get('bodies', [])
+            measured_vol = (m_data.get('total') or {}).get('volume_mm3')
+            bodies = m_data.get('bodies') or []
             if bodies:
-                is_closed = bodies[0].get('closed', True)
+                is_closed = all(bool(b.get('closed')) for b in bodies if isinstance(b, dict))
         except Exception:
             pass
 
         if measured_vol is not None:
-            measured_event = {'volume_mm3': measured_vol, 'closed': bool(is_closed), 'features': total_steps, 'phase': 'measured'}
+            measured_event = {'volume_mm3': measured_vol, 'closed': is_closed, 'features': total_steps, 'phase': 'measured'}
             if job_dir is not None:
                 measured_event['job_id'] = job_dir.name
             emit('metrics', measured_event)
 
         emit('feature', {'index': total_steps + 1, 'total': total_steps + 1, 'desc': f'Save {slug}.sc & Export {slug}.step', 'pct': 100})
         emit('log', {'text': f'Saving native {slug}.sc and exporting AP242 {slug}.step...', 'level': 'cherry'})
-        rpc('tools/call', {'name': 'save', 'arguments': {'path': str(sc_path)}})
-        rpc('tools/call', {'name': 'export', 'arguments': {'path': str(step_path)}})
+        save_res = rpc('tools/call', {'name': 'save', 'arguments': {'path': str(sc_path)}})
+        exp_res = rpc('tools/call', {'name': 'export', 'arguments': {'path': str(step_path)}})
+        save_err = bool((save_res or {}).get('error') or ((save_res or {}).get('result') or {}).get('isError'))
+        exp_err = bool((exp_res or {}).get('error') or ((exp_res or {}).get('result') or {}).get('isError'))
+        artifacts_ok = sc_path.is_file() and sc_path.stat().st_size > 0 and step_path.is_file() and step_path.stat().st_size > 0
+        if save_err or exp_err or not artifacts_ok:
+            raise RuntimeError('Save or STEP export failed; no valid .sc/.step artifact produced.')
 
         sessions._copy_latest_outputs(sc_path, step_path)
         if job_dir is not None:
@@ -926,10 +1001,6 @@ def run_stream_build(
                 features=total_steps,
                 updated_at=time.strftime('%Y-%m-%dT%H:%M:%S'),
             )
-        try:
-            proc.terminate()
-        except Exception:
-            pass
     except Exception as e:
         measured_vol = None
         is_closed = False
@@ -946,6 +1017,19 @@ def run_stream_build(
             'error': str(e),
         })
         return
+    finally:
+        if proc is not None:
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                try:
+                    if pipe:
+                        pipe.close()
+                except Exception:
+                    pass
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:
+                builds._kill_proc_tree(proc)
 
     emit('stage', {'stage': 3, 'status': 'completed', 'label': 'Live Injection Complete'})
     emit('stage', {'stage': 4, 'status': 'in-progress', 'label': 'Topology Verification'})
