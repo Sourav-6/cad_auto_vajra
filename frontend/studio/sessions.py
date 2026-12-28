@@ -27,47 +27,32 @@ def _workspace_dir():
 
 
 def _resolve_drawing_path(filename, job_dir=None):
-    """Find an input drawing file scoped strictly to the current job folder or uploads."""
+    """Find an input drawing file scoped strictly to the current job folder, uploads, or workspace root."""
     if not filename:
         return None
-    jobs_dir = _jobs_dir()
-    uploads_dir = _uploads_dir()
-    workspace_dir = _workspace_dir()
-    output_dir = _output_dir()
+    uploads_dir = _uploads_dir().resolve()
+    workspace_dir = _workspace_dir().resolve()
 
-    name_only = Path(filename).name
+    name_only = Path(str(filename)).name
     candidates = []
     if job_dir:
-        candidates.append(Path(job_dir) / 'inputs' / name_only)
-        candidates.append(Path(job_dir) / name_only)
+        j_res = Path(job_dir).resolve()
+        candidates.append((j_res, j_res / 'inputs' / name_only))
+        candidates.append((j_res, j_res / name_only))
     candidates.extend([
-        uploads_dir / filename,
-        uploads_dir / name_only,
-        workspace_dir / filename,
-        workspace_dir / name_only,
+        (uploads_dir, uploads_dir / str(filename)),
+        (uploads_dir, uploads_dir / name_only),
+        (workspace_dir, workspace_dir / name_only),
     ])
-    raw_cand = Path(filename)
-    if raw_cand.is_file():
+    for root, cand in candidates:
         try:
-            jobs_resolved = jobs_dir.resolve()
-            cand_resolved = raw_cand.resolve()
-            if not cand_resolved.is_relative_to(jobs_resolved) or (job_dir and cand_resolved.is_relative_to(Path(job_dir).resolve())):
-                candidates.append(raw_cand)
-        except OSError:
-            pass
-    for cand in candidates:
-        if cand.exists() and cand.is_file():
-            return cand
-    output_resolved = output_dir.resolve()
-    for matched in workspace_dir.rglob(name_only):
-        try:
-            resolved = matched.resolve()
-            if resolved.is_relative_to(output_resolved):
+            resolved = cand.resolve()
+            if not resolved.is_relative_to(root):
                 continue
+            if resolved.is_file():
+                return resolved
         except OSError:
             continue
-        if matched.is_file():
-            return matched
     return None
 
 

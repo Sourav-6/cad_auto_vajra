@@ -12,7 +12,7 @@ def _load_dotenv_file(path):
         env_path = Path(path)
         if not env_path.is_file():
             return False
-        for raw in env_path.read_text(encoding='utf-8').splitlines():
+        for raw in env_path.read_text(encoding='utf-8-sig').splitlines():
             line = raw.strip()
             if not line or line.startswith('#') or '=' not in line:
                 continue
@@ -66,15 +66,15 @@ UPLOADS_DIR = ROOT_DIR / 'uploads'
 SESSION_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
 SESSION_FILE_EXTS = ('.sc', '.sldprt', '.sldasm', '.step', '.stp', '.json', '.png', '.stl', '.3mf', '.obj')
 
+for _dotenv_candidate in (WORKSPACE_DIR / '.env', ROOT_DIR / '.env'):
+    _load_dotenv_file(_dotenv_candidate)
+
 KERNEL_SOLIDCRAFT = 'solidcraft'
 KERNEL_SOLIDWORKS = 'solidworks'
 KERNELS = (KERNEL_SOLIDCRAFT, KERNEL_SOLIDWORKS)
 DEFAULT_KERNEL = str(os.environ.get('CAD_BACKEND') or KERNEL_SOLIDCRAFT).strip().lower()
 if DEFAULT_KERNEL not in KERNELS:
     DEFAULT_KERNEL = KERNEL_SOLIDCRAFT
-
-for _dotenv_candidate in (WORKSPACE_DIR / '.env', ROOT_DIR / '.env'):
-    _load_dotenv_file(_dotenv_candidate)
 
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))

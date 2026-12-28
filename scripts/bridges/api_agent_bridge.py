@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -82,6 +83,9 @@ _ALLOWED_TOOL_NAMES = {
     "list_commands",
     "describe_command",
     "validate",
+    "set_parameter",
+    "check_parameters",
+    "body.rename",
 }
 _ALLOWED_TOOL_PREFIXES = (
     "solid.",
@@ -365,7 +369,30 @@ class ApiRequestError(RuntimeError):
         self.url = url
 
 
+def _contains_blocked_command(value: Any) -> Optional[str]:
+    """Recursively reject blocked file/lifecycle commands nested inside batch/execute payloads."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if str(k).strip().lower() in ("command", "tool", "name") and isinstance(v, str):
+                cand = v.strip().lower()
+                tail = cand.rsplit(".", 1)[-1]
+                if cand in _BLOCKED_TOOLS or tail in _BLOCKED_TOOLS or any(tok in tail for tok in ("save", "export", "delete", "unlink", "write_file")):
+                    return cand
+            found = _contains_blocked_command(v)
+            if found:
+                return found
+    elif isinstance(value, list):
+        for item in value:
+            found = _contains_blocked_command(item)
+            if found:
+                return found
+    return None
+
+
 def _request_json(url: str, cfg: Dict[str, Any], timeout_s: float, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError(f"Unsupported or unsafe API URL scheme/format: {parsed.scheme or 'none'}")
     data = None if payload is None else json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers=_auth_headers(cfg), method="POST" if payload is not None else "GET")
     try:
@@ -970,6 +997,18 @@ def _scrub_secret(text: Any, secret: str = "") -> str:
     return msg
 
 
+def _scrub_nested(value: Any, secret: str = "", depth: int = 0) -> Any:
+    if not secret or len(secret) < 4 or depth > 8:
+        return value
+    if isinstance(value, str):
+        return value.replace(secret, "[REDACTED]")
+    if isinstance(value, dict):
+        return {k: _scrub_nested(v, secret, depth + 1) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_scrub_nested(item, secret, depth + 1) for item in value]
+    return value
+
+
 def build_with_api(
     file_path=None,
     file_paths=None,
@@ -995,6 +1034,14 @@ def build_with_api(
     """Build a part by driving SolidCraft MCP with an OpenAI-compatible model."""
     cfg = get_api_config(api_model)
     if isinstance(api_config_override, dict):
+        override_changes_target = any(
+            str(api_config_override.get(k) or "").strip()
+            for k in ("base_url", "key_header", "key_prefix")
+        )
+        has_override_key = bool(str(api_config_override.get("api_key") or "").strip())
+        if override_changes_target and not has_override_key:
+            # Never forward server credentials to a caller-supplied endpoint or header format.
+            cfg["api_key"] = ""
         for key in ("base_url", "api_key", "model", "chat_path", "key_header", "key_prefix", "include_images"):
             val = api_config_override.get(key)
             if val is None:
@@ -1026,12 +1073,7 @@ def build_with_api(
     def emit(event_type: str, data: Dict[str, Any]) -> None:
         if on_event:
             try:
-                safe_data = data
-                if secret_key and isinstance(data, dict):
-                    safe_data = {
-                        k: (_scrub_secret(v, secret_key) if isinstance(v, str) else v)
-                        for k, v in data.items()
-                    }
+                safe_data = _scrub_nested(data, secret_key) if (secret_key and isinstance(data, dict)) else data
                 on_event(event_type, safe_data)
             except Exception:
                 pass
@@ -1053,7 +1095,9 @@ def build_with_api(
             cli_path = r"C:\Program Files\SolidCraft\solidcraft-cli.exe"
             if not os.path.exists(cli_path):
                 cli_path = "solidcraft-cli"
-            solidcraft_args = [cli_path, "mcp", "--headless", "--allow-any-path"]
+            solidcraft_args = [cli_path, "mcp", "--headless"]
+            if os.environ.get("CAD_STUDIO_ALLOW_ANY_PATH", "").strip() == "1":
+                solidcraft_args.append("--allow-any-path")
 
     resolved_paths: List[Path] = []
     for candidate in list(file_paths or []) + ([file_path] if file_path else []):
@@ -1075,9 +1119,13 @@ def build_with_api(
             if not job_dir:
                 job_dir = resume_dir
             if not sc_path and prev_checkpoint.get("sc_path"):
-                sc_path = Path(str(prev_checkpoint["sc_path"]))
+                cand_sc = Path(str(prev_checkpoint["sc_path"])).resolve()
+                if cand_sc.is_relative_to(resume_dir):
+                    sc_path = cand_sc
             if not step_path and prev_checkpoint.get("step_path"):
-                step_path = Path(str(prev_checkpoint["step_path"]))
+                cand_step = Path(str(prev_checkpoint["step_path"])).resolve()
+                if cand_step.is_relative_to(resume_dir):
+                    step_path = cand_step
     if job_dir is None:
         job_dir = workspace / "output" / "jobs" / uuid.uuid4().hex
     job_dir = Path(job_dir).resolve()
@@ -1182,6 +1230,58 @@ def build_with_api(
         emit("heartbeat", {"elapsed_s": int(time.time() - started_at)})
 
     try:
+        user_confirmed_pre = _has_user_confirmation(prompt)
+        missing_refs_pre = list((evidence or {}).get("missing_references") or [])
+        if missing_refs_pre and not user_confirmed_pre:
+            status = "review_required"
+            findings_pre = ["Missing referenced drawing(s): " + ", ".join(missing_refs_pre)]
+            _write_checkpoint(job_dir, checkpoint_state({
+                "status": "review_required",
+                "failure_reason": findings_pre[0],
+                "completed_outputs": [],
+            }))
+            val_pre = {
+                "ok": False,
+                "review_required": True,
+                "needs_input": True,
+                "missing_references": missing_refs_pre,
+                "clarification": findings_pre[0],
+                "review_summary": findings_pre[0],
+                "source": "api",
+                "findings": findings_pre,
+                "checks": [],
+                "artifacts": {"ok": False, "checks": [], "findings": []},
+                "requirements": {"total": 0, "passed": 0, "failed": 0, "unchecked": 0, "items": []},
+                "volume_mm3": None,
+                "body_count": 0,
+                "closed": False,
+            }
+            val_pre_path = job_dir / "validation.json"
+            val_pre_path.write_text(json.dumps(val_pre, indent=2, ensure_ascii=False), encoding="utf-8")
+            emit("validation", val_pre)
+            emit("log", {"text": "[API] Stopped before modeling: " + findings_pre[0], "level": "warning"})
+            return {
+                "ok": False,
+                "cancelled": False,
+                "resumable": True,
+                "review_required": True,
+                "needs_input": True,
+                "missing_references": missing_refs_pre,
+                "part_name": provisional_title,
+                "features": 0,
+                "volume_mm3": None,
+                "closed": False,
+                "body_count": 0,
+                "summary": findings_pre[0],
+                "usage": usage_stats,
+                "evidence_path": str(evidence_path) if evidence_path else None,
+                "validation_path": str(val_pre_path),
+                "job_dir": str(job_dir),
+                "completed_outputs": [],
+                "artifacts": {"sc_path": None, "step_path": None},
+                "validation": val_pre,
+            }
+
         emit("stage", {"stage": 1, "status": "in-progress", "label": f"Starting API agent + {product_name} MCP"})
         emit("log", {"text": f"[API] Endpoint: {cfg['base_url']} | Model: {cfg['model']}", "level": "cherry"})
         emit("log", {"text": f"[API] Launching {product_name} MCP: {Path(solidcraft_args[0]).name}", "level": "muted"})
@@ -1217,10 +1317,18 @@ def build_with_api(
                 "level": "warning",
             })
 
-        if prev_checkpoint and prev_checkpoint.get("partial_sc_path") and Path(prev_checkpoint["partial_sc_path"]).exists():
-            partial_sc_path = Path(prev_checkpoint["partial_sc_path"])
-            mcp.call_tool("open", {"path": str(partial_sc_path)}, timeout_s=cfg["tool_timeout_s"], cancel_event=cancel_event, heartbeat=heartbeat)
-            emit("log", {"text": f"[API] Resuming from partial canvas snapshot: {partial_sc_path}", "level": "muted"})
+        if prev_checkpoint and prev_checkpoint.get("partial_sc_path"):
+            cand_partial = Path(str(prev_checkpoint["partial_sc_path"])).resolve()
+            if cand_partial.is_relative_to(job_dir) and cand_partial.exists():
+                partial_sc_path = cand_partial
+                mcp.call_tool("open", {"path": str(partial_sc_path)}, timeout_s=cfg["tool_timeout_s"], cancel_event=cancel_event, heartbeat=heartbeat)
+                emit("log", {"text": f"[API] Resuming from partial canvas snapshot: {partial_sc_path}", "level": "muted"})
+            elif sc_path.exists():
+                mcp.call_tool("open", {"path": str(sc_path)}, timeout_s=cfg["tool_timeout_s"], cancel_event=cancel_event, heartbeat=heartbeat)
+                emit("log", {"text": f"[API] Resuming existing design: {sc_path}", "level": "muted"})
+            else:
+                mcp.call_tool("new_design", {}, timeout_s=cfg["tool_timeout_s"], cancel_event=cancel_event, heartbeat=heartbeat)
+                emit("log", {"text": "[API] Viewport reset: starting a fresh design.", "level": "muted"})
         elif prev_checkpoint and sc_path.exists():
             mcp.call_tool("open", {"path": str(sc_path)}, timeout_s=cfg["tool_timeout_s"], cancel_event=cancel_event, heartbeat=heartbeat)
             emit("log", {"text": f"[API] Resuming existing design: {sc_path}", "level": "muted"})
@@ -1266,9 +1374,14 @@ def build_with_api(
             for message in messages
         )
         step = 0
+        deadline = started_at + float(cfg.get("timeout_s") or 2400)
         while step < cfg["max_steps"]:
             if cancel_event is not None and cancel_event.is_set():
                 raise RuntimeError("Cancelled by user")
+            if time.time() > deadline:
+                final_text = "(The agent reached the build timeout before finishing.)"
+                emit("log", {"text": "[API] Build timeout reached; verifying the current design.", "level": "warning"})
+                break
             step += 1
             emit("log", {"text": f"[API] Model turn {step}: thinking...", "level": "muted"})
             payload: Dict[str, Any] = {
@@ -1354,6 +1467,10 @@ def build_with_api(
                     if not _is_allowed_tool(original_name):
                         result_text = f"ERROR: tool `{original_name}` is not available in this build mode."
                         result = {"isError": True}
+                    elif original_name in ("batch", "execute") and _contains_blocked_command(arguments):
+                        blocked_inner = _contains_blocked_command(arguments)
+                        result_text = f"ERROR: nested command `{blocked_inner}` is blocked in this build mode."
+                        result = {"isError": True}
                     else:
                         try:
                             result = mcp.call_tool(
@@ -1431,18 +1548,25 @@ def build_with_api(
 
         save_error = ""
         try:
-            mcp.call_tool("save", {"path": str(sc_path)}, timeout_s=cfg["tool_timeout_s"], cancel_event=cancel_event, heartbeat=heartbeat)
+            save_res = mcp.call_tool("save", {"path": str(sc_path)}, timeout_s=cfg["tool_timeout_s"], cancel_event=cancel_event, heartbeat=heartbeat)
+            if isinstance(save_res, dict) and save_res.get("isError"):
+                save_error = f"Save failed: {_mcp_result_text(save_res)[:300]}"
+                emit("log", {"text": f"[API] {save_error}", "level": "warning"})
         except Exception as exc:
-            save_error = f"Save failed: {exc}"
+            save_error = f"Save failed: {_scrub_secret(exc, secret_key)}"
             emit("log", {"text": f"[API] {save_error}", "level": "warning"})
         try:
-            mcp.call_tool("export", {"path": str(step_path)}, timeout_s=cfg["tool_timeout_s"], cancel_event=cancel_event, heartbeat=heartbeat)
+            exp_res = mcp.call_tool("export", {"path": str(step_path)}, timeout_s=cfg["tool_timeout_s"], cancel_event=cancel_event, heartbeat=heartbeat)
+            if isinstance(exp_res, dict) and exp_res.get("isError"):
+                exp_msg = f"STEP export failed: {_mcp_result_text(exp_res)[:300]}"
+                save_error = (save_error + " " if save_error else "") + exp_msg
+                emit("log", {"text": f"[API] {exp_msg}", "level": "warning"})
         except Exception as exc:
-            save_error = (save_error + " " if save_error else "") + f"STEP export failed: {exc}"
-            emit("log", {"text": f"[API] STEP export failed: {exc}", "level": "warning"})
+            save_error = (save_error + " " if save_error else "") + f"STEP export failed: {_scrub_secret(exc, secret_key)}"
+            emit("log", {"text": f"[API] STEP export failed: {_scrub_secret(exc, secret_key)}", "level": "warning"})
 
         measured_vol = None
-        is_closed = None if not verify_phase else True
+        is_closed = None if not verify_phase else False
         body_count = 0
         measure_data: Dict[str, Any] = {}
         if verify_phase:
@@ -1475,7 +1599,11 @@ def build_with_api(
         else:
             emit("log", {"text": "[API] Verification phase skipped by user; saved outputs without measuring.", "level": "warning"})
 
-        artifact_paths = [path for path in (sc_path, step_path) if path and Path(path).exists() and Path(path).stat().st_size > 0]
+        artifact_paths = [
+            path for path in (sc_path, step_path)
+            if path and Path(path).exists() and Path(path).stat().st_size > 0
+            and Path(path).stat().st_mtime >= started_at - 5
+        ]
         completed_outputs = [
             {"name": Path(path).name, "path": str(Path(path).resolve()), "kind": Path(path).suffix.lstrip(".").lower()}
             for path in artifact_paths

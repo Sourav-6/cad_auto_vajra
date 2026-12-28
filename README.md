@@ -25,7 +25,9 @@ The job states are `analyzing`, `building`, `completed`, `review_required`, `uns
 
 The agent can use SolidCraft sketches, extrudes, revolves, sweeps, lofts, holes, fillets, patterns, mirrors, and other approved feature commands. It can submit at most 160 commands per build and make three build attempts. Complex freeform surfaces, assemblies, many annotations and tolerances, and drawings without enough views can still need manual modeling. The PDF input limit is 20 MB and 12 pages. OpenAI API use incurs account charges.
 
-The older text and image builder remains available through **Watch Agent Build**. For a selected PDF, that button routes to the validated PDF conversion flow.
+The older text and image builder remains available through **Watch Agent Build**. For a selected PDF, that button routes to the validated PDF conversion flow. A legacy `/api/convert` endpoint also remains on the server for backward compatibility (unused by the current modular UI).
+
+For external AI agent integrations, see the opt-in authenticated `/api/v1/agent/*` gateway documented in [docs/AGENT_API.md](docs/AGENT_API.md). `.env` files in the repo root (or `frontend/.env`) are auto-loaded on startup without overriding shell environment variables.
 
 ## Build sessions
 
@@ -157,9 +159,12 @@ Exit codes: `0` pass, `2` SolidWorks/pywin32 unavailable, `1` geometry/assertion
   generation is not implemented.
 - Real SolidWorks 2026 smoke verified (34.4.1): `--case all`, wave-a, and wave-b pass
   (`output/smoke_sw_verify_*`).
+- `CAD_STUDIO_ALLOW_ANY_PATH=1` is required to opt in to `--allow-any-path` on `solidcraft-cli mcp`; `CAD_STUDIO_ALLOW_EXECUTE_RAW=1` is required to enable raw Python in `/api/execute_raw` (disabled by default for local security).
+- `SOLIDWORKS_ALLOWED_ROOTS` optionally overrides the workspace roots permitted by the SolidWorks MCP server (`output/` and `frontend/uploads/` by default).
 - Best-effort commands (W1c3 sketch offset/project/trim/fillet/chamfer, W2b Hole Wizard
   countersink/shell/draft, W3 sweep/loft/rib) still need real-SW signature verification;
-  emboss, offset/replace/split face, and curves/splines are not implemented yet.
+  offset/replace/split face and some curve/spline commands are still pending.
+- The SolidWorks translator currently registers 90 supported command IDs (`105` total including explicitly unsupported commands).
 - Notebooks, headless CI, and cloud/3DEXPERIENCE/4D PDM integration are out of scope for v1.
 
 ## Verify

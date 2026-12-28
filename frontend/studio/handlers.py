@@ -24,6 +24,49 @@ class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
     allow_reuse_address = (os.name != 'nt')
 
 
+def _is_loopback_host(hostname):
+    h = str(hostname or '').strip().lower().strip('[]')
+    return h in ('127.0.0.1', 'localhost', '::1')
+
+
+def _is_allowed_local_origin(origin):
+    if not origin:
+        return True
+    try:
+        parsed = urllib.parse.urlparse(origin)
+        return parsed.scheme in ('http', 'https') and _is_loopback_host(parsed.hostname)
+    except Exception:
+        return False
+
+
+_STATIC_ALLOWED_EXTS = {'.html', '.css', '.js', '.mjs', '.png', '.jpg', '.jpeg', '.svg', '.ico', '.woff2'}
+
+
+def _is_safe_static_relpath(raw_path):
+    decoded = raw_path
+    for _ in range(4):
+        nxt = urllib.parse.unquote(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    if '\x00' in decoded or '\\' in decoded:
+        return None
+    low = decoded.lower()
+    parts = [p for p in low.split('/') if p]
+    if not parts:
+        return 'index.html'
+    if any(p in ('.', '..') or p.startswith('.') or p.endswith(('.', ' ')) or p == '__pycache__' for p in parts):
+        return None
+    if parts[0] == 'studio' or low.endswith(('.py', '.pyc', '.pyo')):
+        return None
+    if parts[0] not in ('css', 'js', 'index.html'):
+        return None
+    rel = '/'.join(p for p in decoded.split('/') if p)
+    if Path(rel).suffix.lower() not in _STATIC_ALLOWED_EXTS:
+        return None
+    return rel
+
+
 class CADStudioHandler(SimpleHTTPRequestHandler):
     extensions_map = {
         **SimpleHTTPRequestHandler.extensions_map,
@@ -52,12 +95,39 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         self._cache_control_sent = False
         super().end_headers()
 
+    def _cors_origin(self):
+        origin = str(self.headers.get('Origin') or '').strip()
+        if origin and _is_allowed_local_origin(origin):
+            return origin
+        return None
+
+    def _send_cors_headers(self):
+        origin = self._cors_origin()
+        if origin:
+            self.send_header('Access-Control-Allow-Origin', origin)
+            self.send_header('Vary', 'Origin')
+
+    def _require_local_request(self):
+        host_hdr = str(self.headers.get('Host') or '').strip()
+        if host_hdr:
+            host_only = host_hdr.split(']', 1)[0].lstrip('[') if host_hdr.startswith('[') else host_hdr.split(':', 1)[0]
+            if not _is_loopback_host(host_only):
+                self.send_json({'ok': False, 'error': 'Forbidden Host header'}, 403)
+                return False
+        origin = str(self.headers.get('Origin') or '').strip()
+        if origin and not _is_allowed_local_origin(origin):
+            self.send_json({'ok': False, 'error': 'Cross-origin request blocked'}, 403)
+            return False
+        return True
+
     def do_OPTIONS(self):
         parsed = urllib.parse.urlparse(self.path)
         if agent_api.dispatch(self, 'OPTIONS', parsed):
             return
+        if not self._require_local_request():
+            return
         self.send_response(200)
-        self.send_header('Access-Control-Allow-Origin', '*')
+        self._send_cors_headers()
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
         self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization')
         self.end_headers()
@@ -85,6 +155,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         elif path == '/api/pdf_preview':
             self._send_binary_or_json(*preview.render_pdf_preview_png(parsed.query), content_type='image/png')
         elif path == '/api/open_folder':
+            if not self._require_local_request():
+                return
             self.handle_open_folder()
         elif path == '/api/resumable_jobs':
             self.send_json(sessions.resumable_jobs_payload())
@@ -113,18 +185,24 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             else:
                 self.send_error(404, 'index.html not found')
         else:
-            # Never expose backend Python modules, bytecode, or dotfiles via static fallback.
-            lower_path = path.lower()
-            parts = [p for p in lower_path.split('/') if p]
-            if (
-                lower_path.endswith(('.py', '.pyc', '.pyo'))
-                or '__pycache__' in parts
-                or any(p == '.env' or p.startswith('.env.') for p in parts)
-                or (parts and parts[0] == 'studio')
-            ):
+            # Explicit allowlist after iterative URL-decoding; never serve backend Python, dotfiles, or studio/.
+            safe_rel = _is_safe_static_relpath(path)
+            if not safe_rel:
                 self.send_error(404, 'File not found')
                 return
-            super().do_GET()
+            root_resolved = config.ROOT_DIR.resolve()
+            cand = (root_resolved / safe_rel).resolve()
+            if not cand.is_relative_to(root_resolved) or not cand.is_file():
+                self.send_error(404, 'File not found')
+                return
+            data = cand.read_bytes()
+            ctype = self.guess_type(str(cand))
+            self.send_response(200)
+            self.send_header('Content-Type', ctype)
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
 
     def do_DELETE(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -138,17 +216,31 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             return
         path = parsed.path
 
+        if not self._require_local_request():
+            return
+
         if path == '/api/build':
             self.handle_build()
         elif path == '/api/convert':
             self.handle_convert()
         elif path == '/api/execute_raw':
-            req = self._read_json_body()
+            try:
+                req = self._read_json_body()
+            except ValueError as exc:
+                self.send_json({'ok': False, 'error': str(exc)}, 400)
+                return
             self.send_json(build_runner.execute_raw_code(req))
         elif path == '/api/test_opencode':
             self.handle_test_opencode()
+        elif path == '/api/open_folder':
+            self.handle_open_folder()
         elif path == '/api/upload':
-            status_code, payload = preview.process_uploads(self._read_json_body())
+            try:
+                req = self._read_json_body(max_bytes=64 * 1024 * 1024)
+            except ValueError as exc:
+                self.send_json({'ok': False, 'error': str(exc)}, 400)
+                return
+            status_code, payload = preview.process_uploads(req)
             self.send_json(payload, status_code)
         elif path == '/api/stop_build':
             self.handle_stop_build()
@@ -174,7 +266,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         self.send_header('Content-Length', str(len(body)))
         for key, value in (headers or {}).items():
             self.send_header(key, value)
-        self.send_header('Access-Control-Allow-Origin', '*')
+        self._send_cors_headers()
         self.end_headers()
         self.wfile.write(body)
 
@@ -189,10 +281,10 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             return
         self.send_response(200)
         safe_dl = re.sub(r'[^A-Za-z0-9._-]+', '_', Path(rel_name).name).strip('._') or 'artifact'
-        if rel_name.endswith(('.step', '.stp')):
+        if rel_name.lower().endswith(('.step', '.stp')):
             self.send_header('Content-Type', 'application/step')
             self.send_header('Content-Disposition', f'attachment; filename="{safe_dl}"')
-        elif rel_name.endswith(('.sc', '.sldprt', '.sldasm')):
+        elif rel_name.lower().endswith(('.sc', '.sldprt', '.sldasm')):
             self.send_header('Content-Type', 'application/octet-stream')
             self.send_header('Content-Disposition', f'attachment; filename="{safe_dl}"')
         elif rel_name.lower().endswith('.png'):
@@ -207,11 +299,12 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             self.send_header('Content-Type', 'application/json; charset=utf-8')
         else:
             self.send_header('Content-Type', 'text/plain; charset=utf-8')
+        self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Content-Length', str(target_file.stat().st_size))
-        self.send_header('Access-Control-Allow-Origin', '*')
+        self._send_cors_headers()
         self.end_headers()
         with open(target_file, 'rb') as f:
-            self.wfile.write(f.read())
+            shutil.copyfileobj(f, self.wfile)
 
     def _serve_upload_file(self, rel_name):
         uploads_dir = sessions._uploads_dir()
@@ -238,16 +331,17 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             self.send_header('Content-Type', 'application/octet-stream')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Content-Length', str(target_file.stat().st_size))
-        self.send_header('Access-Control-Allow-Origin', '*')
+        self._send_cors_headers()
         self.end_headers()
         with open(target_file, 'rb') as f:
-            self.wfile.write(f.read())
+            shutil.copyfileobj(f, self.wfile)
 
     def handle_codex_options(self, query=""):
         params = urllib.parse.parse_qs(query)
         force_refresh = params.get('refresh', ['0'])[0] in ('1', 'true', 'yes')
         if config.codex_acp_bridge:
-            importlib.reload(config.codex_acp_bridge)
+            if os.environ.get('CAD_STUDIO_DEV_RELOAD', '').strip() == '1':
+                importlib.reload(config.codex_acp_bridge)
             opts = config.codex_acp_bridge.list_codex_options(force_refresh=force_refresh)
             self.send_json({'ok': True, **opts})
         else:
@@ -260,7 +354,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         for _dotenv_candidate in (workspace_dir / '.env', config.ROOT_DIR / '.env'):
             config._load_dotenv_file(_dotenv_candidate)
         if config.api_agent_bridge:
-            importlib.reload(config.api_agent_bridge)
+            if os.environ.get('CAD_STUDIO_DEV_RELOAD', '').strip() == '1':
+                importlib.reload(config.api_agent_bridge)
             opts = config.api_agent_bridge.list_api_models(force_refresh=force_refresh)
             self.send_json({'ok': True, **opts})
         else:
@@ -330,10 +425,24 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         self.send_json(data)
 
     def handle_test_opencode(self):
-        req = self._read_json_body()
-        host = req.get('host', '127.0.0.1')
-        port = int(req.get('port', 4096))
-        model = req.get('model', 'qwen2.5-coder-32b')
+        try:
+            req = self._read_json_body()
+        except ValueError as exc:
+            self.send_json({'ok': False, 'error': str(exc)}, 400)
+            return
+        host = str(req.get('host', '127.0.0.1') or '').strip()
+        if not _is_loopback_host(host):
+            self.send_json({'ok': False, 'error': 'Only loopback hosts (127.0.0.1, localhost, ::1) are allowed.'}, 400)
+            return
+        try:
+            port = int(req.get('port', 4096))
+        except (TypeError, ValueError):
+            self.send_json({'ok': False, 'error': 'Invalid port number.'}, 400)
+            return
+        if not (1 <= port <= 65535):
+            self.send_json({'ok': False, 'error': 'Port must be between 1 and 65535.'}, 400)
+            return
+        model = str(req.get('model', 'qwen2.5-coder-32b') or '')[:120]
 
         t0 = time.time()
         is_live = builds.check_socket(host, port, timeout=0.8)
@@ -354,7 +463,11 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         })
 
     def handle_convert(self):
-        length = int(self.headers.get('Content-Length', 0))
+        try:
+            length = int(self.headers.get('Content-Length', 0))
+        except (TypeError, ValueError):
+            self.send_json({'ok': False, 'error': 'Invalid Content-Length header.'}, 400)
+            return
         if length < 1 or length > 8192:
             self.send_json({'ok': False, 'error': 'Invalid request size.'}, 400)
             return
@@ -383,25 +496,43 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         try:
             if sys.platform == 'win32':
                 os.startfile(str(output_dir))
+            elif sys.platform == 'darwin':
+                subprocess.Popen(['open', str(output_dir)])
+            else:
+                subprocess.Popen(['xdg-open', str(output_dir)])
             self.send_json({'ok': True, 'path': str(output_dir)})
         except Exception as e:
-            self.send_json({'ok': False, 'error': str(e)})
+            self.send_json({'ok': False, 'error': str(e)}, 500)
 
     def handle_build(self):
-        req = self._read_json_body()
+        try:
+            req = self._read_json_body()
+        except ValueError as exc:
+            self.send_json({'ok': False, 'error': str(exc)}, 400)
+            return
         status_code, payload = build_runner.run_direct_build(req)
         self.send_json(payload, status_code)
 
-    def _read_json_body(self):
+    def _read_json_body(self, max_bytes=16 * 1024 * 1024):
+        raw_len = self.headers.get('Content-Length', '0')
         try:
-            content_length = int(self.headers.get('Content-Length', 0))
+            content_length = int(raw_len)
         except (TypeError, ValueError):
-            content_length = 0
+            raise ValueError('Invalid Content-Length header.')
+        if content_length < 0:
+            raise ValueError('Invalid Content-Length header.')
+        if content_length > max_bytes:
+            raise ValueError(f'Request body exceeds {max_bytes // (1024 * 1024)} MB limit.')
         body = self.rfile.read(content_length) if content_length > 0 else b'{}'
         if not body:
             return {}
-        data = json.loads(body.decode('utf-8'))
-        return data if isinstance(data, dict) else {}
+        try:
+            data = json.loads(body.decode('utf-8'))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError('Invalid JSON request body.') from exc
+        if not isinstance(data, dict):
+            raise ValueError('JSON request body must be an object.')
+        return data
 
     def handle_sessions(self, query=""):
         try:
@@ -468,7 +599,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             self.send_header('Content-Disposition', f'attachment; filename="{filename or "measurement_analytics.pdf"}"')
             self.send_header('Content-Length', str(len(pdf_bytes)))
             self.send_header('Cache-Control', 'no-store')
-            self.send_header('Access-Control-Allow-Origin', '*')
+            self._send_cors_headers()
             self.end_headers()
             self.wfile.write(pdf_bytes)
         except Exception as exc:
@@ -510,7 +641,12 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
 
     def handle_stream_build(self, query):
         params = urllib.parse.parse_qs(query)
-        speed = float(params.get('speed', ['1.0'])[0])
+        try:
+            speed = float(params.get('speed', ['1.0'])[0])
+        except (TypeError, ValueError):
+            speed = 1.0
+        if not (speed == speed and 0.1 <= speed <= 10.0):
+            speed = 1.0
         model = str((params.get('model', [''])[0] or '')).strip()
         reasoning = params.get('reasoning', ['high'])[0]
         fast_mode = params.get('fast_mode', ['off'])[0]
@@ -544,7 +680,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
         self.send_header('Cache-Control', 'no-cache')
         self.send_header('Connection', 'close')
-        self.send_header('Access-Control-Allow-Origin', '*')
+        self._send_cors_headers()
         self.end_headers()
 
         emit_lock = threading.Lock()
@@ -602,14 +738,21 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         content = json.dumps(data, ensure_ascii=False).encode('utf-8')
         self.send_response(status)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Content-Length', str(len(content)))
-        self.send_header('Access-Control-Allow-Origin', '*')
+        self._send_cors_headers()
         self.end_headers()
         self.wfile.write(content)
 
 
 def main():
-    port = int(os.environ.get('CAD_STUDIO_PORT', '8080'))
+    raw_port = os.environ.get('CAD_STUDIO_PORT', '').strip()
+    try:
+        port = int(raw_port) if raw_port else 8080
+    except ValueError:
+        port = 8080
+    if not (1 <= port <= 65535):
+        port = 8080
     server_address = (os.environ.get('CAD_STUDIO_HOST', '127.0.0.1'), port)
     httpd = ThreadedHTTPServer(server_address, CADStudioHandler)
     print("\n=======================================================")

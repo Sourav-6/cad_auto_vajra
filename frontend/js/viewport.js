@@ -237,6 +237,9 @@ export async function renderCrispPdfTileNow() {
         updateLoupeAt(state.lastStagePointer.clientX, state.lastStagePointer.clientY);
       }
     };
+    tile.onerror = () => {
+      tile.style.display = 'none';
+    };
     tile.src = objUrl;
   } catch (err) {
     if (err && err.name === 'AbortError') return;
@@ -538,6 +541,8 @@ export function loadPreviewImageWithHandoff(img, emptyEl, skeletonEl, src, onLoa
     if (img.dataset.loadingSrc !== reqSrc) return;
     if (skeletonEl) skeletonEl.style.display = 'none';
     img.classList.remove('is-loading-handoff');
+    img.style.display = 'none';
+    if (emptyEl) emptyEl.style.display = 'flex';
   };
 
   img.onload = handleLoad;
@@ -562,7 +567,8 @@ export async function refresh3dPreview(forceRender = false) {
   if (!img3d || !empty3d) return;
 
   const jobId = state.activeSessionId || state.lastResumableJobId || '';
-  const scHref = document.getElementById('btnDownloadSc')?.getAttribute('href') || '';
+  const rawScHref = document.getElementById('btnDownloadSc')?.getAttribute('href') || '';
+  const scHref = rawScHref.toLowerCase().endsWith('.sc') ? rawScHref : '';
   const session = getSession(jobId);
   const hasScInSession = Boolean(scHref) || Boolean(session && (session.outputs || []).some(o => o.kind === 'sc'));
 
@@ -612,6 +618,16 @@ export async function refresh3dPreview(forceRender = false) {
       img3d.classList.remove('is-loading-handoff');
       triggerHandoffReveal(img3d);
       updateMinimap();
+    };
+    img3d.onerror = () => {
+      if (seq !== state._preview3dSeq) return;
+      if (skeleton3d) skeleton3d.style.display = 'none';
+      img3d.classList.remove('is-loading-handoff');
+      img3d.style.display = 'none';
+      empty3d.style.display = 'flex';
+      if (titleEl) titleEl.innerText = '3D Render Unavailable';
+      if (subEl) subEl.innerText = 'Failed to decode rendered snapshot.';
+      if (btn && hasScInSession) btn.style.display = 'inline-flex';
     };
     img3d.src = objUrl;
     img3d.style.display = 'block';

@@ -98,7 +98,7 @@ def validate_pdf(path):
             raise ValueError("PDF could not be opened.") from exc
     elif shutil.which("pdfinfo"):
         result = subprocess.run([shutil.which("pdfinfo"), str(path)], capture_output=True,
-                                text=True, timeout=30)
+                                text=True, encoding="utf-8", errors="replace", timeout=30)
         match = re.search(r"^Pages:\s*(\d+)", result.stdout, re.MULTILINE)
         if result.returncode or not match:
             raise ValueError("PDF could not be opened.")
@@ -337,11 +337,16 @@ def validate_agent_script(raw_script):
 
 
 def _evaluate_dimensions(expected, body):
-    bbox = body.get("bbox", {})
-    actual = [hi - lo for lo, hi in zip(bbox.get("min", []), bbox.get("max", []))]
-    if not expected or len(expected) != 3 or len(actual) != 3:
+    bbox = body.get("bbox", {}) if isinstance(body, dict) else {}
+    mins = bbox.get("min", []) if isinstance(bbox, dict) else []
+    maxs = bbox.get("max", []) if isinstance(bbox, dict) else []
+    if not expected or len(expected) != 3 or len(mins) != 3 or len(maxs) != 3:
         return {"status": "not_checked"}
-    expected = [_num(v, "overall size", True) for v in expected]
+    try:
+        actual = [float(hi) - float(lo) for lo, hi in zip(mins, maxs)]
+        expected = [_num(v, "overall size", True) for v in expected]
+    except (TypeError, ValueError):
+        return {"status": "not_checked"}
     pairs = zip(sorted(expected), sorted(actual))
     matched = all(abs(want - got) <= max(0.5, want * 0.01) for want, got in pairs)
     return {"status": "matched" if matched else "mismatch",
@@ -359,7 +364,7 @@ def _run_agent_script(raw_script, job_dir, cli_path, attempt, expected_size=None
     completed = subprocess.run([str(cli_path), "run", str(script_path), "--save", str(sc),
         "--out", str(step), "--json-out", str(validation), "--param-check", "strict",
         "--validation", "each_feature"], cwd=str(job_dir), capture_output=True,
-        text=True, timeout=600)
+        text=True, encoding="utf-8", errors="replace", timeout=600)
     if completed.returncode or not sc.is_file() or not step.is_file() or not validation.is_file():
         return {"ok": False, "error": (completed.stderr or completed.stdout or "SolidCraft wrote no model.")[-1600:]}
     if sc.stat().st_size < 100 or step.stat().st_size < 100:
@@ -425,6 +430,8 @@ def run_agent(pdf, job_dir, cli_path, update, api_post=_post_response):
                 best = outcome
             update(status="revising", attempts=attempts)
             feedback = {k: v for k, v in outcome.items() if not k.endswith("_path")}
+            if not response.get("id"):
+                raise RuntimeError("CAD agent response is missing an id.")
             payload = {**base, "previous_response_id": response["id"],
                        "input": [{"type": "function_call_output", "call_id": call["call_id"],
                                   "output": json.dumps(feedback)}],
@@ -434,7 +441,10 @@ def run_agent(pdf, job_dir, cli_path, update, api_post=_post_response):
                   for content in item.get("content", []) if content.get("type") == "output_text"]
         if not chunks:
             raise RuntimeError("CAD agent returned neither a SolidCraft build nor a summary.")
-        summary = json.loads("".join(chunks))
+        try:
+            summary = json.loads("".join(chunks))
+        except json.JSONDecodeError as exc:
+            raise RuntimeError("CAD agent returned invalid JSON summary.") from exc
         if summary.get("status") not in ("modelable", "review", "unsupported"):
             raise RuntimeError("CAD agent returned an invalid final status.")
         return summary, best, attempts
@@ -454,7 +464,10 @@ def run_conversion(pdf, output_root, cli_path, agent_runner=run_agent):
         state.update(fields)
         with JOBS_LOCK:
             JOBS[job_id] = state.copy()
-        (job_dir / "report.json").write_text(json.dumps(state, indent=2), encoding="utf-8")
+        report_path = job_dir / "report.json"
+        tmp_path = job_dir / f".report.{uuid.uuid4().hex[:6]}.tmp"
+        tmp_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+        os.replace(str(tmp_path), str(report_path))
 
     def worker():
         try:

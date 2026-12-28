@@ -561,7 +561,8 @@ export function setSessionStage(jobId, label) {
   if (!jobId) return;
   if (label) state.sessionStages[jobId] = label;
   else delete state.sessionStages[jobId];
-  const tab = document.querySelector(`.session-tab[data-session-id="${jobId}"]`);
+  const safeId = (window.CSS && CSS.escape) ? CSS.escape(jobId) : String(jobId).replace(/"/g, '\\"');
+  const tab = document.querySelector(`.session-tab[data-session-id="${safeId}"]`);
   if (tab) tab.title = `${getSession(jobId)?.title || jobId}\n${label || ''}`.trim();
   renderSessionBar();
 }

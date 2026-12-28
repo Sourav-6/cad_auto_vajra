@@ -43,7 +43,7 @@ export function showClarificationModal(doubtText, options = {}) {
   const sameRequest = Boolean(state.clarificationJobId && state.clarificationJobId === jobId);
   const inputFocused = Boolean(inputEl && modal.classList.contains('open') && sameRequest && document.activeElement === inputEl);
   const prevDoubtText = state.clarificationDoubtText;
-  state.clarificationJobId = jobId || state.clarificationJobId;
+  state.clarificationJobId = jobId || '';
   state.clarificationDoubtText = text;
   if ((doubtEl.textContent || '') !== text) doubtEl.textContent = text;
   const reviewItems = normalizeReviewItems(options.reviewItems ? { review_items: options.reviewItems } : (options.data || {}));
@@ -303,13 +303,18 @@ export function _statusBadge(status) {
     proposed: 'var(--accent)',
   };
   const color = map[status] || 'var(--ink-muted)';
-  return `<span style="color:${color}; font-weight:600; white-space:nowrap;">${String(status || '').toUpperCase()}</span>`;
+  return `<span style="color:${color}; font-weight:600; white-space:nowrap;">${escapeHtml(String(status || '').toUpperCase())}</span>`;
 }
 
 export function _fmtDim(value) {
   if (value == null || value === '') return '—';
   if (Array.isArray(value)) {
     return value.map(v => _fmtDim(v)).join(' × ') || '—';
+  }
+  if (typeof value === 'object') {
+    const keys = ['x', 'y', 'z'].filter(k => value[k] != null);
+    if (keys.length) return keys.map(k => `${k}=${_fmtDim(value[k])}`).join(' × ');
+    return JSON.stringify(value);
   }
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) return '—';
@@ -354,8 +359,8 @@ export function renderVerificationDialog(data) {
   if (stateEl) {
     const lines = [];
     if (partName) lines.push(`<span style="color:var(--ink-primary); font-weight:600;">${escapeHtml(partName)}</span>`);
-    if (volume != null && Number.isFinite(volume)) {
-      lines.push(`Vol: <span style="font-family:'JetBrains Mono',monospace; color:var(--accent);">${volume.toFixed(1)} mm³</span>`);
+    if (volume != null && Number.isFinite(Number(volume)) && String(volume).trim() !== '') {
+      lines.push(`Vol: <span style="font-family:'JetBrains Mono',monospace; color:var(--accent);">${Number(volume).toFixed(1)} mm³</span>`);
     } else {
       lines.push(`Vol: <span style="color:var(--ink-muted);">not measured</span>`);
     }
@@ -363,7 +368,7 @@ export function renderVerificationDialog(data) {
       lines.push(`Closed: ${closed ? '<span style="color:var(--ok-text); font-weight:600;">Watertight</span>' : '<span style="color:var(--warn-text); font-weight:600;">Open</span>'}`);
     }
     if (bodyCount != null) {
-      lines.push(`Bodies: <span style="font-family:'JetBrains Mono',monospace;">${bodyCount}</span>`);
+      lines.push(`Bodies: <span style="font-family:'JetBrains Mono',monospace;">${escapeHtml(String(bodyCount))}</span>`);
     }
     if (verificationSkipped) {
       lines.push(`Verification: <span style="color:var(--warn-text);">skipped — artifacts saved, not measured</span>`);
@@ -421,14 +426,17 @@ export function renderDimTable(items) {
       _nominalWithUnit(dim.nominal_mm),
       dim.tolerance_mm != null && dim.tolerance_mm !== '' ? String(dim.tolerance_mm).trim() + ' mm' : '—',
       (dim.kind || '').trim() || 'linear',
-      _statusBadge(dim.status || 'proposed'),
     ];
     cells.forEach(val => {
       const td = document.createElement('td');
       td.style.whiteSpace = 'pre-wrap';
-      td.innerHTML = val;
+      td.textContent = val;
       tr.appendChild(td);
     });
+    const statusTd = document.createElement('td');
+    statusTd.style.whiteSpace = 'pre-wrap';
+    statusTd.innerHTML = _statusBadge(dim.status || 'proposed');
+    tr.appendChild(statusTd);
     body.appendChild(tr);
   });
 }
@@ -487,26 +495,32 @@ export function renderChecksTable(checks) {
       if (check.expected != null) parts.push(`exp: ${_fmtDim(check.expected)}`);
       if (check.actual != null) parts.push(`act: ${_fmtDim(check.actual)}`);
       expectedActual = parts.join(' · ');
+    } else if (check.expected_mm3 != null || check.actual_mm3 != null) {
+      const parts = [];
+      if (check.expected_mm3 != null) parts.push(`exp: ${_fmtDim(check.expected_mm3)} mm³`);
+      if (check.actual_mm3 != null) parts.push(`act: ${_fmtDim(check.actual_mm3)} mm³`);
+      expectedActual = parts.join(' · ');
     } else if (check.expected_mm != null || check.actual_mm != null) {
       const parts = [];
-      if (check.expected_mm != null) parts.push(`exp: ${_fmtDim(check.expected_mm)} mm³`);
-      if (check.actual_mm != null) parts.push(`act: ${_fmtDim(check.actual_mm)} mm³`);
+      if (check.expected_mm != null) parts.push(`exp: ${_fmtDim(check.expected_mm)} mm`);
+      if (check.actual_mm != null) parts.push(`act: ${_fmtDim(check.actual_mm)} mm`);
       expectedActual = parts.join(' · ');
     }
     const detail = (check.detail || '').trim() || '—';
     const id = (check.id || check.name || '').trim() || '—';
-    const cells = [
-      id,
-      _statusBadge(status),
-      expectedActual || '—',
-      detail,
-    ];
-    cells.forEach(val => {
-      const td = document.createElement('td');
-      td.style.whiteSpace = 'pre-wrap';
-      td.innerHTML = val;
-      tr.appendChild(td);
-    });
+    const tdId = document.createElement('td');
+    tdId.style.whiteSpace = 'pre-wrap';
+    tdId.textContent = id;
+    const tdStatus = document.createElement('td');
+    tdStatus.style.whiteSpace = 'pre-wrap';
+    tdStatus.innerHTML = _statusBadge(status);
+    const tdExp = document.createElement('td');
+    tdExp.style.whiteSpace = 'pre-wrap';
+    tdExp.textContent = expectedActual || '—';
+    const tdDetail = document.createElement('td');
+    tdDetail.style.whiteSpace = 'pre-wrap';
+    tdDetail.textContent = detail;
+    tr.append(tdId, tdStatus, tdExp, tdDetail);
     body.appendChild(tr);
   });
 }

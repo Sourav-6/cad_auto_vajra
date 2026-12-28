@@ -44,20 +44,37 @@ def _load_token_map() -> dict[str, str]:
         if raw_multi.startswith('{'):
             try:
                 parsed = json.loads(raw_multi)
-                if isinstance(parsed, dict):
-                    for tid, tok in parsed.items():
-                        tok_s = str(tok or '').strip()
-                        tid_s = str(tid or '').strip()
-                        if tid_s and tok_s:
-                            mapping[tid_s] = _hash_token(tok_s)
-            except Exception:
-                pass
+            except json.JSONDecodeError as exc:
+                raise agent_jobs.AgentJobError(
+                    503,
+                    'AUTH_CONFIG_INVALID',
+                    'AGENT_API_TOKENS contains invalid JSON.',
+                ) from exc
+            if not isinstance(parsed, dict):
+                raise agent_jobs.AgentJobError(
+                    503,
+                    'AUTH_CONFIG_INVALID',
+                    'AGENT_API_TOKENS JSON must be an object mapping tenant_id to token.',
+                )
+            for tid, tok in parsed.items():
+                tok_s = str(tok or '').strip()
+                tid_s = str(tid or '').strip()
+                if tid_s and tok_s:
+                    mapping[tid_s] = _hash_token(tok_s)
         else:
             for item in raw_multi.split(','):
-                if ':' in item:
-                    tid_s, tok_s = item.split(':', 1)
-                    if tid_s.strip() and tok_s.strip():
-                        mapping[tid_s.strip()] = _hash_token(tok_s.strip())
+                item = item.strip()
+                if not item:
+                    continue
+                if ':' not in item:
+                    raise agent_jobs.AgentJobError(
+                        503,
+                        'AUTH_CONFIG_INVALID',
+                        'AGENT_API_TOKENS entries must use tenant_id:token format.',
+                    )
+                tid_s, tok_s = item.split(':', 1)
+                if tid_s.strip() and tok_s.strip():
+                    mapping[tid_s.strip()] = _hash_token(tok_s.strip())
     return mapping
 
 
@@ -101,14 +118,30 @@ def _send_agent_json(handler: Any, status: int, payload: dict[str, Any]) -> None
 
 
 def _send_agent_error(handler: Any, exc: agent_jobs.AgentJobError) -> None:
-    _send_agent_json(handler, exc.status, {
+    retry_after = getattr(exc, 'retry_after', None)
+    extra_headers = {'Retry-After': str(int(retry_after))} if retry_after else None
+    body = json.dumps({
         'ok': False,
         'error': {
             'code': exc.code,
             'message': exc.message,
             'retryable': exc.retryable,
         },
-    })
+    }).encode('utf-8')
+    handler.send_response(exc.status)
+    handler.send_header('Content-Type', 'application/json; charset=utf-8')
+    handler.send_header('Content-Length', str(len(body)))
+    handler.send_header('Cache-Control', 'no-store')
+    handler.send_header('X-Content-Type-Options', 'nosniff')
+    if extra_headers:
+        for hk, hv in extra_headers.items():
+            handler.send_header(hk, hv)
+    allowed = _allowed_origin(handler)
+    if allowed:
+        handler.send_header('Access-Control-Allow-Origin', allowed)
+        handler.send_header('Vary', 'Origin')
+    handler.end_headers()
+    handler.wfile.write(body)
 
 
 def _authenticate(handler: Any) -> tuple[str, bool]:
@@ -159,10 +192,15 @@ def _check_rate_limit(tenant_id: str) -> None:
     now = time.monotonic()
     cutoff = now - 60.0
     with _RATE_LOCK:
+        for stale_key in [k for k, v in _RATE_BUCKETS.items() if not v or v[-1] < cutoff]:
+            _RATE_BUCKETS.pop(stale_key, None)
         hits = [ts for ts in _RATE_BUCKETS.get(tenant_id, []) if ts >= cutoff]
         if len(hits) >= rpm:
             _RATE_BUCKETS[tenant_id] = hits
-            raise agent_jobs.AgentJobError(429, 'RATE_LIMITED', f'Rate limit exceeded ({rpm} requests/minute).', retryable=True)
+            retry_after = max(1, int(60.0 - (now - hits[0])) + 1)
+            err = agent_jobs.AgentJobError(429, 'RATE_LIMITED', f'Rate limit exceeded ({rpm} requests/minute).', retryable=True)
+            err.retry_after = retry_after
+            raise err
         hits.append(now)
         _RATE_BUCKETS[tenant_id] = hits
 
@@ -182,6 +220,30 @@ def _read_bounded_body(handler: Any) -> bytes:
     return handler.rfile.read(length) if length > 0 else b''
 
 
+def _validate_llm_base_url(base_url: str, mode: str) -> str:
+    import ipaddress
+    parsed = urllib.parse.urlparse(base_url)
+    host = (parsed.hostname or '').strip().lower()
+    if not host or parsed.username or parsed.password:
+        raise agent_jobs.AgentJobError(400, 'INVALID_INPUT', 'X-LLM-Base-URL must be a valid URL without credentials.')
+    is_loopback = host in ('127.0.0.1', 'localhost', '::1')
+    if parsed.scheme == 'http':
+        if not (mode == 'local' and is_loopback):
+            raise agent_jobs.AgentJobError(400, 'INVALID_INPUT', 'X-LLM-Base-URL must use https:// (or loopback http:// in local mode).')
+    elif parsed.scheme != 'https':
+        raise agent_jobs.AgentJobError(400, 'INVALID_INPUT', 'X-LLM-Base-URL must use https:// (or loopback http://).')
+    if mode == 'hosted':
+        if is_loopback:
+            raise agent_jobs.AgentJobError(400, 'INVALID_INPUT', 'Loopback X-LLM-Base-URL is not permitted in hosted mode.')
+        try:
+            ip = ipaddress.ip_address(host)
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+                raise agent_jobs.AgentJobError(400, 'INVALID_INPUT', 'Private or reserved IP addresses are not permitted for X-LLM-Base-URL.')
+        except ValueError:
+            pass
+    return base_url
+
+
 def _extract_llm_override(handler: Any, body_obj: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """Read optional ephemeral BYOK LLM headers/fields strictly into memory."""
     api_key = str(handler.headers.get('X-LLM-API-Key') or '').strip()
@@ -197,9 +259,7 @@ def _extract_llm_override(handler: Any, body_obj: dict[str, Any] | None = None) 
     if api_key:
         out['api_key'] = api_key
     if base_url:
-        if not base_url.startswith(('https://', 'http://127.0.0.1', 'http://localhost')):
-            raise agent_jobs.AgentJobError(400, 'INVALID_INPUT', 'X-LLM-Base-URL must use https:// (or loopback http://).')
-        out['base_url'] = base_url
+        out['base_url'] = _validate_llm_base_url(base_url, get_mode())
     if model:
         out['model'] = model[:160]
     return out
@@ -277,10 +337,25 @@ def _safe_attachment_name(name: str) -> str:
     return re.sub(r'[^A-Za-z0-9._-]+', '_', Path(str(name or 'artifact')).name).strip('._') or 'artifact'
 
 
+def _parse_bool_field(val: Any, default: bool = True) -> bool:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val != 0
+    s = str(val).strip().lower()
+    if s in ('0', 'false', 'no', 'off'):
+        return False
+    if s in ('1', 'true', 'yes', 'on'):
+        return True
+    return default
+
+
 def dispatch(handler: Any, method: str, parsed: urllib.parse.ParseResult, *, enforce_enabled: bool = True) -> bool:
     """Handle any /api/v1/agent/* request. Returns True if handled."""
     path = parsed.path
-    if not path.startswith(API_PREFIX):
+    if path != API_PREFIX and not path.startswith(API_PREFIX + '/'):
         return False
 
     if method == 'OPTIONS':
@@ -334,7 +409,7 @@ def dispatch(handler: Any, method: str, parsed: urllib.parse.ParseResult, *, enf
                 engine=str(fields.get('engine') or 'api'),
                 prompt=str(fields.get('prompt') or ''),
                 export_formats=exp_formats if isinstance(exp_formats, list) else ['step'],
-                verify=bool(fields.get('verify', True)),
+                verify=_parse_bool_field(fields.get('verify'), True),
                 llm_override=llm_override,
                 runner_fn=_RUNNER_OVERRIDE,
             )

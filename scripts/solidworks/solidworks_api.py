@@ -177,13 +177,24 @@ def _format_number(value: float) -> str:
     return repr(float(value))
 
 
+def _call_or_get(obj: Any, attr: str, default: Any = "") -> Any:
+    val = getattr(obj, attr, default)
+    if callable(val):
+        try:
+            return val()
+        except Exception:
+            return default
+    return val
+
+
 def _convert_literal(text: str, kind: str) -> str:
     """Convert a ``<number> <unit>`` literal inside an expression to canonical units."""
     import re
 
     units = _LENGTH_UNITS if kind == "length" else _ANGLE_UNITS
     pattern = re.compile(
-        r"(?<![\w.])(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*(" + "|".join(units) + r")\b"
+        r"(?<![\w.])(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*(" + "|".join(units) + r")\b",
+        re.IGNORECASE,
     )
 
     def replace(match: "re.Match[str]") -> str:
@@ -192,6 +203,15 @@ def _convert_literal(text: str, kind: str) -> str:
         return f"({_format_number(number * factor)})"
 
     return pattern.sub(replace, str(text))
+
+
+_BIN_OPS = {
+    ast.Add: lambda a, b: a + b,
+    ast.Sub: lambda a, b: a - b,
+    ast.Mult: lambda a, b: a * b,
+    ast.Div: lambda a, b: a / b,
+    ast.Mod: lambda a, b: a % b,
+}
 
 
 def evaluate_expression(
@@ -204,52 +224,96 @@ def evaluate_expression(
     ``parameters`` maps names to canonical values (mm for lengths, degrees for
     angles, plain numbers otherwise).  Supported units are ``mm``, ``cm``,
     ``m``, ``in`` for lengths and ``deg``, ``rad`` for angles.  Functions are
-    limited to the whitelist above; no attributes or calls outside it are
-    allowed.
+    limited to the whitelist above; evaluated via a bounded AST walker (no eval).
     """
     if isinstance(expression, bool):
         raise ExpressionError("a boolean is not a number")
     if isinstance(expression, (int, float)):
-        return float(expression)
+        val = float(expression)
+        if not math.isfinite(val):
+            raise ExpressionError(f"expression {expression!r} is not a finite number")
+        return val
     if expression is None:
         raise ExpressionError("an expression is required")
     text = str(expression).strip()
     if not text:
         raise ExpressionError("an expression is empty")
+    if len(text) > 1000:
+        raise ExpressionError("expression is too long")
     text = _convert_literal(text, kind)
     names = dict(parameters or {})
     try:
         tree = ast.parse(text, mode="eval")
     except SyntaxError as exc:
         raise ExpressionError(f"cannot parse expression {expression!r}: {exc.msg}") from exc
-    for node in ast.walk(tree):
+
+    def _eval_node(node: ast.AST, depth: int = 0) -> float:
+        if depth > 20:
+            raise ExpressionError(f"expression {expression!r} is nested too deeply")
         if not isinstance(node, _ALLOWED_NODES):
             raise ExpressionError(
                 f"expression {expression!r} uses unsupported syntax: {type(node).__name__}"
             )
+        if isinstance(node, ast.Expression):
+            return _eval_node(node.body, depth + 1)
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
+                raise ExpressionError(f"expression {expression!r} contains a non-numeric literal")
+            return float(node.value)
         if isinstance(node, ast.Name):
             if node.id == "pi":
-                continue
+                return math.pi
             if node.id not in names:
                 raise ExpressionError(
                     f"expression {expression!r} names unknown parameter {node.id!r}"
                 )
+            val = names[node.id]
+            if isinstance(val, bool):
+                raise ExpressionError(f"parameter {node.id!r} cannot be a boolean")
+            return float(val)
+        if isinstance(node, ast.UnaryOp):
+            operand = _eval_node(node.operand, depth + 1)
+            if isinstance(node.op, ast.USub):
+                return -operand
+            if isinstance(node.op, ast.UAdd):
+                return +operand
+            raise ExpressionError(
+                f"expression {expression!r} uses unsupported unary op: {type(node.op).__name__}"
+            )
+        if isinstance(node, ast.BinOp):
+            left = _eval_node(node.left, depth + 1)
+            right = _eval_node(node.right, depth + 1)
+            if isinstance(node.op, ast.Pow):
+                if abs(right) > 100 or (left != 0 and abs(left) > 1e6 and abs(right) > 4):
+                    raise ExpressionError(f"expression {expression!r} exponent exceeds safe bounds")
+                return float(left ** right)
+            op_fn = _BIN_OPS.get(type(node.op))
+            if op_fn is None:
+                raise ExpressionError(
+                    f"expression {expression!r} uses unsupported operator: {type(node.op).__name__}"
+                )
+            return float(op_fn(left, right))
         if isinstance(node, ast.Call):
-            if not isinstance(node.func, ast.Name) or node.func.id not in _FUNCTIONS:
+            if node.keywords or not isinstance(node.func, ast.Name) or node.func.id not in _FUNCTIONS:
                 raise ExpressionError(
                     f"expression {expression!r} uses an unsupported function"
                 )
-        if isinstance(node, ast.Constant) and not isinstance(node.value, (int, float)):
-            raise ExpressionError(f"expression {expression!r} contains a non-numeric literal")
+            fn = _FUNCTIONS[node.func.id]
+            args = [_eval_node(arg, depth + 1) for arg in node.args]
+            return float(fn(*args))
+        raise ExpressionError(
+            f"expression {expression!r} uses unsupported syntax: {type(node).__name__}"
+        )
 
-    environment = {name: float(value) for name, value in names.items()}
-    environment.update(_FUNCTIONS)
-    environment["pi"] = math.pi
     try:
-        result = eval(compile(tree, "<expression>", "eval"), {"__builtins__": {}}, environment)
+        result = _eval_node(tree)
+    except ExpressionError:
+        raise
     except ZeroDivisionError as exc:
         raise ExpressionError(f"expression {expression!r} divides by zero") from exc
-    except Exception as exc:  # pragma: no cover - defensive
+    except OverflowError as exc:
+        raise ExpressionError(f"expression {expression!r} overflows") from exc
+    except Exception as exc:
         raise ExpressionError(f"cannot evaluate expression {expression!r}: {exc}") from exc
     if not isinstance(result, (int, float)) or not math.isfinite(float(result)):
         raise ExpressionError(f"expression {expression!r} is not a finite number")
@@ -292,6 +356,7 @@ class _StaWorker:
 
     def __init__(self) -> None:
         self._queue: "queue.Queue[Optional[Tuple[Callable[[], Any], Dict[str, Any]]]]" = queue.Queue()
+        self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._run, name="solidworks-sta", daemon=True)
         self._closed = False
         self._thread.start()
@@ -324,13 +389,16 @@ class _StaWorker:
                     pass
 
     def call(self, function: Callable[[], Any], timeout_s: float) -> Any:
-        if self._closed:
-            raise SolidWorksError("the SolidWorks COM worker is no longer usable after a timeout")
-        box: Dict[str, Any] = {"event": threading.Event()}
-        self._queue.put((function, box))
+        with self._lock:
+            if self._closed:
+                raise SolidWorksError("the SolidWorks COM worker is no longer usable after a timeout")
+            box: Dict[str, Any] = {"event": threading.Event()}
+            self._queue.put((function, box))
         if not box["event"].wait(max(1.0, float(timeout_s))):
-            self._closed = True
-            self._queue.put(None)
+            with self._lock:
+                if not self._closed:
+                    self._closed = True
+                    self._queue.put(None)
             raise SolidWorksTimeout(
                 f"SolidWorks COM call did not return within {timeout_s:.0f}s; "
                 "a dialog may be open on the desktop"
@@ -342,11 +410,14 @@ class _StaWorker:
             raise SolidWorksError(str(error)) from error
         return box.get("value")
 
-    def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        self._queue.put(None)
+    def close(self, join_timeout_s: float = 5.0) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._queue.put(None)
+        if self._thread.is_alive() and threading.current_thread() is not self._thread:
+            self._thread.join(timeout=join_timeout_s)
 
 
 # ---------------------------------------------------------------------------
@@ -562,6 +633,8 @@ class SolidWorksSession:
     # -- lifecycle ---------------------------------------------------------
     def new_part(self, template: Optional[str] = None) -> "SolidWorksDocument":
         self.connect()
+        if self._doc is not None:
+            self.close_document()
 
         def create() -> Any:
             selected = template or self.template
@@ -590,6 +663,8 @@ class SolidWorksSession:
     def new_assembly(self, template: Optional[str] = None) -> "SolidWorksDocument":
         """Create a new SolidWorks assembly document."""
         self.connect()
+        if self._doc is not None:
+            self.close_document()
 
         def create() -> Any:
             selected = template or os.environ.get("SOLIDWORKS_ASSEMBLY_TEMPLATE") or None
@@ -628,6 +703,8 @@ class SolidWorksSession:
                       doc_type: Optional[int] = None) -> "SolidWorksDocument":
         """Open a native document, inferring part vs assembly from the suffix."""
         self.connect()
+        if self._doc is not None:
+            self.close_document()
         target = str(Path(path))
         if doc_type is None:
             doc_type = (SW_DOC_ASSEMBLY if Path(target).suffix.lower() == ".sldasm"
@@ -669,6 +746,10 @@ class SolidWorksSession:
     def open_part(self, path: os.PathLike[str] | str) -> "SolidWorksDocument":
         """Open a `.sldprt` document (kept for existing callers)."""
         return self.open_document(path, SW_DOC_PART)
+
+    def open_assembly(self, path: os.PathLike[str] | str) -> "SolidWorksDocument":
+        """Open a `.sldasm` document."""
+        return self.open_document(path, SW_DOC_ASSEMBLY)
 
     def run_macro(self, path: os.PathLike[str] | str, module: str = "",
                   procedure: str = "", timeout_s: float = 120.0) -> Dict[str, Any]:
@@ -749,16 +830,24 @@ class SolidWorksSession:
         """Close the adapter-owned document and the worker thread.
 
         If the adapter launched its own SolidWorks instance (rather than attaching
-        to a running one), also call ``ExitApp()`` so the process does not linger.
+        to a running one), invoke ``ExitApp()`` on the STA worker thread before
+        joining it so COM apartment rules are preserved.
         """
         self.close_document()
-        self._worker.close()
-        if self._app is not None and getattr(self, "_launched_app", False):
+        app = self._app
+        launched = getattr(self, "_launched_app", False)
+        self._app = None
+        if app is not None and launched:
+            def _quit_app() -> None:
+                try:
+                    app.ExitApp()
+                except Exception:
+                    pass
             try:
-                self._app.ExitApp()
+                self._worker.call(_quit_app, timeout_s=min(10.0, self.timeout_s))
             except Exception:
                 pass
-            self._app = None
+        self._worker.close()
 
     def quit(self) -> None:
         """Close everything, including the SolidWorks application if the adapter launched it."""
@@ -915,7 +1004,7 @@ class SolidWorksDocument:
             sm = getattr(doc, "SketchManager", None)
             fm = getattr(doc, "FeatureManager", None)
             try:
-                title = str(getattr(doc, "GetTitle", "") or "")
+                title = str(_call_or_get(doc, "GetTitle", "") or "")
             except Exception:
                 title = ""
             return ext, sm, fm, title
@@ -951,9 +1040,10 @@ class SolidWorksDocument:
         """
         callouts = (None, 0)
         try:
-            import win32com.client
+            import pythoncom  # type: ignore
+            import win32com.client  # type: ignore
             callouts = (None, 0, win32com.client.VARIANT(
-                win32com.client.pythoncom.VT_DISPATCH, None))
+                pythoncom.VT_DISPATCH, None))
         except Exception:
             pass
         for callout in callouts:
@@ -1018,7 +1108,7 @@ class SolidWorksDocument:
             if not Path(target).exists():
                 raise SolidWorksError(f"SolidWorks could not save {target!r}: {result!r}")
         try:
-            self.title = str(getattr(self.doc, "GetTitle", self.title) or self.title)
+            self.title = str(_call_or_get(self.doc, "GetTitle", self.title) or self.title)
         except Exception:
             pass
         return target
@@ -1648,7 +1738,7 @@ class SolidWorksDocument:
         for current in list(feats or ()):
             try:
                 fname = str(getattr(current, "Name", "") or "")
-                tname = str(getattr(current, "GetTypeName2", "") or "")
+                tname = str(_call_or_get(current, "GetTypeName2", "") or "")
             except Exception:
                 continue
             if tname not in {"RefPlane", "Plane"}:
@@ -1978,9 +2068,10 @@ class SolidWorksDocument:
         u1, v1 = float(p1[0]), float(p1[1])
         if centered:
             uc, vc = u0, v0
+            center_uv = self._uv(uc, vc)
             corner = self._uv(u1, v1)
             rectangle = self.sm.CreateCenterRectangle(
-                mm_to_m(uc), mm_to_m(vc), 0.0,
+                mm_to_m(center_uv[0]), mm_to_m(center_uv[1]), 0.0,
                 mm_to_m(corner[0]), mm_to_m(corner[1]), 0.0,
             )
             left, right = sorted((uc, u1))
@@ -3176,14 +3267,13 @@ class SolidWorksDocument:
         source_entities = [self._entity(eid) for eid in entity_ids]
 
         def tx(u: float, v: float) -> Tuple[float, float]:
-            su, sv = float(u) * scale, float(v) * scale
-            if center is not None and abs(angle_deg) > 1e-12:
-                cu, cv = center
-                ru, rv = su - cu, sv - cv
+            cu, cv = center if center is not None else (0.0, 0.0)
+            ru, rv = (float(u) - cu) * scale, (float(v) - cv) * scale
+            if abs(angle_deg) > 1e-12:
                 ang = math.radians(angle_deg)
                 ca, sa = math.cos(ang), math.sin(ang)
-                su, sv = (cu + ru * ca - rv * sa, cv + ru * sa + rv * ca)
-            return (su + dx, sv + dy)
+                ru, rv = (ru * ca - rv * sa, ru * sa + rv * ca)
+            return (cu + ru + dx, cv + rv + dy)
 
         created_curves: List[str] = []
         created_points: List[str] = []
@@ -3429,7 +3519,6 @@ class SolidWorksDocument:
 
         points = [value for value in list(self._entities.values())
                   if value.kind == "point" and value.obj is not None]
-        skipped = 0
         for index, first in enumerate(points):
             for second in points[index + 1:]:
                 if first.id.rsplit(".", 1)[0] == second.id.rsplit(".", 1)[0]:
@@ -3725,11 +3814,8 @@ class SolidWorksDocument:
             length = math.hypot(dx, dy)
             if length <= 1e-12:
                 raise SolidWorksError(f"line {entity.id!r} has zero length")
-            # Normal (rotate direction by 90 deg)
-            if distance_mm >= 0:
-                nx, ny = -dy / length, dx / length
-            else:
-                nx, ny = dy / length, -dx / length
+            # Unit normal (rotate direction +90 deg); signed distance_mm controls side.
+            nx, ny = -dy / length, dx / length
             off = float(distance_mm)
             nu, nv = su + nx * off, sv + ny * off
             eu2, ev2 = eu + nx * off, ev + ny * off
@@ -3824,7 +3910,7 @@ class SolidWorksDocument:
                 if plane == "XY":
                     pts.append((x, y))
                 elif plane == "XZ":
-                    pts.append((x, -y if len(item) >= 3 else 0.0))
+                    pts.append((x, -float(item[2]) if len(item) >= 3 else 0.0))
                 elif plane == "YZ":
                     pts.append((y, float(item[2]) if len(item) >= 3 else 0.0))
                 else:
@@ -3936,15 +4022,18 @@ class SolidWorksDocument:
                     if best_t is None:
                         keep[eid] = True
                     else:
-                        # We keep the entity but trimmed to the nearest trim point.
-                        # Re-create as a shorter line.
-                        keep[eid] = True
+                        # Replace original entity with trimmed segment from start to trim point.
                         new_end_u = su + best_t * seg_dx
                         new_end_v = sv + best_t * seg_dy
                         res = self.sketch_line((su, sv), (new_end_u, new_end_v),
                                                bool(entity.extra.get("construction", False)))
                         created_curves.append(res["line"])
                         created_points.extend(res["points"])
+                        try:
+                            self.delete_entities([eid])
+                        except Exception:
+                            pass
+                        keep[eid] = True
                 else:
                     keep[eid] = True
             return {
@@ -4055,12 +4144,17 @@ class SolidWorksDocument:
                 if proj_a < 0 or proj_b < 0:
                     raise SolidWorksError(f"sketch.fillet at {vid!r}: cannot determine interior side")
             centre = (va[0] + bisector_unit[0] * centre_dist, va[1] + bisector_unit[1] * centre_dist)
-            # Tangent points on each line (where the arc meets the line)
-            tan_a = (va[0] + a_unit[0] * radius_mm, va[1] + a_unit[1] * radius_mm)
-            tan_b = (va[0] + b_unit[0] * radius_mm, va[1] + b_unit[1] * radius_mm)
-            # Shorten the two lines to end at the tangent points
-            res_a = self.sketch_line(va, tan_a, bool(construction))
-            res_b = self.sketch_line(va, tan_b, bool(construction))
+            # Tangent points on each line sit at radius / tan(half_angle) from the vertex.
+            tan_dist = radius_mm / math.tan(half_angle)
+            if tan_dist >= a_len or tan_dist >= b_len:
+                raise SolidWorksError(
+                    f"sketch.fillet radius {radius_mm:g} mm is too large for corner {vid!r}"
+                )
+            tan_a = (va[0] + a_unit[0] * tan_dist, va[1] + a_unit[1] * tan_dist)
+            tan_b = (va[0] + b_unit[0] * tan_dist, va[1] + b_unit[1] * tan_dist)
+            # Keep the remaining segments from each far endpoint to the tangent points.
+            res_a = self.sketch_line((float(a_other.u), float(a_other.v)), tan_a, bool(construction))
+            res_b = self.sketch_line((float(b_other.u), float(b_other.v)), tan_b, bool(construction))
             created_curves.extend([res_a["line"], res_b["line"]])
             created_points.extend(res_a["points"])
             created_points.extend(res_b["points"])
@@ -4141,11 +4235,15 @@ class SolidWorksDocument:
             a_unit = (a_dir[0] / a_len, a_dir[1] / a_len)
             b_unit = (b_dir[0] / b_len, b_dir[1] / b_len)
             # Chamfer points at distance `distance_mm` from vertex along each line
+            if distance_mm >= a_len or distance_mm >= b_len:
+                raise SolidWorksError(
+                    f"sketch.chamfer distance {distance_mm:g} mm is too large for corner {vid!r}"
+                )
             chamfer_a = (va[0] + a_unit[0] * distance_mm, va[1] + a_unit[1] * distance_mm)
             chamfer_b = (va[0] + b_unit[0] * distance_mm, va[1] + b_unit[1] * distance_mm)
-            # Re-create the two lines shortened to the chamfer points
-            res_a = self.sketch_line(va, chamfer_a, bool(construction))
-            res_b = self.sketch_line(va, chamfer_b, bool(construction))
+            # Keep the remaining segments from each far endpoint to the chamfer points.
+            res_a = self.sketch_line((float(a_other.u), float(a_other.v)), chamfer_a, bool(construction))
+            res_b = self.sketch_line((float(b_other.u), float(b_other.v)), chamfer_b, bool(construction))
             created_curves.extend([res_a["line"], res_b["line"]])
             created_points.extend(res_a["points"])
             created_points.extend(res_b["points"])
@@ -4446,7 +4544,7 @@ class SolidWorksDocument:
         feat = None
         try:
             feat = fn(int(ruled_type), mm_to_m(float(length_mm)), bool(flip_pull),
-                      bool(flip_dir), bool(trim_and_sew), float(angle_deg),
+                      bool(flip_dir), bool(trim_and_sew), deg_to_rad(float(angle_deg)),
                       False, float(x), float(y), float(z))
         except Exception:
             feat = None
@@ -4678,16 +4776,19 @@ class SolidWorksDocument:
                 fill_volume: bool = False, name: str = "Thicken") -> Dict[str, Any]:
         """Thicken a surface into a solid (best-effort: tries IModelDoc2 + FeatureManager methods)."""
         thickness = mm_to_m(float(thickness_mm))
-        doc_fn = getattr(self.doc, "FeatureBossThicken2", None) or getattr(self.doc, "FeatureBossThicken", None)
+        doc_fn2 = getattr(self.doc, "FeatureBossThicken2", None)
+        doc_fn1 = getattr(self.doc, "FeatureBossThicken", None)
         fm_fn = getattr(self.fm, "FeatureBossThicken", None)
         feat = None
         # Try IModelDoc2 (simpler signature) first.
-        if doc_fn is not None:
+        if doc_fn2 is not None:
             try:
-                if "2" in getattr(doc_fn, "__name__", ""):
-                    feat = doc_fn(thickness, int(direction), int(face_index), bool(fill_volume))
-                else:
-                    feat = doc_fn(thickness, int(direction), int(face_index))
+                feat = doc_fn2(thickness, int(direction), int(face_index), bool(fill_volume))
+            except Exception:
+                feat = None
+        elif doc_fn1 is not None:
+            try:
+                feat = doc_fn1(thickness, int(direction), int(face_index))
             except Exception:
                 feat = None
         # Fall back to FeatureManager.
@@ -4715,19 +4816,20 @@ class SolidWorksDocument:
                      force_non_rational: bool = False,
                      name: str = "Surface-Loft") -> Dict[str, Any]:
         """Loft selected profiles into a surface (best-effort: IModelDoc2.InsertLoftRefSurface)."""
-        fn = getattr(self.doc, "InsertLoftRefSurface2", None) or getattr(self.doc, "InsertLoftRefSurface", None)
-        if fn is None:
+        fn2 = getattr(self.doc, "InsertLoftRefSurface2", None)
+        fn1 = getattr(self.doc, "InsertLoftRefSurface", None)
+        if fn2 is None and fn1 is None:
             raise UnsupportedGeometry(
                 "SolidWorks loft surface is not available on this build "
                 "(InsertLoftRefSurface missing)"
             )
         feat = None
         try:
-            if "2" in getattr(fn, "__name__", ""):
-                feat = fn(bool(closed), bool(keep_tangency), bool(force_non_rational),
-                          1.0, 0, 0)
+            if fn2 is not None:
+                feat = fn2(bool(closed), bool(keep_tangency), bool(force_non_rational),
+                           1.0, 0, 0)
             else:
-                feat = fn(bool(closed), bool(keep_tangency), bool(force_non_rational))
+                feat = fn1(bool(closed), bool(keep_tangency), bool(force_non_rational))
         except Exception:
             feat = None
         if feat is None:
@@ -4803,6 +4905,20 @@ class SolidWorksDocument:
             if not (isinstance(pt, (list, tuple)) and len(pt) >= 2):
                 raise SolidWorksError(f"hole point must be [u, v], got {pt!r}")
             cleaned.append((float(pt[0]), float(pt[1])))
+        if hole_type == "counterbore":
+            if cb_diameter_mm is None or cb_depth_mm is None:
+                raise SolidWorksError("counterbore hole requires both cb_diameter_mm and cb_depth_mm")
+            cb_d = float(cb_diameter_mm)
+            cb_dep = float(cb_depth_mm)
+            if cb_d <= diameter or cb_dep <= 0:
+                raise SolidWorksError("counterbore diameter must exceed hole diameter and depth must be > 0")
+            cb_sketch = self.create_sketch(plane, offset_mm, f"{name}_CBSketch")
+            cb_curves: List[str] = []
+            for (u, v) in cleaned:
+                cb_curves.append(self.sketch_circle((u, v), cb_d / 2.0)["circle"])
+            self.finish_sketch()
+            self.extrude(cb_dep, operation="cut", direction="positive", name=f"{name}_CB")
+            _ = cb_sketch
         # Create a new sketch on the same plane.
         sketch_name = f"{name}_Sketch"
         sketch = self.create_sketch(plane, offset_mm, sketch_name)
@@ -4872,11 +4988,13 @@ class SolidWorksDocument:
             )
         # Select the faces to remove.
         self.clear_selection()
+        selected_faces = 0
         for (x, y, z) in cleaned:
-            try:
-                self.ext.SelectByID2(f"Face<{x},{y},{z}>", "FACE", x, y, z, True, 2, None, 0)
-            except Exception:
-                pass
+            if self._select_by_id2("", "FACE", mm_to_m(x), mm_to_m(y), mm_to_m(z),
+                                   append=(selected_faces > 0), mark=2):
+                selected_faces += 1
+        if selected_faces == 0:
+            raise SolidWorksError("SolidWorks could not select any face to remove for shell")
         feat = None
         try:
             feat = fn(mm_to_m(thickness), False, False)
@@ -5012,11 +5130,13 @@ class SolidWorksDocument:
             )
         # Select the faces to draft.
         self.clear_selection()
+        selected_faces = 0
         for (x, y, z) in cleaned:
-            try:
-                self.ext.SelectByID2(f"Face<{x},{y},{z}>", "FACE", x, y, z, True, 2, None, 0)
-            except Exception:
-                pass
+            if self._select_by_id2("", "FACE", mm_to_m(x), mm_to_m(y), mm_to_m(z),
+                                   append=(selected_faces > 0), mark=2):
+                selected_faces += 1
+        if selected_faces == 0:
+            raise SolidWorksError("SolidWorks could not select any face for draft")
         feat = None
         try:
             feat = fn(deg_to_rad(angle), False, False, False, False,
@@ -5062,8 +5182,9 @@ class SolidWorksDocument:
             raise SolidWorksError(f"could not select feature {name!r}")
         return name
 
-    def _select_axis(self, axis: Any) -> None:
-        self.clear_selection()
+    def _select_axis(self, axis: Any, *, append: bool = False, mark: int = 0) -> None:
+        if not append:
+            self.clear_selection()
         if isinstance(axis, str):
             name = axis.strip()
             upper = name.upper()
@@ -5073,7 +5194,7 @@ class SolidWorksDocument:
             ok = False
             for cand in candidates:
                 for type_name in ("AXIS", "REFAXIS", "SKETCHSEGMENT", "BODYFEATURE", "EXTSKETCHSEGMENT"):
-                    if self._select_by_id2(cand, type_name):
+                    if self._select_by_id2(cand, type_name, append=append, mark=mark):
                         ok = True
                         break
                 if ok:
@@ -5086,7 +5207,7 @@ class SolidWorksDocument:
                 for current in list(feats or ()):
                     if str(getattr(current, "Name", "") or "") == name:
                         try:
-                            current.Select2(False, 0)
+                            current.Select2(append, mark)
                             ok = True
                             break
                         except Exception:
@@ -5100,14 +5221,14 @@ class SolidWorksDocument:
                 if not isinstance(pt, (list, tuple)) or len(pt) != 3:
                     raise SolidWorksError("axis.edge must be [x,y,z]")
                 x, y, z = (mm_to_m(v) for v in pt)
-                ok = self._select_edge_by_ray(x, y, z, False)
+                ok = self._select_edge_by_ray(x, y, z, append)
                 if not ok:
-                    ok = self._select_by_id2("", "EDGE", x, y, z)
+                    ok = self._select_by_id2("", "EDGE", x, y, z, append=append, mark=mark)
                 if not ok:
                     raise SolidWorksError("could not select axis edge")
                 return
             if "feature" in axis:
-                self._select_feature_by_name(str(axis["feature"]), False, 0, "AXIS")
+                self._select_feature_by_name(str(axis["feature"]), append, mark, "AXIS")
                 return
         raise SolidWorksError("axis must be a name string or {edge:[x,y,z]}/{feature:name}")
 
@@ -5157,8 +5278,9 @@ class SolidWorksDocument:
                             reverse: bool = False) -> Dict[str, Any]:
         self._select_plane(base_plane)
         feature = None
+        flags = SW_REF_PLANE_DISTANCE | (SW_REF_PLANE_OPTION_FLIP if reverse else 0)
         try:
-            feature = self.fm.InsertRefPlane(8, mm_to_m(offset_mm), 0, 0, 0, 0)
+            feature = self.fm.InsertRefPlane(flags, mm_to_m(offset_mm), 0, 0, 0, 0)
         except Exception:
             feature = None
         if feature is None:
@@ -5239,7 +5361,7 @@ class SolidWorksDocument:
         self._select_last_sketch()
         axis_name = None
         if axis is not None:
-            self._select_axis(axis)
+            self._select_axis(axis, append=True, mark=16)
             axis_name = str(axis) if not isinstance(axis, dict) else str(axis)
         operation = str(operation or "new").lower()
         if operation not in {"new", "join", "cut", "auto"}:
@@ -5386,7 +5508,7 @@ class SolidWorksDocument:
                 self._select_feature_by_name(str(fname), True, 4, "BODYFEATURE")
         d2 = bool(direction2) and int(count2) > 1
         if d2:
-            self._select_axis(direction2)
+            self._select_axis(direction2, append=True, mark=2)
         feature = None
         try:
             feature = self.fm.FeatureLinearPattern4(
@@ -5461,7 +5583,6 @@ class SolidWorksDocument:
         *profile_sketch* is the name of a finished sketch to use as the profile.
         *path* is a sketch id, an edge id, or a curve reference.
         """
-        self._select_last_sketch()
         # Select the profile sketch
         self.clear_selection()
         try:
@@ -5484,7 +5605,7 @@ class SolidWorksDocument:
             raise UnsupportedGeometry(f"sweep operation {operation!r} is not supported")
         op_flag = 0 if operation == "join" else 1 if operation == "cut" else 2
         direction = str(direction or "positive").lower()
-        draft_angle = float(draft_angle_deg)
+        draft_angle = deg_to_rad(float(draft_angle_deg))
         feat_type = str(operation_type or "solid").lower()
         if feat_type not in {"solid", "surface"}:
             raise UnsupportedGeometry(f"sweep type {feat_type!r} is not supported")
@@ -5581,7 +5702,6 @@ class SolidWorksDocument:
         *sketch* is the name of a finished sketch defining the rib profile.
         *lean_on_face* is a face reference (face id or name).
         """
-        self._select_last_sketch()
         self.clear_selection()
         # Select the sketch
         try:
@@ -5602,7 +5722,7 @@ class SolidWorksDocument:
         direction = str(rib_direction or "opposite").lower()
         if direction not in {"same", "opposite"}:
             raise UnsupportedGeometry(f"rib direction {direction!r} is not supported")
-        draft_angle = float(draft_angle_deg)
+        draft_angle = deg_to_rad(float(draft_angle_deg))
         fn = getattr(self.fm, "InsertRib2", None)
         if fn is None:
             raise UnsupportedGeometry(
@@ -5645,7 +5765,6 @@ class SolidWorksDocument:
 
         *sketch* is a finished sketch name; *target_face* is a face id/name.
         """
-        self._select_last_sketch()
         self.clear_selection()
         try:
             self._select_feature_by_name(str(sketch), False, 0, "SKETCH")
@@ -5663,21 +5782,20 @@ class SolidWorksDocument:
         if emboss_type not in {"emboss", "deboss"}:
             raise UnsupportedGeometry(f"emboss type {emboss_type!r} is not supported")
         type_flag = 0 if emboss_type == "emboss" else 1
-        fn = getattr(self.fm, "InsertWrapFeature2", None)
-        if fn is None:
-            fn = getattr(self.fm, "InsertWrapFeature", None)
-        if fn is None:
+        fn2 = getattr(self.fm, "InsertWrapFeature2", None)
+        fn1 = getattr(self.fm, "InsertWrapFeature", None)
+        if fn2 is None and fn1 is None:
             raise UnsupportedGeometry(
                 "SolidWorks wrap/emboss feature is not available on this build "
                 "(InsertWrapFeature2 missing)"
             )
         feat = None
         try:
-            if fn.__name__ == "InsertWrapFeature2":
-                feat = fn(type_flag, mm_to_m(thickness), bool(reverse),
-                          int(method), float(mesh_factor))
+            if fn2 is not None:
+                feat = fn2(type_flag, mm_to_m(thickness), bool(reverse),
+                           int(method), float(mesh_factor))
             else:
-                feat = fn(type_flag, mm_to_m(thickness), bool(reverse))
+                feat = fn1(type_flag, mm_to_m(thickness), bool(reverse))
         except Exception:
             feat = None
         if feat is None:
@@ -5974,7 +6092,7 @@ class SolidWorksDocument:
             feat_list = []
         for current in feat_list[:500]:
             name = str(getattr(current, "Name", "") or "")
-            kind = str(getattr(current, "GetTypeName2", "") or "")
+            kind = str(_call_or_get(current, "GetTypeName2", "") or "")
             error = 0
             for getter in ("GetErrorCode2", "GetErrorCode"):
                 try:

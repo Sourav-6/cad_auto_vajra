@@ -38,8 +38,9 @@ and return `{ok: false, error: "...", review_required?}`.
 | `set_parameter` | same as `parameters.change` |
 | `parameters.list` | `filter?` |
 
-Expressions accept earlier parameter names, `+ - * / ** ( )`, `abs/min/max/round`
-and unit suffixes (`mm`, `cm`, `in`, `deg`, `rad`). Unknown names and arbitrary
+Expressions accept earlier parameter names, `+ - * / ** ( )`,
+`abs/ceil/cos/floor/max/min/radians/sin/sqrt/tan`, `pi`,
+and unit suffixes (`mm`, `cm`, `m`, `in`, `deg`, `rad`). Unknown names and arbitrary
 calls are rejected.
 
 ## Sketches

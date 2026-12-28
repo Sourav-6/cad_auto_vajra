@@ -133,6 +133,13 @@ def list_codex_options(force_refresh=False, timeout_s=25):
     try:
         env = os.environ.copy(); env.setdefault("NO_BROWSER", "1")
         proc = subprocess.Popen([codex_cmd], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(ROOT_DIR), env=env, text=True, encoding="utf-8", errors="replace", bufsize=1)
+        def _drain_opts_stderr():
+            try:
+                for _ in proc.stderr:
+                    pass
+            except Exception:
+                pass
+        threading.Thread(target=_drain_opts_stderr, daemon=True).start()
         def rpc(mid, method, params):
             proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": mid, "method": method, "params": params}) + "\n"); proc.stdin.flush()
             deadline = time.time() + timeout_s
@@ -187,7 +194,7 @@ def _encode_pil_or_cv_to_png_b64(img_bgr, max_dim=1800):
     """
     if img_bgr is None:
         return ""
-    if isinstance(img_bgr, np.ndarray) and img_bgr.ndim == 3 and img_bgr.shape[2] in (3, 4):
+    if np is not None and isinstance(img_bgr, np.ndarray) and img_bgr.ndim == 3 and img_bgr.shape[2] in (3, 4):
         h, w = img_bgr.shape[:2]
         scale = min(1.0, float(max_dim) / max(1, h, w))
         if scale < 1.0:
@@ -201,7 +208,7 @@ def _encode_pil_or_cv_to_png_b64(img_bgr, max_dim=1800):
         if not ok:
             return ""
         data = buf.tobytes()
-    elif isinstance(img_bgr, np.ndarray) and img_bgr.ndim == 2:
+    elif np is not None and isinstance(img_bgr, np.ndarray) and img_bgr.ndim == 2:
         # Grayscale
         h, w = img_bgr.shape[:2]
         scale = min(1.0, float(max_dim) / max(1, h, w))
@@ -232,48 +239,18 @@ def _encode_pil_or_cv_to_png_b64(img_bgr, max_dim=1800):
     return base64.b64encode(data).decode('utf-8')
 
 
-def _read_pdf_images_at_dpi(file_path, dpi=240, max_total_images=6):
-    """Return a list of (label, base64_png) for up to max_total_images pages."""
-    images: List[Tuple[str, str]] = []
-    if fitz is None or cv2 is None:
-        return images
-    p = Path(file_path)
-    if not p.exists():
-        return images
-    try:
-        with fitz.open(str(p)) as doc:
-            for page_idx in range(min(max_total_images, len(doc))):
-                page = doc[page_idx]
-                pix = page.get_pixmap(dpi=dpi)
-                if pix is None:
-                    continue
-                arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
-                if pix.n == 4:
-                    bgr = cv2.cvtColor(arr, cv2.COLOR_RGBA2BGR)
-                elif pix.n == 3:
-                    bgr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
-                else:
-                    bgr = cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR)
-                b64 = _encode_pil_or_cv_to_png_b64(bgr, max_dim=2200)
-                if b64:
-                    images.append((f"{p.name} (page {page_idx + 1})", b64))
-    except Exception:
-        pass
-    return images
-
-
 def _extract_evidence_callout_lines(evidence: Dict[str, Any]) -> List[str]:
     """Build prompt lines from structured dimension tokens in evidence.json."""
     lines: List[str] = []
     seen: set = set()
     for doc in (evidence.get('documents') or []):
         for d in (doc.get('dimensions') or []):
-            text = d.get('text') or ''
+            text = str(d.get('text') or '').strip()
             nominal = d.get('nominal')
-            unit = d.get('unit') or ''
+            unit = str(d.get('unit') or '').strip()
             if nominal is None:
                 continue
-            key = round(float(nominal), 3)
+            key = (text.lower(), round(float(nominal), 3), unit.lower())
             if key in seen:
                 continue
             seen.add(key)
@@ -325,7 +302,7 @@ def _prepare_drawing_context(file_path: PathLike, max_pages=3) -> Dict[str, Any]
 
     if path.suffix.lower() == ".pdf":
         try:
-            if fitz is not None and cv2 is not None:
+            if fitz is not None and cv2 is not None and np is not None:
                 with fitz.open(str(path)) as doc:
                     for page_idx in range(min(max_pages, len(doc))):
                         pix = doc[page_idx].get_pixmap(dpi=240)
@@ -563,15 +540,16 @@ def _measure_solidworks_result(backend_args, sc_path, timeout_s=240):
 
 def _measure_solidcraft_result(solidcraft_args, sc_path):
     """Query SolidCraft for authoritative volume, bodies, and closed-solid verification."""
-    cli_exe = solidcraft_args[0]
-    is_live = "--connect" in solidcraft_args
+    cli_exe = solidcraft_args[0] if solidcraft_args else "solidcraft-cli"
+    is_live = "--connect" in (solidcraft_args or [])
     measured_vol = None
-    is_closed = True
+    is_closed = False
     body_count = 0
     measure_data = {}
+    proc = None
 
     try:
-        if is_live:
+        if is_live and solidcraft_args:
             proc = subprocess.Popen(
                 solidcraft_args,
                 stdin=subprocess.PIPE,
@@ -600,7 +578,7 @@ def _measure_solidcraft_result(solidcraft_args, sc_path):
                 }) + "\n"
             )
             stdout, _ = proc.communicate(input=payload, timeout=20)
-            for line in stdout.splitlines():
+            for line in (stdout or "").splitlines():
                 try:
                     msg = json.loads(line)
                 except Exception:
@@ -609,11 +587,11 @@ def _measure_solidcraft_result(solidcraft_args, sc_path):
                     txt = msg["result"].get("content", [{}])[0].get("text", "")
                     m_data = json.loads(txt) if txt else {}
                     measure_data = m_data
-                    measured_vol = m_data.get("total", {}).get("volume_mm3")
-                    bodies = m_data.get("bodies", [])
+                    measured_vol = (m_data.get("total") or {}).get("volume_mm3")
+                    bodies = m_data.get("bodies") or []
                     body_count = len(bodies)
                     if bodies:
-                        is_closed = all(b.get("closed", True) for b in bodies)
+                        is_closed = all(bool(b.get("closed")) for b in bodies if isinstance(b, dict))
         if (body_count == 0 or not measure_data) and sc_path and Path(sc_path).exists():
             res = subprocess.run(
                 [cli_exe, "eval", str(sc_path)],
@@ -626,13 +604,15 @@ def _measure_solidcraft_result(solidcraft_args, sc_path):
             if res.returncode == 0 and res.stdout.strip():
                 m_data = json.loads(res.stdout)
                 measure_data = m_data
-                measured_vol = m_data.get("total", {}).get("volume_mm3")
-                bodies = m_data.get("bodies", [])
+                measured_vol = (m_data.get("total") or {}).get("volume_mm3")
+                bodies = m_data.get("bodies") or []
                 body_count = len(bodies)
                 if bodies:
-                    is_closed = all(b.get("closed", True) for b in bodies)
+                    is_closed = all(bool(b.get("closed")) for b in bodies if isinstance(b, dict))
     except Exception:
         pass
+    finally:
+        _kill_process_tree(proc)
 
     return measured_vol, is_closed, body_count, measure_data
 
@@ -791,7 +771,9 @@ def build_with_codex_acp(
             cli_path = r"C:\Program Files\SolidCraft\solidcraft-cli.exe"
             if not os.path.exists(cli_path):
                 cli_path = "solidcraft-cli"
-            solidcraft_args = [cli_path, "mcp", "--headless", "--allow-any-path"]
+            solidcraft_args = [cli_path, "mcp", "--headless"]
+            if os.environ.get("CAD_STUDIO_ALLOW_ANY_PATH", "").strip() == "1":
+                solidcraft_args.append("--allow-any-path")
 
     resolved_paths = []
     for cand in list(file_paths or []) + ([file_path] if file_path else []):
@@ -806,9 +788,10 @@ def build_with_codex_acp(
         prev_checkpoint = load_checkpoint(resume_dir)
         if not resolved_paths and prev_checkpoint:
             for cand in prev_checkpoint.get("drawing_paths") or []:
-                pth = Path(cand)
-                if pth.exists() and pth not in resolved_paths:
-                    resolved_paths.append(pth)
+                pth = Path(cand).resolve()
+                if pth.exists() and (pth.is_relative_to(resume_dir) or pth.is_relative_to(workspace_dir / "frontend" / "uploads")):
+                    if pth not in resolved_paths:
+                        resolved_paths.append(pth)
         job_dir = resume_dir
     elif job_dir is None:
         job_dir = workspace_dir / "output" / "jobs" / uuid.uuid4().hex
@@ -1157,7 +1140,7 @@ def build_with_codex_acp(
         verified = has_verified_body and has_fresh_artifacts
         findings = []
         if verify_phase:
-            if not has_verified_body:
+            if body_count == 0:
                 findings.append(f"No closed solid body was verified in {product_name} after the Codex run.")
             elif not is_closed:
                 findings.append(f"{product_name} reports a body that is not a closed solid; surfaces are listed separately.")

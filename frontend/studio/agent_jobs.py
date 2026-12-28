@@ -5,12 +5,14 @@ from __future__ import annotations
 import base64
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
 import uuid
 from pathlib import Path
 from typing import Any, Callable
@@ -31,7 +33,7 @@ ALLOWED_ARTIFACT_KINDS = frozenset({
 ALLOWED_ENGINES = frozenset({'api', 'blueprint', 'codex'})
 
 _SAFE_NAME_RE = re.compile(r'[^A-Za-z0-9._-]+')
-_PATH_WIN_RE = re.compile(r'[A-Za-z]:\\[^\s"\'<>|]+')
+_PATH_WIN_RE = re.compile(r'[A-Za-z]:[\\/][^\s"\'<>|]+')
 _PATH_UNIX_RE = re.compile(r'(?:(?<=[\s"\':])|^)/(?:Users|home|tmp|var|opt|srv|root)/[^\s"\'<>|]+')
 
 _REGISTRY_LOCK = threading.Lock()
@@ -79,7 +81,12 @@ def _get_kernel_semaphore(kernel: str) -> threading.Semaphore:
 def sanitize_message(text: Any, *secrets: str, max_len: int = 400) -> str:
     """Scrub API keys and server filesystem paths before returning or persisting text."""
     msg = str(text if text is not None else '').strip()
-    for secret in secrets:
+    env_secrets = (
+        os.environ.get('API_KEY', ''),
+        os.environ.get('OPENAI_API_KEY', ''),
+        os.environ.get('AGENT_API_TOKEN', ''),
+    )
+    for secret in (*secrets, *env_secrets):
         if secret and len(secret) >= 4:
             msg = msg.replace(secret, '[REDACTED]')
     msg = _PATH_WIN_RE.sub('[path]', msg)
@@ -225,7 +232,21 @@ def _write_agent_meta(job_dir: Path, data: dict[str, Any]) -> None:
     path = job_dir / AGENT_JOB_META
     tmp = job_dir / f'.{AGENT_JOB_META}.{uuid.uuid4().hex[:6]}.tmp'
     tmp.write_text(json.dumps(data, indent=2), encoding='utf-8')
-    os.replace(tmp, path)
+    try:
+        for attempt in range(8):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == 7:
+                    raise
+                time.sleep(0.015 * (attempt + 1))
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _read_agent_meta(job_dir: Path) -> dict[str, Any] | None:
@@ -308,6 +329,22 @@ def health_payload(mode: str, auth_required: bool) -> dict[str, Any]:
     }
 
 
+def _aggregate_evidence_fields(evidence: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+    """Aggregate projection and dimensions across top-level and per-document manifest entries."""
+    projection = str(evidence.get('projection') or '').strip()
+    dims: list[dict[str, Any]] = list(evidence.get('dimensions') or [])
+    for doc in (evidence.get('documents') or []):
+        if not isinstance(doc, dict):
+            continue
+        if not projection and doc.get('projection'):
+            projection = str(doc.get('projection')).strip()
+        if not evidence.get('dimensions'):
+            for dim in (doc.get('dimensions') or []):
+                if isinstance(dim, dict):
+                    dims.append(dim)
+    return projection, dims
+
+
 def analyze_uploads(uploads: list[tuple[str, bytes]]) -> dict[str, Any]:
     """Run deterministic drawing evidence extraction without starting a CAD build."""
     with tempfile.TemporaryDirectory(prefix='cad_studio_analyze_') as tmp:
@@ -322,14 +359,15 @@ def analyze_uploads(uploads: list[tuple[str, bytes]]) -> dict[str, Any]:
             render_crops=False,
             search_dirs=[tmp_dir / 'inputs'],
         )
+        projection, dimensions = _aggregate_evidence_fields(manifest)
         return {
             'ok': True,
             'files': [{'name': s['name'], 'size_bytes': s['size_bytes'], 'pages': s['pages']} for s in saved],
             'document_type': manifest.get('document_type') or 'single_part',
             'units': manifest.get('units') or '',
-            'projection': manifest.get('projection') or '',
+            'projection': projection,
             'needs_ocr': bool(manifest.get('needs_ocr')),
-            'dimensions': (manifest.get('dimensions') or [])[:200],
+            'dimensions': dimensions[:200],
             'references': manifest.get('references') or [],
             'missing_references': manifest.get('missing_references') or [],
             'assembly_items': manifest.get('assembly_items') or [],
@@ -409,12 +447,25 @@ def resolve_artifact(job_dir: Path, kernel: str, kind: str) -> tuple[Path | byte
 
 def _list_available_artifacts(job_dir: Path, kernel: str) -> list[dict[str, Any]]:
     artifacts: list[dict[str, Any]] = []
+    step_file = _find_step_file(job_dir)
+    step_kind = 'stp' if (step_file is not None and step_file.suffix.lower() == '.stp') else 'step'
+    preview_file: Path | None = None
+    renders_dir = job_dir / 'renders'
+    if renders_dir.is_dir():
+        renders = sorted(renders_dir.glob('*.png'), key=lambda p: p.stat().st_mtime, reverse=True)
+        if renders:
+            preview_file = renders[0]
+    if preview_file is None and (job_dir / 'inputs').is_dir():
+        inputs_png = sorted((job_dir / 'inputs').glob('*.png'))
+        if inputs_png:
+            preview_file = inputs_png[0]
     checks: list[tuple[str, Path | None]] = [
         ('sc', _find_native_file(job_dir, config.KERNEL_SOLIDCRAFT)),
         ('sldprt', _find_native_file(job_dir, config.KERNEL_SOLIDWORKS)),
-        ('step', _find_step_file(job_dir)),
+        (step_kind, step_file),
         ('evidence_json', job_dir / 'evidence.json'),
         ('validation_json', job_dir / 'validation.json'),
+        ('preview_png', preview_file),
     ]
     for kind, p in checks:
         if p is not None and p.is_file() and not p.is_symlink():
@@ -439,14 +490,18 @@ def format_job_response(job_dir: Path, meta: dict[str, Any]) -> dict[str, Any]:
     evidence = sessions._read_json_file(job_dir / 'evidence.json') or {}
     session_meta = sessions._read_json_file(job_dir / 'session.json') or {}
 
-    evidence_summary = {
-        'document_type': evidence.get('document_type') or 'single_part',
-        'units': evidence.get('units') or '',
-        'projection': evidence.get('projection') or '',
-        'dimension_count': len(evidence.get('dimensions') or []),
-        'missing_references': evidence.get('missing_references') or [],
-        'needs_ocr': bool(evidence.get('needs_ocr')),
-    } if evidence else None
+    if evidence:
+        ev_proj, ev_dims = _aggregate_evidence_fields(evidence)
+        evidence_summary = {
+            'document_type': evidence.get('document_type') or 'single_part',
+            'units': evidence.get('units') or '',
+            'projection': ev_proj,
+            'dimension_count': len(ev_dims),
+            'missing_references': evidence.get('missing_references') or [],
+            'needs_ocr': bool(evidence.get('needs_ocr')),
+        }
+    else:
+        evidence_summary = None
 
     validation_summary = {
         'ok': validation.get('ok'),
@@ -545,18 +600,49 @@ def _run_blueprint_job(job_dir: Path, kernel: str, prompt: str, drawing_paths: l
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding='utf-8',
+        errors='replace',
         bufsize=1,
     )
     builds._set_build_proc(build_id, proc)
+    out_q: queue.Queue[str | None] = queue.Queue()
+
+    def _drain_stdout() -> None:
+        try:
+            for line in proc.stdout:
+                out_q.put(line)
+        except Exception:
+            pass
+        finally:
+            out_q.put(None)
+
+    def _drain_stderr() -> None:
+        try:
+            for _ in proc.stderr:
+                pass
+        except Exception:
+            pass
+
+    threading.Thread(target=_drain_stdout, daemon=True).start()
+    threading.Thread(target=_drain_stderr, daemon=True).start()
     try:
-        def _rpc(method: str, params: dict[str, Any] | None, req_id: int) -> dict[str, Any]:
+        def _rpc(method: str, params: dict[str, Any] | None, req_id: int, timeout_s: float = 120.0) -> dict[str, Any]:
             if cancel_event.is_set():
                 raise AgentJobError(400, 'CANCELLED', 'Job cancelled.')
             proc.stdin.write(json.dumps({'jsonrpc': '2.0', 'id': req_id, 'method': method, 'params': params or {}}) + '\n')
             proc.stdin.flush()
+            deadline = time.monotonic() + timeout_s
             while True:
-                line = proc.stdout.readline()
-                if not line:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AgentJobError(504, 'TIMEOUT', 'CAD engine timed out waiting for response.', retryable=True)
+                if cancel_event.is_set():
+                    raise AgentJobError(400, 'CANCELLED', 'Job cancelled.')
+                try:
+                    line = out_q.get(timeout=min(0.5, remaining))
+                except queue.Empty:
+                    continue
+                if line is None:
                     raise AgentJobError(500, 'INTERNAL_ERROR', 'CAD engine exited before replying.')
                 try:
                     msg = json.loads(line)
@@ -580,7 +666,9 @@ def _run_blueprint_job(job_dir: Path, kernel: str, prompt: str, drawing_paths: l
         try:
             text_out = m_res['result']['content'][0]['text']
             m_data = json.loads(text_out)
-            measured_vol = m_data.get('volume_mm3')
+            measured_vol = (m_data.get('total') or {}).get('volume_mm3')
+            if measured_vol is None:
+                measured_vol = m_data.get('volume_mm3')
             bodies = m_data.get('bodies') or []
             body_count = len(bodies)
             if bodies:
@@ -603,6 +691,12 @@ def _run_blueprint_job(job_dir: Path, kernel: str, prompt: str, drawing_paths: l
         (job_dir / 'validation.json').write_text(json.dumps(validation, indent=2), encoding='utf-8')
         return {'ok': validation['ok'], 'review_required': True, 'part_name': part_title, 'volume_mm3': measured_vol, 'validation': validation}
     finally:
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                if pipe:
+                    pipe.close()
+            except Exception:
+                pass
         try:
             proc.terminate()
             proc.wait(timeout=4)
@@ -797,13 +891,19 @@ def create_job(
     runner_fn: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Validate inputs, persist isolated job directory, and start async execution."""
+    cleanup_expired_jobs()
     norm_kernel, norm_engine, norm_exports = _validate_kernel_engine(kernel, engine, export_formats or ['step'], mode)
 
     if norm_engine == 'api' and runner_fn is None:
         has_override_key = bool(str((llm_override or {}).get('api_key') or '').strip())
-        has_custom_base = bool(str((llm_override or {}).get('base_url') or '').strip())
+        override_base = str((llm_override or {}).get('base_url') or '').strip()
+        has_custom_base = bool(override_base)
+        override_host = (urllib.parse.urlparse(override_base).hostname or '').lower() if override_base else ''
+        is_loopback_base = override_host in ('127.0.0.1', 'localhost', '::1')
         env_status = config.api_agent_bridge.get_api_status() if config.api_agent_bridge else {}
-        if mode == 'hosted' and not (has_override_key or (has_custom_base and '127.0.0.1' in str((llm_override or {}).get('base_url')))):
+        if has_custom_base and not has_override_key and not (mode == 'local' and is_loopback_base):
+            raise AgentJobError(400, 'LLM_KEY_MISSING', 'Provide X-LLM-API-Key when overriding X-LLM-Base-URL (server credentials are never forwarded to caller URLs).')
+        if mode == 'hosted' and not has_override_key:
             raise AgentJobError(400, 'LLM_KEY_MISSING', 'Provide your LLM API key via X-LLM-API-Key header for hosted API builds.')
         if not has_override_key and not has_custom_base and not (env_status.get('available') or env_status.get('configured')):
             raise AgentJobError(400, 'LLM_KEY_MISSING', 'Configure API_KEY on the backend or pass X-LLM-API-Key header.')
@@ -870,11 +970,32 @@ def clarify_job(
 ) -> dict[str, Any]:
     """Record clarification answers and re-queue a review_required job."""
     job_dir, meta = resolve_tenant_job(job_id, tenant_id)
+    if str(meta.get('engine') or 'api') == 'api' and runner_fn is None:
+        has_override_key = bool(str((llm_override or {}).get('api_key') or '').strip())
+        override_base = str((llm_override or {}).get('base_url') or '').strip()
+        override_host = (urllib.parse.urlparse(override_base).hostname or '').lower() if override_base else ''
+        mode = 'hosted' if os.environ.get('AGENT_API_MODE', 'local').strip().lower() == 'hosted' else 'local'
+        is_loopback_base = override_host in ('127.0.0.1', 'localhost', '::1')
+        if override_base and not has_override_key and not (mode == 'local' and is_loopback_base):
+            raise AgentJobError(400, 'LLM_KEY_MISSING', 'Provide X-LLM-API-Key when overriding X-LLM-Base-URL.')
+        if mode == 'hosted' and not has_override_key:
+            raise AgentJobError(400, 'LLM_KEY_MISSING', 'Provide your LLM API key via X-LLM-API-Key header for hosted API builds.')
     with _REGISTRY_LOCK:
         if job_id in _ACTIVE_BUILD_IDS:
             raise AgentJobError(409, 'JOB_BUSY', 'Job is currently running.')
     clean_resp = str(response_text or '').strip()[:8000]
-    if not clean_resp and not table_responses:
+    table_lines: list[str] = []
+    if isinstance(table_responses, list):
+        for row in table_responses[:20]:
+            if not isinstance(row, dict):
+                continue
+            item = str(row.get('item') or '').strip()[:160]
+            review = str(row.get('review') or '').strip()[:500]
+            corr = str(row.get('correction') or '').strip()[:500]
+            if item or review or corr:
+                parts = [p for p in (item, f'review: {review}' if review else '', f'correction: {corr}' if corr else '') if p]
+                table_lines.append('- ' + ' | '.join(parts))
+    if not clean_resp and not table_lines:
         raise AgentJobError(400, 'INVALID_INPUT', 'Provide response_text or table_responses.')
     history.record_user_clarification({
         'job_id': job_id,
@@ -885,7 +1006,8 @@ def clarify_job(
         'response_text': clean_resp,
         'table_responses': table_responses or [],
     })
-    merged_prompt = ((meta.get('prompt') or '') + f'\n\n[User Clarification]\n{clean_resp}').strip()[:12000]
+    clar_body = '\n'.join(part for part in (clean_resp, '\n'.join(table_lines)) if part)
+    merged_prompt = ((meta.get('prompt') or '') + f'\n\n[User Clarification]\n{clar_body}').strip()[:12000]
     _update_agent_meta(job_dir, prompt=merged_prompt, status='queued', stage='resuming', progress=10, error=None)
     _launch_job_thread(
         job_dir,
@@ -912,7 +1034,7 @@ def approve_job(job_id: str, tenant_id: str) -> dict[str, Any]:
 
 def cancel_job(job_id: str, tenant_id: str) -> dict[str, Any]:
     """Cancel only the specified tenant-owned job."""
-    job_dir, meta = resolve_tenant_job(job_id, tenant_id)
+    job_dir, _ = resolve_tenant_job(job_id, tenant_id)
     with _REGISTRY_LOCK:
         ev = _ACTIVE_CANCEL_EVENTS.get(job_id)
         bid = _ACTIVE_BUILD_IDS.get(job_id)

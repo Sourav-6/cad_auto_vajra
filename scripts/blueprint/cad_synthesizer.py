@@ -177,18 +177,21 @@ def synthesize_model_for_input(prompt="", drawing_name="", custom_code=None, dra
             ordered_names.append(n)
 
     def _find_drawing(name_str):
+        repo_root = Path(__file__).resolve().parent.parent.parent
+        uploads_dir = (repo_root / "frontend" / "uploads").resolve()
+        cwd_res = Path.cwd().resolve()
+        name_only = Path(str(name_str)).name
         candidates = [
-            Path(name_str),
-            Path.cwd() / name_str,
-            Path(__file__).resolve().parent.parent / "frontend" / "uploads" / name_str,
-            Path(r"C:\Users\soura\.gemini\antigravity\brain\10359b3c-8e0d-4b52-9d3d-91a997a70c4e\.user_uploaded") / name_str
+            (uploads_dir, uploads_dir / name_only),
+            (cwd_res, cwd_res / name_only),
         ]
-        for c in candidates:
-            if c.exists():
-                return c
-        for matched in Path.cwd().rglob(name_str):
-            if matched.is_file():
-                return matched
+        for root, c in candidates:
+            try:
+                resolved = c.resolve()
+                if resolved.is_relative_to(root) and resolved.is_file():
+                    return resolved
+            except OSError:
+                continue
         return None
 
     drawing_paths = []

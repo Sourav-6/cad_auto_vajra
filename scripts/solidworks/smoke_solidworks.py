@@ -351,6 +351,18 @@ def run(output_dir: Path, fillet: bool = True, case: str = "all",
                 "entities": ["c1.center"], "type": "horizontal", "value": "HOLE_HX"}},
             {"command": "sketch.dimension", "params": {
                 "entities": ["c1.center"], "type": "vertical", "value": "HOLE_HY"}},
+            {"command": "sketch.dimension", "params": {
+                "entities": ["c2.center"], "type": "horizontal", "value": "HOLE_HX"}},
+            {"command": "sketch.dimension", "params": {
+                "entities": ["c2.center"], "type": "vertical", "value": "HOLE_HY"}},
+            {"command": "sketch.dimension", "params": {
+                "entities": ["c3.center"], "type": "horizontal", "value": "HOLE_HX"}},
+            {"command": "sketch.dimension", "params": {
+                "entities": ["c3.center"], "type": "vertical", "value": "HOLE_HY"}},
+            {"command": "sketch.dimension", "params": {
+                "entities": ["c4.center"], "type": "horizontal", "value": "HOLE_HX"}},
+            {"command": "sketch.dimension", "params": {
+                "entities": ["c4.center"], "type": "vertical", "value": "HOLE_HY"}},
             {"command": "sketch.solve", "params": {}},
             {"command": "sketch.finish", "params": {}},
             {"command": "solid.extrude", "params": {
@@ -743,7 +755,7 @@ def run_macro_case(output_dir: Path, macro_path: Optional[str] = None) -> Dict[s
 def main(argv: Optional[list] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", default=str(
-        Path(__file__).resolve().parent.parent / "output" / "smoke_solidworks"))  # parent.parent = scripts/
+        Path(__file__).resolve().parent.parent.parent / "output" / "smoke_solidworks"))
     parser.add_argument("--no-fillet", action="store_true",
                         help="skip the edge fillet (use when the pick is under review)")
     parser.add_argument("--case", default="all",

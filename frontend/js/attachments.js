@@ -5,6 +5,7 @@ import { clearAllCommittedScales, hidePdfCrispTile, loadPreviewImageWithHandoff,
 export function handleFilesSelected(e) {
   if (e.target.files.length > 0) {
     processFiles(Array.from(e.target.files));
+    e.target.value = '';
   }
 }
 
@@ -76,7 +77,7 @@ export function processFiles(files) {
           appendLog(`[UPLOAD] ${item.name} -> ${item.detected_title || 'Ready'} (${item.feature_count || 0} ops)`, 'success');
 
           const idx = state.attachedFiles.indexOf(fileObj);
-          if (idx !== -1) {
+          if (idx !== -1 && fileObj.id === addedIds[0]) {
             selectPreview(idx, true);
           }
           renderAttachmentsTray();
@@ -120,7 +121,8 @@ export function renderAttachmentsTray() {
     };
 
     const sizeFormatted = file.size > 0 ? ((file.size / 1024).toFixed(1) + ' KB') : 'Saved';
-    const thumbSrc = file.previewUrl || file.dataUrl || (file.name.toLowerCase().endsWith('.pdf') ? `/uploads/${file.name}.png` : null);
+    const safeDataImg = (file.dataUrl && !String(file.dataUrl).startsWith('data:application/pdf')) ? file.dataUrl : null;
+    const thumbSrc = file.previewUrl || safeDataImg || (file.name.toLowerCase().endsWith('.pdf') ? `/uploads/${encodeURIComponent(file.name)}.png` : null);
 
     const left = document.createElement('div');
     left.className = 'att-left';
@@ -140,6 +142,10 @@ export function renderAttachmentsTray() {
       img.src = thumbSrc;
       img.alt = file.name;
       img.style.cssText = 'width:100%;height:100%;object-fit:cover;';
+      img.onerror = () => {
+        img.remove();
+        thumb.textContent = file.name.toLowerCase().endsWith('.pdf') ? 'PDF' : 'IMG';
+      };
       thumb.appendChild(img);
     } else {
       thumb.textContent = file.name.toLowerCase().endsWith('.pdf') ? 'PDF' : 'IMG';

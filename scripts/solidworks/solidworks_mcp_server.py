@@ -263,6 +263,8 @@ class SolidWorksServer:
                 payload = self._run_document(handler, arguments)
             else:
                 payload = handler(arguments)
+            if name == "screenshot" and isinstance(payload, dict) and isinstance(payload.get("content"), list):
+                return payload
             return {"content": [{"type": "text", "text": _json_text(payload)}]}
         except _BatchFailure as exc:
             return {"content": [{"type": "text", "text": _json_text(exc.payload)}], "isError": True}
@@ -288,11 +290,34 @@ class SolidWorksServer:
             payload["finding"] = message
         return {"content": [{"type": "text", "text": _json_text(payload)}], "isError": True}
 
+    def _confine_path(self, raw_path: str, allowed_exts: set[str], label: str) -> str:
+        import os
+        cand = Path(raw_path).expanduser().resolve()
+        if allowed_exts and cand.suffix.lower() not in allowed_exts:
+            raise CommandError(f"{label} unsupported extension '{cand.suffix or '(none)'}'")
+        env_roots = os.environ.get("SOLIDWORKS_ALLOWED_ROOTS", "").strip()
+        if env_roots:
+            roots = [Path(r).expanduser().resolve() for r in env_roots.split(os.pathsep) if r.strip()]
+        else:
+            repo_root = Path(__file__).resolve().parent.parent.parent
+            roots = [
+                (repo_root / "output").resolve(),
+                (repo_root / "frontend" / "uploads").resolve(),
+                (Path.cwd() / "output").resolve(),
+            ]
+        if not any(cand.is_relative_to(root) for root in roots):
+            raise CommandError(f"{label} path escapes allowed workspace directories")
+        return str(cand)
+
     # -- lifecycle tools ---------------------------------------------------
     def _tool_new_design(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         session = self._get_session()
         template = arguments.get("template")
+        if template:
+            template = self._confine_path(str(template).strip(), {".prtdot", ".asmdot"}, "template")
         doc_type = str(arguments.get("type") or "part").strip().lower()
+        if doc_type not in ("part", "assembly"):
+            raise CommandError(f"Unsupported design type '{doc_type}'; use 'part' or 'assembly'")
         if doc_type == "assembly":
             self._doc = session.new_assembly(template)
         else:
@@ -308,14 +333,20 @@ class SolidWorksServer:
         path = str(arguments.get("path") or "").strip()
         if not path:
             raise CommandError("open needs a path")
+        safe_path = self._confine_path(path, {".sldprt", ".sldasm"}, "open")
         session = self._get_session()
-        opener = getattr(session, "open_document", None) or session.open_part
-        self._doc = opener(path)
+        opener = getattr(session, "open_document", None)
+        if callable(opener):
+            self._doc = opener(safe_path)
+        elif Path(safe_path).suffix.lower() == ".sldasm" and hasattr(session, "open_assembly"):
+            self._doc = session.open_assembly(safe_path)
+        else:
+            self._doc = session.open_part(safe_path)
         self._context = CommandContext(self._doc)
-        self._document_type = ("assembly" if Path(path).suffix.lower() == ".sldasm" else "part")
+        self._document_type = ("assembly" if Path(safe_path).suffix.lower() == ".sldasm" else "part")
         self._command_history = []
-        _log(f"open path={path}")
-        return {"ok": True, "document": getattr(self._doc, "title", ""), "path": path}
+        _log(f"open path={safe_path}")
+        return {"ok": True, "document": getattr(self._doc, "title", ""), "path": safe_path}
 
     def _tool_save(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         self._require_document()
@@ -328,7 +359,8 @@ class SolidWorksServer:
                 f"save {suffix or '(no extension)'} is not supported by the SolidWorks "
                 "backend yet; use .sldprt or .sldasm"
             )
-        saved = self._doc.save(path)
+        safe_path = self._confine_path(path, _NATIVE_SAVE_SUFFIXES, "save")
+        saved = self._doc.save(safe_path)
         return {"ok": True, "path": saved, "format": suffix}
 
     def _tool_export(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -342,7 +374,8 @@ class SolidWorksServer:
                 f"export {suffix or '(no extension)'} is not supported by the SolidWorks "
                 "backend yet; use .step, .sldprt, or .sldasm"
             )
-        exported = self._doc.export(path)
+        safe_path = self._confine_path(path, _EXPORT_SUFFIXES, "export")
+        exported = self._doc.export(safe_path)
         return {"ok": True, "path": exported, "format": suffix}
 
     def _tool_close_design(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -363,9 +396,9 @@ class SolidWorksServer:
         view = str(arguments.get("view") or "iso").strip().lower()
         # Try to set the named view before capturing.
         try:
-            named = {"iso": "Isometric", "top": "Top", "front": "Front",
-                     "right": "Right", "back": "Back", "left": "Left",
-                     "bottom": "Bottom"}.get(view, view.title())
+            named = {"iso": "*Isometric", "top": "*Top", "front": "*Front",
+                     "right": "*Right", "back": "*Back", "left": "*Left",
+                     "bottom": "*Bottom"}.get(view, "*" + view.title().lstrip("*"))
             self._doc.call(lambda: self._doc.doc.ShowNamedView2(named, -1))
         except Exception:
             pass
@@ -408,7 +441,8 @@ class SolidWorksServer:
                 raise CommandError(f"batch step {index} has no command")
             try:
                 result = execute_step(context, command_id, step.get("params"))
-            except CommandError as exc:
+            except (CommandError, SolidWorksError) as exc:
+                review_req = bool(getattr(exc, "review_required", False))
                 rolled_back = False
                 if rollback:
                     try:
@@ -427,8 +461,8 @@ class SolidWorksServer:
                         "index": index,
                         "command": command_id,
                         "error": str(exc),
-                        "review_required": bool(exc.review_required),
-                        **({"finding": str(exc)} if exc.review_required else {}),
+                        "review_required": review_req,
+                        **({"finding": str(exc)} if review_req else {}),
                     },
                     "rolled_back": rolled_back,
                 }
@@ -461,7 +495,7 @@ class SolidWorksServer:
                 "params": dict(params or {}),
             })
             return result
-        except CommandError:
+        except (CommandError, SolidWorksError):
             try:
                 self._doc.abort_sketch()
                 self._doc.rollback(snapshot)
