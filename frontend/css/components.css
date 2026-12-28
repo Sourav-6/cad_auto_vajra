@@ -1738,7 +1738,16 @@ html[data-theme="dark"] .verify-switch-input:checked + .verify-switch-track .ver
   backdrop-filter: blur(6px);
   padding: 18px;
 }
-.auth-overlay[hidden], .admin-modal-backdrop[hidden] { display: none; }
+.auth-overlay[hidden],
+.admin-modal-backdrop[hidden],
+.auth-tabs[hidden],
+.auth-field[hidden],
+.auth-error[hidden],
+.auth-setup-banner[hidden],
+.admin-pane[hidden],
+.admin-sessions-wrap[hidden],
+.admin-status-msg[hidden],
+.user-pill-wrap[hidden] { display: none; }
 .auth-card {
   width: min(410px, 100%);
   background: var(--bg-surface);
