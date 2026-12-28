@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="./css/buttons.css?v=20261219f">
   <link rel="stylesheet" href="./css/layout.css?v=20261219f">
   <link rel="stylesheet" href="./css/viewport.css?v=20261219f">
-  <link rel="stylesheet" href="./css/components.css?v=20261219f">
+  <link rel="stylesheet" href="./css/components.css?v=20261228a">
   <link rel="stylesheet" href="./css/history_rail.css?v=20261219f">
 </head>
 <body>
@@ -101,6 +101,15 @@
           </svg>
           <span id="sfxToggleLabel">SFX</span>
         </button>
+        <div class="user-pill-wrap" id="authUserWrap" hidden>
+          <span class="user-pill-badge" id="authUserBadge"></span>
+          <button type="button" class="btn btn-sm btn-magnetic" id="btnAdminPanel" onclick="openAdminDashboard()" hidden title="Admin Token Usage Dashboard">
+            Admin
+          </button>
+          <button type="button" class="btn btn-sm btn-ghost" onclick="logoutUser()" title="Sign out">
+            Sign out
+          </button>
+        </div>
         <button type="button" class="btn btn-sm theme-toggle-btn btn-magnetic" id="themeToggleBtn" onclick="toggleTheme()" title="Switch to Dark Mode" aria-pressed="false" aria-label="Toggle color theme">
           <svg id="themeIconSun" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:none;">
             <circle cx="12" cy="12" r="4"/>
@@ -1011,6 +1020,133 @@
 
   <div class="toast-deck" id="toastDeck" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="./js/main.js?v=20261219f"></script>
+  <div class="auth-overlay" id="authOverlay" hidden>
+    <div class="auth-card" role="dialog" aria-modal="true" aria-labelledby="authCardTitle">
+      <div class="auth-head">
+        <h2 id="authCardTitle">Sign In</h2>
+        <p id="authCardSubtitle">Sign in to access SolidFlow CAD Studio</p>
+      </div>
+      <div class="auth-setup-banner" id="authSetupBanner" hidden>
+        No admin account exists yet. Create the first admin account to unlock user management and token analytics.
+      </div>
+      <div class="auth-tabs" id="authModeTabs">
+        <button type="button" class="auth-tab is-active" id="authTabLogin" onclick="setAuthMode('login')">Sign In</button>
+        <button type="button" class="auth-tab" id="authTabRegister" onclick="setAuthMode('register')">Sign Up</button>
+      </div>
+      <div class="auth-error" id="authErrorBox" hidden></div>
+      <form id="authForm" onsubmit="submitAuthForm(event)">
+        <label class="auth-field">
+          <span>Username</span>
+          <input type="text" id="authUsername" autocomplete="username" minlength="3" maxlength="40" required placeholder="e.g. sourav" />
+        </label>
+        <label class="auth-field" id="authDisplayNameWrap" hidden>
+          <span>Display Name</span>
+          <input type="text" id="authDisplayName" maxlength="80" placeholder="Optional full name" />
+        </label>
+        <label class="auth-field" id="authEmailWrap" hidden>
+          <span>Email</span>
+          <input type="email" id="authEmail" maxlength="160" placeholder="Optional email" />
+        </label>
+        <label class="auth-field">
+          <span>Password</span>
+          <input type="password" id="authPassword" autocomplete="current-password" minlength="8" maxlength="256" required placeholder="Minimum 8 characters" />
+        </label>
+        <button type="submit" class="btn btn-primary auth-submit" id="authSubmitBtn">Sign In</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="admin-modal-backdrop" id="adminDashboardModal" hidden>
+    <div class="admin-modal" role="dialog" aria-modal="true" aria-label="Admin Token Usage Dashboard">
+      <div class="admin-modal-head">
+        <div>
+          <h2>Admin Dashboard — Users &amp; Token Usage</h2>
+          <p class="admin-sub">SQLite-backed per-user token totals and working session breakdown</p>
+        </div>
+        <button type="button" class="btn btn-sm" onclick="closeAdminDashboard()">Close</button>
+      </div>
+      <div class="admin-tabs">
+        <button type="button" class="auth-tab is-active" id="adminTab_usage" onclick="setAdminTab('usage')">Token Usage</button>
+        <button type="button" class="auth-tab" id="adminTab_users" onclick="setAdminTab('users')">Users &amp; Roles</button>
+        <button type="button" class="auth-tab" id="adminTab_audit" onclick="setAdminTab('audit')">Audit Log</button>
+      </div>
+      <div class="admin-status-msg" id="adminStatusMsg" hidden></div>
+
+      <div class="admin-pane" id="adminPane_usage">
+        <div class="admin-toolbar">
+          <label>From <input type="date" id="adminDateFrom" /></label>
+          <label>To <input type="date" id="adminDateTo" /></label>
+          <button type="button" class="btn btn-sm" onclick="loadAdminUsageSummary()">Apply / Refresh</button>
+        </div>
+        <div class="admin-kpis">
+          <div class="admin-kpi"><span>Users</span><strong id="adminKpiUsers">0</strong></div>
+          <div class="admin-kpi"><span>Working Sessions</span><strong id="adminKpiSessions">0</strong></div>
+          <div class="admin-kpi"><span>Total Tokens</span><strong id="adminKpiTokens">0</strong></div>
+        </div>
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>User</th><th>Role</th><th class="num">Sessions</th><th class="num">Runs</th>
+                <th class="num">Input</th><th class="num">Cached</th><th class="num">Output</th>
+                <th class="num">Reasoning</th><th class="num">Total Tokens</th><th>Last Activity</th><th></th>
+              </tr>
+            </thead>
+            <tbody id="adminUsageBody"></tbody>
+          </table>
+        </div>
+        <div class="admin-sessions-wrap" id="adminUserSessionsWrap" hidden>
+          <h3 id="adminUserSessionsTitle">Working Sessions</h3>
+          <div class="admin-table-wrap">
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th>Session Name</th><th>Engine / Kernel</th><th>Model</th><th>Status</th>
+                  <th class="num">Runs</th><th class="num">Input</th><th class="num">Cached</th>
+                  <th class="num">Output</th><th class="num">Reasoning</th><th class="num">Tokens Consumed</th><th>Updated</th>
+                </tr>
+              </thead>
+              <tbody id="adminUserSessionsBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="admin-pane" id="adminPane_users" hidden>
+        <form id="adminCreateUserForm" class="admin-create-form" onsubmit="createAdminUser(event)">
+          <input type="text" id="adminNewUsername" placeholder="Username" minlength="3" maxlength="40" required />
+          <input type="text" id="adminNewDisplayName" placeholder="Display Name" maxlength="80" />
+          <input type="email" id="adminNewEmail" placeholder="Email (optional)" maxlength="160" />
+          <input type="password" id="adminNewPassword" placeholder="Password (min 8)" minlength="8" maxlength="256" required />
+          <select id="adminNewRole">
+            <option value="user">user</option>
+            <option value="admin">admin</option>
+          </select>
+          <button type="submit" class="btn btn-sm btn-primary">Create User</button>
+        </form>
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr><th>Username</th><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Last Login</th><th>Actions</th></tr>
+            </thead>
+            <tbody id="adminUsersBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="admin-pane" id="adminPane_audit" hidden>
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Detail</th></tr>
+            </thead>
+            <tbody id="adminAuditBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/main.js?v=20261228a"></script>
 </body>
 </html>
