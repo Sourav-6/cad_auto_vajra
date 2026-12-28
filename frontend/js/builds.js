@@ -621,10 +621,6 @@ export async function stopBuild() {
   restoreBuildButton();
 }
 
-export function resumeLastBuild() {
-  resumeActiveSession();
-}
-
 export function resumeActiveSession() {
   const session = getSession(state.activeSessionId);
   if (!session || !session.resumable) {

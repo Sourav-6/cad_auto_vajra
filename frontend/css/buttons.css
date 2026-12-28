@@ -106,8 +106,7 @@ html[data-theme="dark"] .btn-primary {
 }
 
 .btn-primary::after,
-.btn-stop::after,
-.btn-resume::after {
+.btn-stop::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -118,8 +117,7 @@ html[data-theme="dark"] .btn-primary {
 }
 
 .btn-primary:hover:not(:disabled)::after,
-.btn-stop:hover:not(:disabled)::after,
-.btn-resume:hover:not(:disabled)::after {
+.btn-stop:hover:not(:disabled)::after {
   transform: translateX(130%);
 }
 
@@ -164,34 +162,6 @@ html[data-theme="dark"] .btn-primary {
 .btn-stop:disabled {
   opacity: 0.65;
   cursor: not-allowed;
-}
-
-.btn-resume {
-  background: var(--velvet, #53267A);
-  border-color: var(--velvet, #53267A);
-  color: #FFFFFF;
-  font-weight: 600;
-  padding: 10px 16px;
-  box-shadow: 0 2px 6px var(--velvet-glow, rgba(83, 38, 122, 0.28));
-  --ripple-color: rgba(255, 255, 255, 0.4);
-}
-
-.btn-resume:hover:not(:disabled) {
-  background: var(--velvet-hover, #3E1A5E);
-  border-color: var(--velvet-hover, #3E1A5E);
-  box-shadow: 0 6px 14px -4px var(--velvet-glow, rgba(83, 38, 122, 0.42));
-}
-
-html[data-theme="dark"] .btn-resume {
-  background: #0F766E;
-  border-color: #0F766E;
-  box-shadow: 0 2px 6px rgba(15, 118, 110, 0.26);
-}
-
-html[data-theme="dark"] .btn-resume:hover:not(:disabled) {
-  background: #115E59;
-  border-color: #115E59;
-  box-shadow: 0 6px 14px -4px rgba(15, 118, 110, 0.42);
 }
 
 /* Magnetic pointer attraction (composes additively via CSS `translate`) */

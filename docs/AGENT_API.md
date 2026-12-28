@@ -31,7 +31,7 @@ Disabled by default unless `AGENT_API_ENABLED=1` or `AGENT_API_TOKEN`/`AGENT_API
 | `AGENT_API_RATE_LIMIT_RPM` | `60` | Per-tenant sliding-window requests per minute |
 | `AGENT_MAX_CONCURRENT_SOLIDCRAFT` | `2` | Max concurrent SolidCraft worker jobs |
 | `AGENT_MAX_CONCURRENT_SOLIDWORKS` | `1` | Max concurrent SolidWorks COM STA jobs |
-| `AGENT_JOB_TTL_S` | `0` | Optional TTL for `agent_*` folders (disabled when `0`) |
+| `AGENT_JOB_TTL_S` | `0` | Optional TTL for `agent_*` folders (disabled when `0`; pruned on `create_job()`) |
 
 ## BYOK LLM Headers (Ephemeral In-Memory Only)
 
@@ -41,11 +41,11 @@ Disabled by default unless `AGENT_API_ENABLED=1` or `AGENT_API_TOKEN`/`AGENT_API
 
 ## Endpoints
 
-- `GET /api/v1/agent/health` — Capability & kernel discovery
+- `GET /api/v1/agent/health` — Capability & kernel discovery (requires auth and counts toward rate limits)
 - `POST /api/v1/agent/analyze` — Fast PDF/image evidence extraction (no CAD build)
 - `POST /api/v1/agent/jobs` — Create async build job (`202`)
 - `GET /api/v1/agent/jobs/{job_id}` — Poll status, evidence/validation summary, findings, review items, artifacts
-- `POST /api/v1/agent/jobs/{job_id}/clarify` — Submit clarification answers to resume `review_required`
+- `POST /api/v1/agent/jobs/{job_id}/clarify` — Submit clarification answers (`response_text` and/or `table_responses`, both merged into the resumed prompt) to resume `review_required`
 - `POST /api/v1/agent/jobs/{job_id}/approve` — Approve `review_required` job as `completed`
 - `POST /api/v1/agent/jobs/{job_id}/cancel` — Cancel caller-owned job
 - `GET /api/v1/agent/jobs/{job_id}/artifacts/{kind}` — Download allowlisted artifact (`sc`, `sldprt`, `step`, `stp`, `analytics_pdf`, `evidence_json`, `validation_json`, `preview_png`)
@@ -57,7 +57,7 @@ PyMuPDF (`fitz`) is used in local/private development, but its AGPL-3.0 license 
 
 | Library | License | Text & Layout | Page Rasterizing | PDF Generation | Notes |
 | --- | --- | --- | --- | --- | --- |
-| **PyMuPDF (`fitz`)** | AGPL-3.0 / Commercial | Fast, full text/vectors/drawings | Very fast native | `fitz.Story` HTML-to-PDF | Requires Artifex license for closed-source hosted SaaS |
+| **PyMuPDF (`fitz`)** | AGPL-3.0 / Commercial | Fast, full text/vectors/drawings (`drawing_evidence.py`) | Very fast native | `fitz.Story` HTML-to-PDF (`analytics_pdf.py`) | Requires Artifex license for closed-source hosted SaaS; note replacing `fitz.Story` and vector/bbox extraction adds migration work |
 | **`pypdfium2`** | Apache-2.0 / BSD-3 | Basic text extraction | Very fast (Chromium PDFium) | No | Best drop-in permissive rasterizer; C binary wheel |
 | **`pypdf`** | BSD-3 | Good text & metadata | No | No (merge/split only) | Pure Python, lightweight page count + text validation |
 | **`pdfplumber`** | MIT | Strong table/bbox/vector geometry | Needs `pypdfium2`/Pillow | No | Pure Python over `pdfminer.six` (MIT); slower on dense CAD vectors |

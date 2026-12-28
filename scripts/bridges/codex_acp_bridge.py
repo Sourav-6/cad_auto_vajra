@@ -239,36 +239,6 @@ def _encode_pil_or_cv_to_png_b64(img_bgr, max_dim=1800):
     return base64.b64encode(data).decode('utf-8')
 
 
-def _read_pdf_images_at_dpi(file_path, dpi=240, max_total_images=6):
-    """Return a list of (label, base64_png) for up to max_total_images pages."""
-    images: List[Tuple[str, str]] = []
-    if fitz is None or cv2 is None or np is None:
-        return images
-    p = Path(file_path)
-    if not p.exists():
-        return images
-    try:
-        with fitz.open(str(p)) as doc:
-            for page_idx in range(min(max_total_images, len(doc))):
-                page = doc[page_idx]
-                pix = page.get_pixmap(dpi=dpi)
-                if pix is None:
-                    continue
-                arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
-                if pix.n == 4:
-                    bgr = cv2.cvtColor(arr, cv2.COLOR_RGBA2BGR)
-                elif pix.n == 3:
-                    bgr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
-                else:
-                    bgr = cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR)
-                b64 = _encode_pil_or_cv_to_png_b64(bgr, max_dim=2200)
-                if b64:
-                    images.append((f"{p.name} (page {page_idx + 1})", b64))
-    except Exception:
-        pass
-    return images
-
-
 def _extract_evidence_callout_lines(evidence: Dict[str, Any]) -> List[str]:
     """Build prompt lines from structured dimension tokens in evidence.json."""
     lines: List[str] = []
