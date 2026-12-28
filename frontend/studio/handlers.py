@@ -722,7 +722,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             return
         if user and req.get('session_id') and not self._check_job_access(user, str(req.get('session_id'))):
             return
-        status_code, payload = build_runner.run_direct_build(req)
+        status_code, payload = build_runner.run_direct_build(req, user=user)
         self.send_json(payload, status_code)
 
     def _read_json_body(self, max_bytes=16 * 1024 * 1024):
@@ -960,6 +960,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 build_id=build_id,
                 cancel_event=cancel_event,
                 emit=emit,
+                user=user,
             )
         finally:
             builds._unregister_build(build_id)

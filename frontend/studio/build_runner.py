@@ -190,7 +190,7 @@ def execute_raw_code(req):
         return {'ok': False, 'error': str(e)}
 
 
-def run_direct_build(req):
+def run_direct_build(req, user=None):
     """Handle synchronous POST /api/build requests across api, codex, and local engines."""
     output_dir = sessions._output_dir()
     workspace_dir = sessions._workspace_dir()
@@ -231,7 +231,14 @@ def run_direct_build(req):
 
     try:
         t0 = time.time()
-        tracker = history.BuildHistoryTracker(engine=engine, model=model, kernel=kernel, prompt=prompt)
+        tracker = history.BuildHistoryTracker(
+            engine=engine,
+            model=model,
+            kernel=kernel,
+            prompt=prompt,
+            user_id=user['id'] if user else None,
+            session_name=session_name,
+        )
         if engine == 'api' and config.api_agent_bridge:
             api_status = config.api_agent_bridge.get_api_status()
             if not (api_status.get('available') or api_status.get('configured')):
@@ -520,6 +527,7 @@ def run_stream_build(
     build_id,
     cancel_event,
     emit,
+    user=None,
 ):
     output_dir = sessions._output_dir()
     workspace_dir = sessions._workspace_dir()
@@ -530,6 +538,9 @@ def run_stream_build(
         kernel=kernel,
         prompt=prompt,
         resumed=bool(resume_job),
+        user_id=user['id'] if user else None,
+        run_id=build_id,
+        session_name=session_name,
     )
     emit_raw = emit
 
