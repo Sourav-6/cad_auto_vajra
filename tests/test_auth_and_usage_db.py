@@ -23,11 +23,19 @@ import server  # noqa: E402
 from studio import auth, config, db, history  # noqa: E402
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class _HttpClient:
-    def __init__(self, base_url: str) -> None:
+    def __init__(self, base_url: str, *, follow_redirects: bool = True) -> None:
         self.base_url = base_url
         self.jar = http.cookiejar.CookieJar()
-        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
+        handlers = [urllib.request.HTTPCookieProcessor(self.jar)]
+        if not follow_redirects:
+            handlers.append(_NoRedirectHandler())
+        self.opener = urllib.request.build_opener(*handlers)
 
     def request(self, path: str, *, method: str = 'GET', body: dict | None = None):
         data = json.dumps(body).encode('utf-8') if body is not None else None
@@ -288,6 +296,151 @@ class AuthAndUsageDbTests(unittest.TestCase):
         ws = db.get_working_session('job_stress', db_path=self.db_path)
         self.assertEqual(ws['total_tokens'], 6000)
         self.assertEqual(ws['run_count'], 60)
+
+    def test_dedicated_admin_console_gating_live_monitor_sessions_and_csv_sanitization(self) -> None:
+        anon = _HttpClient(self.base, follow_redirects=False)
+        st, hdrs, _ = anon.request('/admin')
+        self.assertEqual(st, 302)
+        self.assertEqual(hdrs.get('Location'), '/?next=/admin')
+
+        admin = _HttpClient(self.base, follow_redirects=False)
+        st, _, _ = admin.request('/api/auth/setup', method='POST', body={
+            'username': 'mgr1',
+            'display_name': 'Manager One',
+            'password': 'ManagerPassword!1',
+        })
+        self.assertEqual(st, 201)
+
+        user_c = _HttpClient(self.base, follow_redirects=False)
+        st, _, reg = user_c.request('/api/auth/register', method='POST', body={
+            'username': 'builder1',
+            'display_name': 'Builder One',
+            'password': 'BuilderPassword!1',
+        })
+        self.assertEqual(st, 201)
+        uid = reg['user']['id']
+
+        # Regular user redirected from /admin and blocked from all new admin APIs.
+        st, hdrs, _ = user_c.request('/admin')
+        self.assertEqual(st, 302)
+        self.assertEqual(hdrs.get('Location'), '/')
+        for ep in (
+            '/api/admin/overview',
+            '/api/admin/activity',
+            '/api/admin/builds/active',
+            '/api/admin/auth_sessions',
+            '/api/admin/sessions',
+            '/api/admin/usage/analytics',
+            '/api/admin/system',
+            '/api/admin/export/usage.csv',
+            '/api/admin/export/sessions.csv',
+        ):
+            st_a, _, _ = anon.request(ep)
+            st_u, _, _ = user_c.request(ep)
+            self.assertEqual(st_a, 401, f'Expected 401 anon on {ep}')
+            self.assertEqual(st_u, 403, f'Expected 403 user on {ep}')
+
+        # Admin gets dedicated admin.html.
+        st, hdrs, body = admin.request('/admin')
+        self.assertEqual(st, 200)
+        self.assertIn('text/html', hdrs.get('Content-Type', ''))
+        self.assertIn('SolidFlow Admin Console', body)
+        self.assertIn('admin.js', body)
+
+        # Create formula-injection session name to verify CSV neutralization.
+        dangerous_name = "=CMD|'/C calc'!A0"
+        st, _, s_res = user_c.request('/api/sessions/create', method='POST', body={'name': dangerous_name, 'engine': 'codex'})
+        self.assertEqual(st, 200)
+        job_id = s_res['session']['id']
+        db.record_token_usage(
+            idempotency_key=f'adm_ev_{job_id}',
+            job_id=job_id,
+            user_id=uid,
+            session_name=dangerous_name,
+            engine='codex',
+            kernel='solidcraft',
+            model='gpt-6.2-astra',
+            status='completed',
+            usage={'total_tokens': 2400, 'input_tokens': 1600, 'output_tokens': 800},
+            duration_s=7.2,
+        )
+
+        # Register an active in-memory build and test snapshot + force stop.
+        cancel_ev = server.builds._register_build('btest123', metadata={
+            'job_id': job_id,
+            'user_id': uid,
+            'username': 'builder1',
+            'display_name': 'Builder One',
+            'session_name': dangerous_name,
+            'engine': 'codex',
+            'kernel': 'solidcraft',
+            'model': 'gpt-6.2-astra',
+        })
+        try:
+            st, _, ov = admin.request('/api/admin/overview?days=7')
+            self.assertEqual(st, 200)
+            self.assertEqual(ov['totals']['live_builds'], 1)
+            self.assertEqual(ov['totals']['total_tokens'], 2400)
+            self.assertEqual(ov['totals']['completed_sessions'], 1)
+            self.assertTrue(len(ov['by_model']) >= 1)
+            self.assertTrue(len(ov['daily_tokens']) >= 1)
+
+            st, _, active = admin.request('/api/admin/builds/active')
+            self.assertEqual(st, 200)
+            self.assertEqual(active['builds'][0]['build_id'], 'btest123')
+            self.assertEqual(active['builds'][0]['username'], 'builder1')
+
+            st, _, stopped = admin.request('/api/admin/builds/btest123/stop', method='POST', body={})
+            self.assertEqual(st, 200)
+            self.assertEqual(stopped['stopped'], 1)
+            self.assertTrue(cancel_ev.is_set())
+        finally:
+            server.builds._unregister_build('btest123')
+
+        # Global sessions filter + CSV formula neutralization.
+        st, _, g_sess = admin.request('/api/admin/sessions?status=completed&q=CMD')
+        self.assertEqual(st, 200)
+        self.assertEqual(g_sess['total'], 1)
+        st, hdrs, csv_text = admin.request('/api/admin/export/sessions.csv?status=completed')
+        self.assertEqual(st, 200)
+        self.assertIn('text/csv', hdrs.get('Content-Type', ''))
+        self.assertEqual(hdrs.get('X-Content-Type-Options'), 'nosniff')
+        self.assertIn("'=CMD", csv_text)
+
+        # Active activity feed + system info.
+        st, _, act = admin.request('/api/admin/activity?limit=20')
+        self.assertEqual(st, 200)
+        self.assertTrue(len(act['items']) >= 1)
+        st, _, sys_info = admin.request('/api/admin/system')
+        self.assertEqual(st, 200)
+        self.assertEqual(sys_info['database']['schema_version'], db.SCHEMA_VERSION)
+
+        # Admin archive/soft-delete preserves token history.
+        st, _, del_res = admin.request(f'/api/admin/sessions/{job_id}/delete', method='POST', body={})
+        self.assertEqual(st, 200)
+        self.assertTrue(del_res['ok'])
+        st, _, ov2 = admin.request('/api/admin/overview?days=all')
+        self.assertEqual(st, 200)
+        self.assertEqual(ov2['totals']['deleted_sessions'], 1)
+        self.assertEqual(ov2['totals']['total_tokens'], 2400)
+
+        # Active login session listing + single revoke immediately locks out builder1.
+        st, _, logins = admin.request('/api/admin/auth_sessions')
+        self.assertEqual(st, 200)
+        builder_sess = [s for s in logins['sessions'] if s['username'] == 'builder1']
+        self.assertEqual(len(builder_sess), 1)
+        st, _, rev = admin.request(f"/api/admin/auth_sessions/{builder_sess[0]['id']}/revoke", method='POST', body={})
+        self.assertEqual(st, 200)
+        self.assertTrue(rev['revoked'])
+        st, _, _ = user_c.request('/api/sessions')
+        self.assertEqual(st, 401)
+
+        # Audit log recorded the new managerial actions.
+        st, _, audit = admin.request('/api/admin/audit?limit=100')
+        self.assertEqual(st, 200)
+        actions = {row['action'] for row in audit['logs']}
+        for expected in ('admin_build_stopped', 'admin_csv_exported', 'admin_session_deleted', 'admin_session_revoked'):
+            self.assertIn(expected, actions)
 
 
 if __name__ == '__main__':
