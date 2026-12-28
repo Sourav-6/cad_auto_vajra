@@ -15,7 +15,7 @@ from http.server import HTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 from socketserver import ThreadingMixIn
 
-from . import agent_api, analytics_pdf, auth, build_runner, builds, config, db, history, kernels, preview, sessions
+from . import admin_api, agent_api, analytics_pdf, auth, build_runner, builds, config, db, history, kernels, preview, sessions
 
 
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
@@ -157,8 +157,37 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         if agent_api.dispatch(self, 'GET', parsed):
             return
+        if admin_api.dispatch(self, 'GET', parsed):
+            return
         path = parsed.path
 
+        if path in ('/admin', '/admin.html'):
+            user = auth.get_current_user(self)
+            if not user:
+                self.send_response(302)
+                self.send_header('Location', '/?next=/admin')
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                return
+            if user.get('role') != 'admin':
+                self.send_response(302)
+                self.send_header('Location', '/')
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                return
+            admin_file = config.ROOT_DIR / 'admin.html'
+            if admin_file.is_file():
+                data = admin_file.read_bytes()
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html; charset=utf-8')
+                self.send_header('X-Content-Type-Options', 'nosniff')
+                self.send_header('Content-Length', str(len(data)))
+                self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate')
+                self.end_headers()
+                self.wfile.write(data)
+            else:
+                self.send_error(404, 'admin.html not found')
+            return
         if path == '/api/auth/status':
             self.send_json(auth.auth_status_payload(self))
         elif path == '/api/admin/usage/summary':
@@ -221,26 +250,10 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 'runs': runs,
                 'disk_details': disk_details,
             })
-        elif path == '/api/admin/usage/events':
-            if not self._auth_admin():
-                return
-            qs = urllib.parse.parse_qs(parsed.query)
-            uid_raw = (qs.get('user_id', [''])[0] or '').strip()
-            uid = int(uid_raw) if uid_raw.isdigit() else None
-            job_id = (qs.get('job_id', [''])[0] or '').strip() or None
-            try:
-                limit = int(qs.get('limit', ['200'])[0])
-            except ValueError:
-                limit = 200
-            self.send_json({'ok': True, 'events': db.get_usage_events(user_id=uid, job_id=job_id, limit=limit)})
         elif path == '/api/admin/users':
             if not self._auth_admin():
                 return
             self.send_json({'ok': True, 'users': [db.public_user_dict(u) for u in db.list_users()]})
-        elif path == '/api/admin/audit':
-            if not self._auth_admin():
-                return
-            self.send_json({'ok': True, 'logs': db.list_audit_logs(limit=100)})
         elif path == '/api/status':
             if not self._auth_user():
                 return
@@ -385,6 +398,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         path = parsed.path
 
         if not self._require_local_request():
+            return
+        if admin_api.dispatch(self, 'POST', parsed):
             return
 
         if path == '/api/auth/setup':
@@ -941,7 +956,16 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         session_name = (params.get('session_name', [''])[0] or '').strip()[:80]
         session_id = (params.get('session_id', [''])[0] or '').strip()
         build_id = (params.get('build_id', [''])[0] or '').strip() or str(uuid.uuid4())[:12]
-        cancel_event = builds._register_build(build_id)
+        cancel_event = builds._register_build(build_id, metadata={
+            'job_id': session_id or resume_job or None,
+            'user_id': user['id'] if user else None,
+            'username': user.get('username', '') if user else '',
+            'display_name': user.get('display_name', '') if user else '',
+            'session_name': session_name,
+            'engine': engine,
+            'kernel': kernel,
+            'model': model,
+        })
 
         selected_filenames = build_runner._auto_detect_selected(selected_filenames, prompt, 'stream')
         primary_filename = selected_filenames[0] if selected_filenames else ''

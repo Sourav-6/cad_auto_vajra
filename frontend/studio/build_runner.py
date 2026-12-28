@@ -619,6 +619,7 @@ def run_stream_build(
             job_dir = prep['job_dir']
             sc_path, step_path = prep['sc_path'], prep['step_path']
             builds._set_build_job(build_id, job_dir.name)
+            builds._update_build_meta(build_id, session_name=session_name or job_dir.name, engine=engine, kernel=kernel, model=model)
             sessions._write_session_meta(job_dir, engine=engine, backend=kernel, status='running', prompt=prompt)
             tracker.set_job_dir(job_dir)
             emit('started', {'build_id': build_id, 'engine': engine, 'backend': kernel, 'job_id': job_dir.name, 'resumed': bool(prep['resume_job_dir'])})
@@ -799,6 +800,7 @@ def run_stream_build(
             if cand_jd.is_dir() and cand_jd.parent == sessions._jobs_dir().resolve():
                 job_dir = cand_jd
                 builds._set_build_job(build_id, job_dir.name)
+                builds._update_build_meta(build_id, session_name=session_name or job_dir.name, engine=engine, kernel=kernel, model=model)
 
     def _safe_cp_path(raw_p):
         if not raw_p:
