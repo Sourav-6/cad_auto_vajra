@@ -17,6 +17,7 @@ SCHEMA_VERSION = 1
 
 _WRITE_LOCK = threading.RLock()
 _LOCAL = threading.local()
+_ALL_CONNS: list[sqlite3.Connection] = []
 _INITIALIZED_PATHS: set[str] = set()
 
 _SCHEMA_SQL = """
@@ -139,8 +140,10 @@ def get_conn(db_path: Path | None = None) -> sqlite3.Connection:
     conn = conns.get(target_str)
     if conn is None or not target.exists():
         target.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(target_str, timeout=10.0, isolation_level=None)
+        conn = sqlite3.connect(target_str, timeout=10.0, isolation_level=None, check_same_thread=False)
         _configure_connection(conn)
+        with _WRITE_LOCK:
+            _ALL_CONNS.append(conn)
         conns[target_str] = conn
         _LOCAL.conns = conns
     if target_str not in _INITIALIZED_PATHS:
@@ -158,9 +161,22 @@ def close_thread_connections() -> None:
     _LOCAL.conns = {}
 
 
+def close_all_connections() -> None:
+    """Close every SQLite connection opened across all threads (clean shutdown / tests)."""
+    with _WRITE_LOCK:
+        pending = list(_ALL_CONNS)
+        _ALL_CONNS.clear()
+    for conn in pending:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    _LOCAL.conns = {}
+
+
 def reset_db_cache() -> None:
-    """Clear initialized-path cache and close current thread's connections (for tests)."""
-    close_thread_connections()
+    """Clear initialized-path cache and close all open connections (for tests)."""
+    close_all_connections()
     with _WRITE_LOCK:
         _INITIALIZED_PATHS.clear()
 
@@ -173,8 +189,9 @@ def init_db(db_path: Path | None = None) -> Path:
         conns: dict[str, sqlite3.Connection] = getattr(_LOCAL, 'conns', None) or {}
         conn = conns.get(target_str)
         if conn is None:
-            conn = sqlite3.connect(target_str, timeout=10.0, isolation_level=None)
+            conn = sqlite3.connect(target_str, timeout=10.0, isolation_level=None, check_same_thread=False)
             _configure_connection(conn)
+            _ALL_CONNS.append(conn)
             conns[target_str] = conn
             _LOCAL.conns = conns
         conn.executescript(_SCHEMA_SQL)

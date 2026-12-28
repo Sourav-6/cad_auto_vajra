@@ -1003,4 +1003,5 @@ def main():
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nStopping studio...")
+        db.close_all_connections()
         httpd.server_close()
