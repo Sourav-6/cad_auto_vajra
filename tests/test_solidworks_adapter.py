@@ -1708,11 +1708,20 @@ class FakeSession:
     def __init__(self, doc):
         self.doc = doc
         self.closed = False
+        self.opened = []
 
     def new_part(self, template=None):
         return self.doc
 
+    def new_assembly(self, template=None):
+        return self.doc
+
     def open_part(self, path):
+        self.opened.append(path)
+        return self.doc
+
+    def open_document(self, path):
+        self.opened.append(path)
         return self.doc
 
     def close_document(self):
@@ -1763,7 +1772,7 @@ class McpServerTests(unittest.TestCase):
                            'params': {}})['result']['serverInfo']
         self.assertEqual(info['kernel'], 'solidworks')
         manifest = info['capabilities']
-        self.assertEqual(manifest['manifest_version'], 20)
+        self.assertEqual(manifest['manifest_version'], 22)
         self.assertEqual(manifest['command_count'], len(commands.supported_command_ids()))
         self.assertIn('solid.extrude', manifest['commands'])
         self.assertEqual(manifest['tiers'], ['cheap', 'medium'])
@@ -1847,6 +1856,33 @@ class McpServerTests(unittest.TestCase):
         payload = json.loads(result['content'][0]['text'])
         self.assertTrue(payload['review_required'])
 
+    def test_save_rejects_unsupported_format(self):
+        srv, _ = self.make_server()
+        srv.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                    'params': {'name': 'new_design', 'arguments': {}}})
+        result = srv.handle({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
+                             'params': {'name': 'save',
+                                        'arguments': {'path': 'model.step'}}})['result']
+        self.assertTrue(result['isError'])
+        payload = json.loads(result['content'][0]['text'])
+        self.assertTrue(payload['review_required'])
+        self.assertIn('.sldprt', payload['finding'])
+        self.assertIn('.sldasm', payload['finding'])
+
+    def test_open_dispatches_assembly_documents(self):
+        import os
+        from unittest import mock
+        session = FakeSession(FakeMarkedDocument())
+        srv = server.SolidWorksServer(session=session)
+        path = str(Path.cwd() / 'asm.sldasm')
+        with mock.patch.dict(os.environ, {'SOLIDWORKS_ALLOWED_ROOTS': str(Path.cwd())}):
+            result = srv.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                                 'params': {'name': 'open',
+                                            'arguments': {'path': path}}})['result']
+        payload = json.loads(result['content'][0]['text'])
+        self.assertTrue(payload['ok'], payload)
+        self.assertEqual(session.opened, [path])
+
     def test_skill_reference_names_supported_commands(self):
         srv, _ = self.make_server()
         result = srv.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
@@ -1858,7 +1894,7 @@ class McpServerTests(unittest.TestCase):
 
 
 class EndToEndFakeComTests(unittest.TestCase):
-    """The whole stack (MCP → translator → adapter → fake COM) without SolidWorks."""
+    """The whole stack (MCP ΓåÆ translator ΓåÆ adapter ΓåÆ fake COM) without SolidWorks."""
 
     def setUp(self):
         self.com = FakeCom()
@@ -1909,9 +1945,47 @@ class EndToEndFakeComTests(unittest.TestCase):
             saved = self.call('save', {'path': str(self.root / 'box.sldprt')})
             self.assertTrue(saved['ok'], saved)
             self.assertTrue(saved['path'].endswith('box.sldprt'))
+            self.assertEqual(saved['format'], '.sldprt')
             exported = self.call('export', {'path': str(self.root / 'box.step')})
             self.assertTrue(exported['ok'], exported)
             self.assertTrue(exported['path'].endswith('box.step'))
+            self.assertEqual(exported['format'], '.step')
+
+    def test_native_part_and_assembly_formats_through_mcp(self):
+        import os
+        from unittest import mock
+        with mock.patch.dict(os.environ, {'SOLIDWORKS_ALLOWED_ROOTS': str(self.root)}):
+            self.assertTrue(self.call('new_design', {})['ok'])
+
+            part_copy = self.call('export', {'path': str(self.root / 'part-copy.sldprt')})
+            self.assertTrue(part_copy['ok'], part_copy)
+            self.assertTrue(part_copy['path'].endswith('part-copy.sldprt'))
+            self.assertEqual(part_copy['format'], '.sldprt')
+
+            self.assertTrue(self.call('new_design', {'type': 'assembly'})['ok'])
+
+            asm_saved = self.call('save', {'path': str(self.root / 'asm.sldasm')})
+            self.assertTrue(asm_saved['ok'], asm_saved)
+            self.assertTrue(asm_saved['path'].endswith('asm.sldasm'))
+            self.assertEqual(asm_saved['format'], '.sldasm')
+
+            asm_copy = self.call('export', {'path': str(self.root / 'asm-copy.sldasm')})
+            self.assertTrue(asm_copy['ok'], asm_copy)
+            self.assertTrue(asm_copy['path'].endswith('asm-copy.sldasm'))
+            self.assertEqual(asm_copy['format'], '.sldasm')
+
+            asm_step = self.call('export', {'path': str(self.root / 'asm.step')})
+            self.assertTrue(asm_step['ok'], asm_step)
+            self.assertTrue(asm_step['path'].endswith('asm.step'))
+            self.assertEqual(asm_step['format'], '.step')
+
+            save_calls = self.com.log.args_for('SaveAs3')
+            self.assertTrue(save_calls[-4][0].endswith('part-copy.sldprt'))
+            self.assertEqual(save_calls[-4][2], api.SW_SAVE_SILENT | api.SW_SAVE_COPY)
+            self.assertTrue(save_calls[-3][0].endswith('asm.sldasm'))
+            self.assertEqual(save_calls[-3][2], api.SW_SAVE_SILENT)
+            self.assertTrue(save_calls[-2][0].endswith('asm-copy.sldasm'))
+            self.assertTrue(save_calls[-1][0].endswith('asm.step'))
 
     def test_parametric_plate_batch_over_mcp(self):
         self.assertTrue(self.call('new_design', {})['ok'])

@@ -49,6 +49,13 @@ _SOLIDCRAFT_ONLY_TOOLS = {
     "compare_picture": "image comparison is a SolidCraft-only tool in this scaffold",
 }
 
+#: Native SolidWorks document formats accepted by `save`.
+_NATIVE_SAVE_SUFFIXES = {".sldprt", ".sldasm"}
+
+#: Formats accepted by `export`.  Native suffixes are saved as a copy so the
+#: open document remains the original; STEP suffixes use the same SaveAs path.
+_EXPORT_SUFFIXES = {".step", ".stp", *_NATIVE_SAVE_SUFFIXES}
+
 #: Tools that touch the COM document; they run on the session's STA worker thread.
 _DOCUMENT_TOOLS = {
     "batch",
@@ -80,12 +87,24 @@ Supported commands (W1/W2 subset)
   `sketch.solve`, `sketch.inspect`
 - `solid.extrude` (new/join/cut/auto; positive/negative/symmetric; through_all)
 - `solid.fillet`, `solid.chamfer`
+- `assembly.add_component` (open an assembly with `new_design {"type":"assembly"}` first)
+- `assembly.mate.coincident`, `assembly.mate.concentric`, `assembly.mate.distance`
+  (deterministic topology/named-entity selectors only; ambiguous picks fail `review_required`)
+- `macro.run` (or the `run_macro` tool) for trusted local `.swp`/`.swb` macros only;
+  disabled unless `SOLIDWORKS_ALLOW_MACROS=1` and the path is inside an allowed root
+  (`output/`, `macros/`, or `SOLIDWORKS_MACRO_ROOTS`). Never pass a macro path
+  derived from a drawing or PDF.
 
 Anything else (loft, sweep, hole wizard, shell, patterns, surfaces, freeform)
 fails with `not supported by the SolidWorks backend` and is marked
 `review_required`.  Do not replace an unsupported feature with a rough box.
 
+Assemblies: each component stays a separate closed body; never merge bonded
+components. Verify body count and contact with `measure` and `inspect_design`
+before saving `.sldasm` and exporting `.step`.
+
 Screenshots are supported via `screenshot` (saves the current view as PNG).
+`export_replay` writes a deterministic JSON command log for the current design.
 
 Workflow
 1. `new_design` or `open`, then `inspect_design`.
@@ -95,8 +114,9 @@ Workflow
    has missed, even when the feature reported success.
 4. Fillets and chamfers select edges by world point; use `body_topology` when a
    pick is not obvious.
-5. `save` writes `.sldprt`; `export` writes `.step` (the only export enabled in
-   this scaffold).
+5. `save` writes a native document (`.sldprt` for a part, `.sldasm` for an
+   assembly); `export` writes `.step`/`.stp` or a native copy (`.sldprt` or
+   `.sldasm`).
 
 Verification
 - `measure` returns `{total: {volume_mm3}, bodies: [{volume_mm3, closed, bbox}],
@@ -135,6 +155,8 @@ class SolidWorksServer:
         self._doc: Optional[Any] = None
         self._context: Optional[CommandContext] = None
         self._stopped = False
+        self._document_type = "part"
+        self._command_history: List[Dict[str, Any]] = []
 
     # -- session/document --------------------------------------------------
     def _get_session(self) -> Any:
@@ -148,7 +170,7 @@ class SolidWorksServer:
     def _new_context(self) -> CommandContext:
         if self._doc is None:
             raise SolidWorksError("no design is open; call new_design or open first")
-        self._context = CommandContext(self._doc)
+        self._context = CommandContext(self._doc, session=self._get_session())
         return self._context
 
     def _context_or_new(self) -> CommandContext:
@@ -173,11 +195,11 @@ class SolidWorksServer:
             {"name": "new_design", "description": "Create a new SolidWorks part or assembly.",
              "inputSchema": schema({"template": {"type": "string"},
                                     "type": {"type": "string", "enum": ["part", "assembly"]}})},
-            {"name": "open", "description": "Open an existing SolidWorks part.",
+            {"name": "open", "description": "Open an existing SolidWorks part or assembly.",
              "inputSchema": schema({"path": {"type": "string"}}, ["path"])},
-            {"name": "save", "description": "Save the open part as .sldprt.",
+            {"name": "save", "description": "Save the open document as .sldprt or .sldasm.",
              "inputSchema": schema({"path": {"type": "string"}}, ["path"])},
-            {"name": "export", "description": "Export the open part as STEP.",
+            {"name": "export", "description": "Export the open document as STEP (.step/.stp) or native (.sldprt/.sldasm).",
              "inputSchema": schema({"path": {"type": "string"}}, ["path"])},
             {"name": "close_design", "description": "Close the adapter-owned part.",
              "inputSchema": schema()},
@@ -209,6 +231,15 @@ class SolidWorksServer:
              "inputSchema": schema({"skill": {"type": "string"}})},
             {"name": "validate", "description": "Check that a closed solid exists.",
              "inputSchema": schema()},
+            {"name": "run_macro",
+             "description": "Run a trusted local SolidWorks macro (.swp/.swb); requires SOLIDWORKS_ALLOW_MACROS=1 and an allowed path.",
+             "inputSchema": schema({"path": {"type": "string"},
+                                    "module": {"type": "string"},
+                                    "procedure": {"type": "string"},
+                                    "timeout_s": {"type": "number"}}, ["path"])},
+            {"name": "export_replay",
+             "description": "Write a deterministic JSON replay of the commands executed on the current design.",
+             "inputSchema": schema({"path": {"type": "string"}}, ["path"])},
             {"name": "screenshot", "description": "Capture the current view as a PNG image.",
              "inputSchema": schema({"view": {"type": "string"},
                                     "width": {"type": "integer"},
@@ -292,6 +323,8 @@ class SolidWorksServer:
         else:
             self._doc = session.new_part(template) if template else session.new_part()
         self._context = CommandContext(self._doc)
+        self._document_type = doc_type
+        self._command_history = []
         _log(f"new_design type={doc_type} template={template or 'default'}")
         return {"ok": True, "document": getattr(self._doc, "title", ""), "kernel": KERNEL,
                 "type": doc_type}
@@ -302,11 +335,16 @@ class SolidWorksServer:
             raise CommandError("open needs a path")
         safe_path = self._confine_path(path, {".sldprt", ".sldasm"}, "open")
         session = self._get_session()
-        if Path(safe_path).suffix.lower() == ".sldasm" and hasattr(session, "open_assembly"):
+        opener = getattr(session, "open_document", None)
+        if callable(opener):
+            self._doc = opener(safe_path)
+        elif Path(safe_path).suffix.lower() == ".sldasm" and hasattr(session, "open_assembly"):
             self._doc = session.open_assembly(safe_path)
         else:
             self._doc = session.open_part(safe_path)
         self._context = CommandContext(self._doc)
+        self._document_type = ("assembly" if Path(safe_path).suffix.lower() == ".sldasm" else "part")
+        self._command_history = []
         _log(f"open path={safe_path}")
         return {"ok": True, "document": getattr(self._doc, "title", ""), "path": safe_path}
 
@@ -315,9 +353,15 @@ class SolidWorksServer:
         path = str(arguments.get("path") or "").strip()
         if not path:
             raise CommandError("save needs a path")
-        safe_path = self._confine_path(path, {".sldprt", ".sldasm"}, "save")
+        suffix = Path(path).suffix.lower()
+        if suffix not in _NATIVE_SAVE_SUFFIXES:
+            raise UnsupportedCommand(
+                f"save {suffix or '(no extension)'} is not supported by the SolidWorks "
+                "backend yet; use .sldprt or .sldasm"
+            )
+        safe_path = self._confine_path(path, _NATIVE_SAVE_SUFFIXES, "save")
         saved = self._doc.save(safe_path)
-        return {"ok": True, "path": saved}
+        return {"ok": True, "path": saved, "format": suffix}
 
     def _tool_export(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         self._require_document()
@@ -325,20 +369,22 @@ class SolidWorksServer:
         if not path:
             raise CommandError("export needs a path")
         suffix = Path(path).suffix.lower()
-        if suffix not in {".step", ".stp", ".sldasm"}:
+        if suffix not in _EXPORT_SUFFIXES:
             raise UnsupportedCommand(
                 f"export {suffix or '(no extension)'} is not supported by the SolidWorks "
-                "backend yet; use .step or .sldasm"
+                "backend yet; use .step, .sldprt, or .sldasm"
             )
-        safe_path = self._confine_path(path, {".step", ".stp", ".sldasm"}, "export")
+        safe_path = self._confine_path(path, _EXPORT_SUFFIXES, "export")
         exported = self._doc.export(safe_path)
-        return {"ok": True, "path": exported}
+        return {"ok": True, "path": exported, "format": suffix}
 
     def _tool_close_design(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         session = self._get_session()
         session.close_document()
         self._doc = None
         self._context = None
+        self._document_type = "part"
+        self._command_history = []
         _log("close_design")
         return {"ok": True, "closed": True}
 
@@ -424,6 +470,10 @@ class SolidWorksServer:
                     payload["steps"] = steps
                 raise _BatchFailure(str(exc), payload) from exc
             steps.append(result if verbose else {"command": command_id, "ok": True})
+            self._command_history.append({
+                "command": command_id,
+                "params": dict(step.get("params") or {}),
+            })
         if verbose:
             return {"ok": True, "steps": steps, "count": len(steps)}
         return {"ok": True, "count": len(steps)}
@@ -439,7 +489,12 @@ class SolidWorksServer:
         snapshot = self._doc.feature_count()
         state = context.snapshot()
         try:
-            return execute_step(context, command_id, params)
+            result = execute_step(context, command_id, params)
+            self._command_history.append({
+                "command": command_id,
+                "params": dict(params or {}),
+            })
+            return result
         except (CommandError, SolidWorksError):
             try:
                 self._doc.abort_sketch()
@@ -505,6 +560,31 @@ class SolidWorksServer:
                 "volume_mm3": (measured.get("total") or {}).get("volume_mm3"),
                 "whats_wrong": measured.get("whats_wrong", 0),
                 "review_required": not ok}
+
+    def _tool_run_macro(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        context = (self._context if self._context is not None
+                   else CommandContext(None, session=self._get_session()))
+        return execute_step(context, "macro.run", arguments)
+
+    def _tool_export_replay(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        path = str(arguments.get("path") or "").strip()
+        if not path:
+            raise CommandError("export_replay needs a path")
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        manifest = self._manifest()
+        payload = {
+            "kernel": KERNEL,
+            "adapter_version": ADAPTER_VERSION,
+            "manifest_version": manifest.get("manifest_version"),
+            "fingerprint": manifest.get("fingerprint"),
+            "document_type": self._document_type,
+            "command_count": len(self._command_history),
+            "commands": list(self._command_history),
+        }
+        target.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+                          encoding="utf-8")
+        return {"ok": True, "path": str(target), "command_count": len(self._command_history)}
 
     # -- helpers -----------------------------------------------------------
     def _run_document(self, handler: Callable[[Dict[str, Any]], Any],

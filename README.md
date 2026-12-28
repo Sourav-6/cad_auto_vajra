@@ -78,7 +78,7 @@ before.
 | Kernel | Backend | Artifacts | Prerequisites |
 | --- | --- | --- | --- |
 | `solidcraft` (default) | `solidcraft-cli mcp` (stdio) | `.sc` + `.step` | SolidCraft CLI installed at `C:\Program Files\SolidCraft\solidcraft-cli.exe` or on `PATH` |
-| `solidworks` | `python scripts/solidworks/solidworks_mcp_server.py --stdio` (stdio) | `.sldprt` + `.step` | SolidWorks 2026 installed and registered; `pywin32`/`win32com` importable; interactive desktop (SolidWorks cannot run headless) |
+| `solidworks` | `python scripts/solidworks/solidworks_mcp_server.py --mcp` (stdio) | `.sldprt` / `.sldasm` + `.step` | SolidWorks 2026 installed and registered; `pywin32`/`win32com` importable; interactive desktop (SolidWorks cannot run headless) |
 
 ### SolidWorks prerequisites
 
@@ -107,6 +107,8 @@ For SolidWorks adapter diagnostics (no secrets), you can also set:
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `SOLIDWORKS_MCP_LOG` | empty | Optional path for SolidWorks MCP lifecycle log lines (connect/new/open/close). Useful when debugging adapter startup on a SolidWorks machine. |
+| `SOLIDWORKS_ALLOW_MACROS` | unset (off) | Explicit opt-in required before `macro.run` / `run_macro` can execute any local `.swp`/`.swb` macro. Never enabled automatically. |
+| `SOLIDWORKS_MACRO_ROOTS` | `output/`, `macros/` | Additional OS-separated directories allowed to contain trusted macros; resolved paths outside these roots are rejected. |
 
 The UI's Kernel segmented control overrides the default for a given build/session. Selecting
 `kernel=solidworks` on a machine without SolidWorks gives a clear log message and a 503
@@ -121,6 +123,12 @@ python scripts/solidworks/smoke_solidworks.py --probe
 python scripts/solidworks/smoke_solidworks.py --case box
 python scripts/solidworks/smoke_solidworks.py --case wave-a
 python scripts/solidworks/smoke_solidworks.py --case wave-b
+python scripts/solidworks/smoke_solidworks.py --case assembly-components
+python scripts/solidworks/smoke_solidworks.py --case assembly-mate
+python scripts/solidworks/smoke_solidworks.py --case macro-run
+# with explicit opt-in for a trusted local macro:
+# $env:SOLIDWORKS_ALLOW_MACROS = "1"
+# python scripts/solidworks/smoke_solidworks.py --case macro-run --macro output\trusted.swp
 # full plate case (may hit the known dimension COM hang on some machines)
 python scripts/solidworks/smoke_solidworks.py --case all --output-dir output/smoke_solidworks
 ```
@@ -135,7 +143,20 @@ Exit codes: `0` pass, `2` SolidWorks/pywin32 unavailable, `1` geometry/assertion
   as `review_required`; it is never approximated.
 - Surfaces (when the M3.5 wave lands) are reported in a separate `surfaces` list and are never
   counted as closed solid bodies.
-- Assemblies (`.sldasm`) are scheduled for M4, not v1.
+- Assemblies (`.sldasm`): open with `new_design {"type": "assembly"}` and insert existing parts at
+  explicit mm positions with `assembly.add_component`; insertion is verified against the component
+  count, component bodies are measured in assembly coordinates, and `inspect_design` lists component
+  identities/transforms. Positioned inserts require deterministic
+  coordinates from drawing evidence, never guessed positions. Deterministic mates
+  (`assembly.mate.coincident`, `assembly.mate.concentric`, `assembly.mate.distance`) accept
+  topology-resolved face selectors (`normal`/`point`/`axis`/`radius` in component-local mm) or named
+  reference geometry; ambiguous or unmatched selections return `review_required`. Every mate is
+  checked by rebuild, unchanged body count and assembly-error count.
+- Macros: `macro.run` / `run_macro` executes a **trusted local** `.swp`/`.swb` via `RunMacro2` only
+  when `SOLIDWORKS_ALLOW_MACROS=1` and the resolved path is inside an allowed root
+  (`output/`, `macros/`, or `SOLIDWORKS_MACRO_ROOTS`). Macros are never sourced from drawing/PDF
+  content. `export_replay` writes a deterministic JSON command log for the current design; VBA
+  generation is not implemented.
 - Real SolidWorks 2026 smoke verified (34.4.1): `--case all`, wave-a, and wave-b pass
   (`output/smoke_sw_verify_*`).
 - `CAD_STUDIO_ALLOW_ANY_PATH=1` is required to opt in to `--allow-any-path` on `solidcraft-cli mcp`; `CAD_STUDIO_ALLOW_EXECUTE_RAW=1` is required to enable raw Python in `/api/execute_raw` (disabled by default for local security).

@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-ADAPTER_VERSION = "0.7.0"
+ADAPTER_VERSION = "0.9.0"
 KERNEL = "solidworks"
 
 # SolidWorks enumerations used by this adapter (values from swconst).
@@ -54,6 +54,22 @@ SW_SEL_FACES = 2
 SW_CONSTRAINED_FULL = 3
 SW_DEFAULT_TEMPLATE_PART = 8
 SW_DEFAULT_TEMPLATE_ASSEMBLY = 9
+SW_MATE_COINCIDENT = 0
+SW_MATE_CONCENTRIC = 1
+SW_MATE_DISTANCE = 5
+SW_MATE_ALIGN_ALIGNED = 0
+SW_MATE_ALIGN_ANTI_ALIGNED = 1
+SW_MATE_ALIGN_CLOSEST = 2
+SW_MATE_TYPES = {
+    "coincident": SW_MATE_COINCIDENT,
+    "concentric": SW_MATE_CONCENTRIC,
+    "distance": SW_MATE_DISTANCE,
+}
+SW_MATE_ALIGNS = {
+    "aligned": SW_MATE_ALIGN_ALIGNED,
+    "anti_aligned": SW_MATE_ALIGN_ANTI_ALIGNED,
+    "closest": SW_MATE_ALIGN_CLOSEST,
+}
 
 #: ``ModelDoc2.SketchAddConstraints`` relation flags, keyed by command wording.
 SW_CONSTRAINT_FLAGS = {
@@ -466,6 +482,68 @@ def _first(result: Any) -> Any:
 
 
 # ---------------------------------------------------------------------------
+# Macro safety policy
+# ---------------------------------------------------------------------------
+
+MACRO_SUFFIXES = {".swp", ".swb"}
+MACRO_OPT_IN_ENV = "SOLIDWORKS_ALLOW_MACROS"
+MACRO_ROOTS_ENV = "SOLIDWORKS_MACRO_ROOTS"
+
+
+def macro_opt_in_enabled(environment: Optional[Dict[str, str]] = None) -> bool:
+    """Return whether macro execution was explicitly enabled by the operator."""
+    env = os.environ if environment is None else environment
+    return str(env.get(MACRO_OPT_IN_ENV, "")).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def macro_allowed_roots(environment: Optional[Dict[str, str]] = None) -> List[Path]:
+    """Return the directories from which trusted macros may be executed."""
+    env = os.environ if environment is None else environment
+    workspace = Path(__file__).resolve().parents[2]
+    roots = [workspace / "output", workspace / "macros"]
+    configured = str(env.get(MACRO_ROOTS_ENV, "") or "")
+    for item in configured.split(os.pathsep):
+        entry = item.strip()
+        if entry:
+            roots.append(Path(entry).expanduser())
+    return roots
+
+
+def validate_macro_path(path: Any, roots: Optional[Sequence[os.PathLike[str] | str]] = None,
+                        environment: Optional[Dict[str, str]] = None) -> Path:
+    """Resolve and validate a macro path against the explicit opt-in and allowlist."""
+    if not macro_opt_in_enabled(environment):
+        raise SolidWorksError(
+            "macro execution is disabled; set SOLIDWORKS_ALLOW_MACROS=1 explicitly "
+            "to enable trusted local macros"
+        )
+    text = str(path or "").strip()
+    if not text:
+        raise SolidWorksError("a macro path is required")
+    candidate = Path(text).expanduser()
+    if not candidate.is_absolute():
+        candidate = Path.cwd() / candidate
+    try:
+        candidate = candidate.resolve()
+    except OSError as exc:
+        raise SolidWorksError(f"invalid macro path {text!r}: {exc}") from exc
+    if candidate.suffix.lower() not in MACRO_SUFFIXES:
+        raise SolidWorksError(
+            f"macro {candidate.name!r} must have one of the extensions "
+            f"{', '.join(sorted(MACRO_SUFFIXES))}"
+        )
+    allowed = [Path(r).expanduser().resolve() for r in (roots if roots is not None else macro_allowed_roots(environment))]
+    if not any(candidate.is_relative_to(root) for root in allowed):
+        raise SolidWorksError(
+            f"macro {candidate} is outside the allowed macro directories; "
+            f"configure {MACRO_ROOTS_ENV} to add a trusted root"
+        )
+    if not candidate.is_file():
+        raise SolidWorksError(f"macro file does not exist: {candidate}")
+    return candidate
+
+
+# ---------------------------------------------------------------------------
 # Session
 # ---------------------------------------------------------------------------
 
@@ -621,11 +699,16 @@ class SolidWorksSession:
         self._doc = SolidWorksDocument(self, doc)
         return self._doc
 
-    def _open_doc(self, path: os.PathLike[str] | str, doc_type: int) -> "SolidWorksDocument":
+    def open_document(self, path: os.PathLike[str] | str,
+                      doc_type: Optional[int] = None) -> "SolidWorksDocument":
+        """Open a native document, inferring part vs assembly from the suffix."""
         self.connect()
         if self._doc is not None:
             self.close_document()
         target = str(Path(path))
+        if doc_type is None:
+            doc_type = (SW_DOC_ASSEMBLY if Path(target).suffix.lower() == ".sldasm"
+                        else SW_DOC_PART)
 
         def open_doc() -> Any:
             errors = []
@@ -641,7 +724,18 @@ class SolidWorksSession:
                 except Exception as exc:
                     errors.append(f"{name}: {exc}")
                     continue
+                # Late-bound pywin32 returns (ModelDoc2, Errors, Warnings) for OpenDoc6.
+                if isinstance(doc, (tuple, list)):
+                    doc = doc[0] if doc else None
                 if doc is not None:
+                    # gen_py early-bound IModelDoc2 hides IPartDoc methods such
+                    # as GetBodies2; normalise to late-bound IDispatch so opened
+                    # documents behave like NewDocument results.
+                    try:
+                        from win32com.client import dynamic as _com_dynamic
+                        doc = _com_dynamic.Dispatch(doc)
+                    except Exception:
+                        pass
                     return doc
                 errors.append(f"{name}: returned None")
             raise SolidWorksError(f"SolidWorks could not open {target!r}: {' | '.join(errors)}")
@@ -650,10 +744,68 @@ class SolidWorksSession:
         return self._doc
 
     def open_part(self, path: os.PathLike[str] | str) -> "SolidWorksDocument":
-        return self._open_doc(path, SW_DOC_PART)
+        """Open a `.sldprt` document (kept for existing callers)."""
+        return self.open_document(path, SW_DOC_PART)
 
     def open_assembly(self, path: os.PathLike[str] | str) -> "SolidWorksDocument":
-        return self._open_doc(path, 2)
+        """Open a `.sldasm` document."""
+        return self.open_document(path, SW_DOC_ASSEMBLY)
+
+    def run_macro(self, path: os.PathLike[str] | str, module: str = "",
+                  procedure: str = "", timeout_s: float = 120.0) -> Dict[str, Any]:
+        """Run a trusted local SolidWorks macro through ``ISldWorks.RunMacro2``.
+
+        ``RunMacro2(FilePath, ModuleName, ProcedureName, Options, Error)``
+        returns ``True`` (or 0 on some COM variants) on success.  No macro is
+        executed unless the operator enabled ``SOLIDWORKS_ALLOW_MACROS`` and the
+        resolved path is inside the configured allowlist.  ``Options=0`` uses
+        SolidWorks' default macro option; ``RunMacro2`` has no argument string.
+        """
+        target = validate_macro_path(path)
+        self.connect()
+
+        def invoke() -> Any:
+            fn = getattr(self._app, "RunMacro2", None)
+            if fn is None:
+                raise SolidWorksError(
+                    "SolidWorks does not expose RunMacro2 on this build"
+                )
+            # pywin32 late binding typically exposes `Error` as an out parameter
+            # returned in (ok, error); other dispatch variants expect all five
+            # arguments. Try the 4-arg form first and only retry on arity errors
+            # so a genuine macro failure is never executed twice.
+            args = (str(target), str(module or ""), str(procedure or ""), 0)
+            try:
+                return fn(*args)
+            except Exception as exc:
+                text = str(exc).lower()
+                if ("parameter" in text or "argument" in text
+                        or "-2147352562" in text):
+                    return fn(*args, 0)
+                raise
+
+        raw = self.call(invoke, timeout_s=timeout_s)
+        ok = True
+        error_code = 0
+        if isinstance(raw, tuple):
+            ok = bool(raw[0]) if raw else False
+            error_code = int(raw[1] or 0) if len(raw) > 1 else 0
+        elif isinstance(raw, bool):
+            ok = raw
+        elif isinstance(raw, int):
+            ok = (raw == 0)
+            error_code = raw
+        elif raw is None:
+            ok = False
+        else:
+            ok = bool(raw)
+        if not ok:
+            raise SolidWorksError(
+                f"SolidWorks macro {target.name!r} failed "
+                f"(RunMacro2={raw!r}, error={error_code})"
+            )
+        return {"path": str(target), "module": str(module or ""),
+                "procedure": str(procedure or ""), "ok": True}
 
     def close_document(self) -> None:
         """Close the adapter-owned document without saving it."""
@@ -946,6 +1098,7 @@ class SolidWorksDocument:
         raise SolidWorksError("SolidWorks SaveAs failed: " + " | ".join(errors))
 
     def save(self, path: os.PathLike[str] | str) -> str:
+        """Save the open document natively (`.sldprt` part or `.sldasm` assembly)."""
         target = str(Path(path))
         Path(target).parent.mkdir(parents=True, exist_ok=True)
         result = self._save_as(target, SW_SAVE_SILENT)
@@ -961,6 +1114,7 @@ class SolidWorksDocument:
         return target
 
     def export(self, path: os.PathLike[str] | str) -> str:
+        """Export as STEP (`.step`/`.stp`) or a native copy (`.sldprt`/`.sldasm`)."""
         target = str(Path(path))
         Path(target).parent.mkdir(parents=True, exist_ok=True)
         result = self._save_as(target, SW_SAVE_SILENT | SW_SAVE_COPY)
@@ -982,33 +1136,587 @@ class SolidWorksDocument:
             raise SolidWorksError(f"SolidWorks did not produce a screenshot at {target!r}")
         return target
 
+    def _assembly_interface(self) -> Any:
+        """Return the open document as an assembly interface, or fail explicitly."""
+        get_type = getattr(self.doc, "GetType", None)
+        if callable(get_type):
+            try:
+                doc_type = int(get_type())
+            except Exception:
+                doc_type = None
+            if doc_type is not None and doc_type != SW_DOC_ASSEMBLY:
+                raise SolidWorksError(
+                    "assembly commands require an open .sldasm assembly document"
+                )
+        if (getattr(self.doc, "AddComponent5", None) is not None
+                or getattr(self.doc, "AddComponent4", None) is not None
+                or getattr(self.doc, "GetComponents", None) is not None):
+            return self.doc
+        try:
+            import win32com.client
+            cast_to = getattr(win32com.client, "CastTo", None)
+            if callable(cast_to):
+                return cast_to(self.doc, "IAssemblyDoc")
+        except Exception:
+            pass
+        raise SolidWorksError(
+            "the open document does not expose IAssemblyDoc; "
+            "open or create an assembly first"
+        )
+
+    def _component_count(self, assembly: Any) -> Optional[int]:
+        """Count top-level components, preferring GetComponentCount."""
+        getter = getattr(assembly, "GetComponentCount", None)
+        if callable(getter):
+            try:
+                return int(getter(True))
+            except Exception:
+                try:
+                    return int(getter())
+                except Exception:
+                    pass
+        getter = getattr(assembly, "GetComponents", None)
+        if callable(getter):
+            try:
+                return len(list(getter(True) or ()))
+            except Exception:
+                pass
+        return None
+
+    def _raw_components(self) -> List[Any]:
+        """Return raw ``IComponent2`` objects, or [] on a non-assembly document."""
+        try:
+            assembly = self._assembly_interface()
+        except SolidWorksError:
+            return []
+        getter = getattr(assembly, "GetComponents", None)
+        if not callable(getter):
+            return []
+        for args in ((True,), (False,), ()):
+            try:
+                raw = getter(*args)
+                if raw is not None:
+                    return list(raw)
+            except Exception:
+                continue
+        return []
+
+    def components(self) -> List[Dict[str, Any]]:
+        """List components of the open assembly with stable identity and placement."""
+        result: List[Dict[str, Any]] = []
+        for comp in self._raw_components():
+            name = str(_safe_get(comp, "Name2", "") or _safe_get(comp, "Name", "") or "")
+            path = str(_safe_get(comp, "GetPathName", "") or "")
+            config = str(_safe_get(comp, "ReferencedConfiguration", "") or "")
+            entry: Dict[str, Any] = {
+                "name": name,
+                "path": path,
+                "config": config,
+            }
+            transform = _safe_get(comp, "Transform2", None)
+            data = _safe_get(transform, "ArrayData", None) if transform is not None else None
+            if data is not None and len(list(data)) >= 12:
+                values = list(data)
+                entry["transform_mm"] = [m_to_mm(values[9]), m_to_mm(values[10]),
+                                         m_to_mm(values[11])]
+            suppressed = _safe_get(comp, "GetSuppression2", None)
+            if suppressed is not None:
+                entry["suppressed"] = bool(suppressed)
+            result.append(entry)
+        return result
+
     def add_component(self, path: str, config: str = "Default",
                       x_mm: float = 0.0, y_mm: float = 0.0,
-                      z_mm: float = 0.0) -> str:
-        """Add a component from a part file to the assembly."""
-        target = str(Path(path))
+                      z_mm: float = 0.0) -> Dict[str, Any]:
+        """Add a component from a part file to the assembly, verifying insertion.
+
+        ``AddComponent5`` signature (SolidWorks 2026):
+        ``(CompName, ConfigOption, NewConfigName, UseConfigForPartReferences,
+        ExistingConfigName, X, Y, Z)`` with X/Y/Z in metres. ``ConfigOption=0``
+        selects the existing configuration named by ``ExistingConfigName``.
+        ``AddComponent4`` is the legacy fallback with ``(CompName, Config, X, Y, Z)``.
+        """
+        assembly = self._assembly_interface()
+        target = Path(str(path)).expanduser()
+        if not target.is_absolute():
+            target = (Path.cwd() / target)
+        try:
+            target = target.resolve()
+        except OSError as exc:
+            raise SolidWorksError(f"invalid component path {path!r}: {exc}") from exc
+        if not target.is_file():
+            raise SolidWorksError(f"component file does not exist: {target}")
+        if target.suffix.lower() not in {".sldprt", ".sldasm"}:
+            raise SolidWorksError(
+                f"component {target.name!r} is not a SolidWorks part or assembly "
+                "(.sldprt/.sldasm)"
+            )
+        before = self._component_count(assembly)
+        errors: List[str] = []
         comp = None
-        # Prefer AddComponent5 (config-aware) when available, fall back to AddComponent4.
-        add5 = getattr(self.doc, "AddComponent5", None)
-        if add5 is not None:
+        add5 = getattr(assembly, "AddComponent5", None)
+        if callable(add5):
             try:
-                comp = add5(target, 0, "", False, config,
+                comp = add5(str(target), 0, "", False, str(config),
                             mm_to_m(x_mm), mm_to_m(y_mm), mm_to_m(z_mm))
-            except Exception:
+            except Exception as exc:
+                errors.append(f"AddComponent5: {exc}")
                 comp = None
         if comp is None:
-            try:
-                comp = self.doc.AddComponent4(target, config, mm_to_m(x_mm), mm_to_m(y_mm),
-                                             mm_to_m(z_mm))
-            except Exception as exc:
-                raise SolidWorksError(f"SolidWorks could not add component {target!r}: {exc}") from exc
+            add4 = getattr(assembly, "AddComponent4", None)
+            if callable(add4):
+                try:
+                    comp = add4(str(target), str(config), mm_to_m(x_mm),
+                                mm_to_m(y_mm), mm_to_m(z_mm))
+                except Exception as exc:
+                    errors.append(f"AddComponent4: {exc}")
+                    comp = None
         if comp is None:
-            raise SolidWorksError(f"SolidWorks could not add component {target!r}")
+            detail = " | ".join(errors) if errors else "AddComponent5/4 returned no component"
+            raise SolidWorksError(
+                f"SolidWorks could not add component {target!r}: {detail}"
+            )
+        name = str(_safe_get(comp, "Name2", "") or _safe_get(comp, "Name", "") or "")
+        after = self._component_count(assembly)
+        if before is not None and after is not None and after <= before:
+            raise SolidWorksError(
+                f"SolidWorks returned a component for {target!r}, but the assembly "
+                f"component count stayed at {before}; insertion was not confirmed"
+            )
+        return {
+            "name": name or target.stem,
+            "path": str(target),
+            "config": str(config),
+            "x_mm": float(x_mm),
+            "y_mm": float(y_mm),
+            "z_mm": float(z_mm),
+            "component_count": after,
+        }
+
+    # -- assembly mates ----------------------------------------------------
+    @staticmethod
+    def _unit(vector: Sequence[float], what: str) -> List[float]:
+        values = [float(v) for v in vector]
+        if len(values) != 3:
+            raise SolidWorksError(f"{what} must be a 3-number vector")
+        norm = math.sqrt(sum(v * v for v in values))
+        if norm <= 1e-12:
+            raise SolidWorksError(f"{what} must be nonzero")
+        return [v / norm for v in values]
+
+    @staticmethod
+    def _face_kind(face: Any) -> str:
+        surface = _safe_get(face, "GetSurface", None)
+        if surface is None:
+            return "other"
         try:
-            name = str(getattr(comp, "Name", "") or "")
+            if _safe_get(surface, "IsPlane", False):
+                return "plane"
+            if _safe_get(surface, "IsCylinder", False):
+                return "cylinder"
         except Exception:
-            name = ""
-        return name or Path(target).stem
+            pass
+        return "other"
+
+    @staticmethod
+    def _plane_params(face: Any) -> Optional[Tuple[List[float], List[float]]]:
+        """Return ``(point_mm, unit_normal)`` for a planar face.
+
+        SolidWorks ``ISurface.PlaneParams`` returns ``[normal_xyz, root_xyz]``
+        with root in metres, and ``IFace2.Normal`` carries the face sense normal.
+        Fake-COM doubles used ``[root_xyz, normal_xyz]``, so detect the order
+        by which triple has unit length when ``IFace2.Normal`` is absent.
+        """
+        surface = _safe_get(face, "GetSurface", None)
+        values = _safe_get(surface, "PlaneParams", None) if surface is not None else None
+        if values is None or len(list(values)) < 6:
+            return None
+        raw = [float(v) for v in values]
+        n0 = math.sqrt(sum(v * v for v in raw[0:3]))
+        n1 = math.sqrt(sum(v * v for v in raw[3:6]))
+        face_normal = _safe_get(face, "Normal", None)
+        if face_normal is not None and len(list(face_normal)) >= 3:
+            normal = [float(v) for v in list(face_normal)[:3]]
+            root = raw[3:6] if abs(n0 - 1.0) <= 0.01 else raw[0:3]
+            return ([m_to_mm(root[0]), m_to_mm(root[1]), m_to_mm(root[2])], normal)
+        if abs(n0 - 1.0) <= 0.01 and abs(n1 - 1.0) > 0.01:
+            return ([m_to_mm(raw[3]), m_to_mm(raw[4]), m_to_mm(raw[5])], raw[0:3])
+        return ([m_to_mm(raw[0]), m_to_mm(raw[1]), m_to_mm(raw[2])], raw[3:6])
+
+    @staticmethod
+    def _cylinder_params(face: Any
+                         ) -> Optional[Tuple[List[float], List[float], float]]:
+        """Return ``(origin_mm, unit_axis, radius_mm)`` from ``CylinderParams``."""
+        surface = _safe_get(face, "GetSurface", None)
+        values = _safe_get(surface, "CylinderParams", None) if surface is not None else None
+        if values is None or len(list(values)) < 7:
+            return None
+        raw = list(values)
+        return ([m_to_mm(raw[0]), m_to_mm(raw[1]), m_to_mm(raw[2])],
+                [float(raw[3]), float(raw[4]), float(raw[5])],
+                m_to_mm(raw[6]))
+
+    def _component_by_name(self, name: str) -> Any:
+        components = self._raw_components()
+        for comp in components:
+            comp_name = str(_safe_get(comp, "Name2", "") or _safe_get(comp, "Name", "") or "")
+            if comp_name == name or comp_name.lower() == str(name).lower():
+                return comp
+        available = [str(_safe_get(c, "Name2", "") or _safe_get(c, "Name", "") or "")
+                     for c in components]
+        raise UnsupportedGeometry(
+            f"assembly component {name!r} not found; available components: "
+            f"{', '.join(available) if available else '(none)'}"
+        )
+
+    def _component_bodies(self, comp: Any) -> List[Any]:
+        """Return solid bodies of ``comp`` in component-local coordinates.
+
+        ``IComponent2.GetBodies3(BodyType, ByRef BodyInfo)`` needs a
+        ``VT_BYREF | VT_VARIANT`` out parameter under pywin32 late binding;
+        ``GetBodies2(BodyType)`` is the legacy fallback.  Both return bodies in
+        the component's local frame, so callers must apply ``Transform2`` before
+        assembly-space measurement.
+        """
+        raw = None
+        get3 = getattr(comp, "GetBodies3", None)
+        if callable(get3):
+            try:
+                import pythoncom
+                from win32com.client import VARIANT
+                out_info = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_VARIANT, None)
+                raw = get3(SW_SOLID_BODY, out_info)
+            except Exception:
+                raw = None
+        if raw is None:
+            get2 = getattr(comp, "GetBodies2", None)
+            if callable(get2):
+                for args in ((SW_SOLID_BODY,), (SW_SOLID_BODY, True),
+                             (SW_SOLID_BODY, False)):
+                    try:
+                        raw = get2(*args)
+                        break
+                    except Exception:
+                        continue
+        return self._component_body_info(raw)
+
+    def _component_faces(self, comp: Any) -> List[Any]:
+        faces: List[Any] = []
+        for body in self._component_bodies(comp):
+            faces.extend(list(_safe_get(body, "GetFaces", []) or ()))
+        return faces
+
+    def _resolve_mate_face(self, comp: Any, selector: Dict[str, Any],
+                           comp_name: str) -> Tuple[Any, str]:
+        """Resolve a topology selector to exactly one face of ``comp``.
+
+        Selector coordinates (``point``, ``radius``) are component-local mm,
+        matching ``ISurface.PlaneParams`` / ``CylinderParams`` returned by
+        ``IComponent2.GetBodies3``; normals/axes are unit vectors in that same
+        local frame. Zero or multiple matches raise ``UnsupportedGeometry``
+        (surfaced as ``review_required``) rather than guessing a face.
+        """
+        kind = str(selector.get("type") or "plane").strip().lower()
+        if kind not in {"plane", "cylinder"}:
+            raise UnsupportedGeometry(
+                f"mate face selector type {kind!r} is not supported; "
+                "use 'plane' or 'cylinder'"
+            )
+        tol = float(selector.get("tolerance_mm") or 0.05)
+        if tol <= 0:
+            raise SolidWorksError("mate face tolerance_mm must be positive")
+        want_normal = (self._unit(selector["normal"], "face normal")
+                       if selector.get("normal") is not None else None)
+        want_axis = (self._unit(selector["axis"], "cylinder axis")
+                     if selector.get("axis") is not None else None)
+        want_point = ([float(v) for v in selector["point"]]
+                      if selector.get("point") is not None else None)
+        if want_point is not None and len(want_point) != 3:
+            raise SolidWorksError("face selector point must be [x, y, z] in millimetres")
+        want_radius = (float(selector["radius"])
+                       if selector.get("radius") is not None else None)
+
+        matches: List[Tuple[Any, str]] = []
+        for index, face in enumerate(self._component_faces(comp)):
+            if self._face_kind(face) != kind:
+                continue
+            if kind == "plane":
+                params = self._plane_params(face)
+                if params is None:
+                    continue
+                root, normal = params
+                unit_normal = self._unit(normal, "face plane normal")
+                if want_normal is not None:
+                    if abs(sum(a * b for a, b in zip(unit_normal, want_normal))) < 0.999:
+                        continue
+                if want_point is not None:
+                    delta = [a - b for a, b in zip(want_point, root)]
+                    plane_distance = abs(sum(a * b for a, b in zip(delta, unit_normal)))
+                    if plane_distance > tol:
+                        continue
+                matches.append((face, f"{kind}#F{index + 1}"))
+            else:
+                params = self._cylinder_params(face)
+                if params is None:
+                    continue
+                origin, axis, radius = params
+                unit_axis = self._unit(axis, "cylinder axis")
+                if want_radius is not None and abs(radius - want_radius) > tol:
+                    continue
+                if want_axis is not None:
+                    if abs(sum(a * b for a, b in zip(unit_axis, want_axis))) < 0.999:
+                        continue
+                if want_point is not None:
+                    delta = [a - b for a, b in zip(want_point, origin)]
+                    projection = sum(a * b for a, b in zip(delta, unit_axis))
+                    radial = math.sqrt(sum((d - projection * a) ** 2
+                                           for d, a in zip(delta, unit_axis)))
+                    if radial > tol:
+                        continue
+                matches.append((face, f"{kind}#F{index + 1} (r={radius:g} mm)"))
+
+        if not matches:
+            raise UnsupportedGeometry(
+                f"no {kind} face matched {selector} on component {comp_name!r}; "
+                "refine the selector with normal/point/axis/radius"
+            )
+        if len(matches) > 1:
+            raise UnsupportedGeometry(
+                f"ambiguous mate selector {selector} on component {comp_name!r}: "
+                f"{len(matches)} faces matched; add normal/point/axis/radius to select one"
+            )
+        return matches[0]
+
+    def _selected_count(self) -> Optional[int]:
+        manager = getattr(self.doc, "SelectionManager", None)
+        getter = getattr(manager, "GetSelectedObjectCount2", None)
+        if callable(getter):
+            try:
+                return int(getter(-1))
+            except Exception:
+                return None
+        return None
+
+    def _create_select_data(self) -> Any:
+        """Return an ``ISelectData`` with ``Mark = 1`` for mate selections.
+
+        SolidWorks exposes ``CreateSelectData`` on ``ISelectionMgr`` (DISPID 30).
+        Late-bound ``CDispatch`` does not always surface it as a named attribute,
+        so fall back to invoking DISPID 30 through ``_oleobj_``.
+        """
+        for owner in (getattr(self.doc, "SelectionManager", None), self.ext):
+            if owner is None:
+                continue
+            create = getattr(owner, "CreateSelectData", None)
+            if callable(create):
+                try:
+                    select_data = create()
+                    if select_data is not None:
+                        select_data.Mark = 1
+                        return select_data
+                except Exception:
+                    pass
+            oleobj = getattr(owner, "_oleobj_", None)
+            invoke_types = getattr(oleobj, "InvokeTypes", None)
+            if callable(invoke_types):
+                try:
+                    from win32com.client import Dispatch
+                    select_data = Dispatch(invoke_types(30, 0, 1, (9, 0), ()))
+                    if select_data is not None:
+                        select_data.Mark = 1
+                        return select_data
+                except Exception:
+                    pass
+        return None
+
+    def _select_mate_entity(self, ref: Any, append: bool) -> str:
+        """Select one mate reference by named entity or topology-resolved face."""
+        if not isinstance(ref, dict):
+            raise UnsupportedGeometry(
+                "mate entity must be a dict with 'component' and either 'name' or 'face'"
+            )
+        comp_name = str(ref.get("component") or "").strip()
+        if not comp_name:
+            raise UnsupportedGeometry("mate entity needs 'component' (component name)")
+        comp = self._component_by_name(comp_name)
+        if "face" in ref and ref["face"] is not None:
+            selector = ref["face"]
+            if not isinstance(selector, dict):
+                raise UnsupportedGeometry("mate 'face' selector must be a dict")
+            face, description = self._resolve_mate_face(comp, selector, comp_name)
+            select_data = self._create_select_data()
+            ok = False
+            select4 = getattr(face, "Select4", None)
+            if callable(select4):
+                try:
+                    ok = bool(select4(bool(append), select_data))
+                except Exception:
+                    ok = False
+            if not ok:
+                select2 = getattr(face, "Select2", None)
+                if callable(select2):
+                    try:
+                        ok = bool(select2(bool(append), 1))
+                    except Exception:
+                        ok = False
+            if not ok:
+                raise SolidWorksError(
+                    f"could not select face {description} of component {comp_name!r}"
+                )
+            return f"{comp_name}/{description}"
+        if "name" in ref and str(ref["name"]).strip():
+            entity_name = str(ref["name"]).strip()
+            lower = entity_name.lower()
+            type_name = str(ref.get("entity_type") or "").upper()
+            if not type_name:
+                type_name = ("PLANE" if "plane" in lower else
+                             "AXIS" if "axis" in lower else
+                             "FACE" if "face" in lower else "EDGE")
+            full_name = f"{entity_name}@{comp_name}@{self.title}"
+            if not self._select_by_id2(full_name, type_name, 0, 0, 0,
+                                       append=append, mark=1):
+                raise UnsupportedGeometry(
+                    f"could not select named mate entity {full_name!r} ({type_name}); "
+                    "check the component and reference-geometry names"
+                )
+            return f"{comp_name}/{entity_name} ({type_name})"
+        raise UnsupportedGeometry(
+            "mate entity needs 'face' (topology selector) or 'name' (reference geometry)"
+        )
+
+    def add_mate(self, mate_type: str, entity1: Any, entity2: Any,
+                 align: str = "closest", distance_mm: Optional[float] = None,
+                 flip: bool = False, lock_rotation: bool = False) -> Dict[str, Any]:
+        """Create a deterministic assembly mate and verify the rebuild.
+
+        ``IAssemblyDoc.AddMate5(MateType, Align, Flip, Distance, UpperLimit,
+        LowerLimit, GearNumerator, GearDenominator, Angle, AngleUpper,
+        AngleLower, ForPositioningOnly, LockRotation, ErrorStatus)`` returns a
+        ``Mate2``; pywin32 late binding may return ``(mate, error_status)``
+        with 13 arguments instead of accepting the out parameter explicitly.
+        Entities must be topology-resolved faces or named reference geometry so
+        picks never depend on ambiguous screen coordinates.
+        """
+        assembly = self._assembly_interface()
+        key = str(mate_type or "").strip().lower()
+        if key not in SW_MATE_TYPES:
+            raise UnsupportedGeometry(
+                f"mate type {mate_type!r} is not supported; "
+                f"expected one of {', '.join(sorted(SW_MATE_TYPES))}"
+            )
+        align_key = str(align or "closest").strip().lower()
+        if align_key not in SW_MATE_ALIGNS:
+            raise SolidWorksError(
+                f"unknown mate alignment {align!r}; "
+                f"expected one of {', '.join(sorted(SW_MATE_ALIGNS))}"
+            )
+        dist = float(distance_mm or 0.0)
+        if key == "distance" and dist <= 0:
+            raise SolidWorksError("a distance mate needs a positive distance_mm")
+        add5 = getattr(assembly, "AddMate5", None)
+        if not callable(add5):
+            raise UnsupportedGeometry(
+                "SolidWorks AddMate5 is not available on this build"
+            )
+        before_bodies = len(self._solid_bodies())
+        before_components = self._component_count(assembly)
+        before_wrong = self._whats_wrong()
+        self.clear_selection()
+        summary1 = self._select_mate_entity(entity1, False)
+        summary2 = self._select_mate_entity(entity2, True)
+        selected = self._selected_count()
+        if selected is not None and selected != 2:
+            self.clear_selection()
+            raise SolidWorksError(
+                f"expected exactly 2 selected entities for a {key} mate, found {selected}"
+            )
+        distance_m = mm_to_m(dist)
+        args = (SW_MATE_TYPES[key], SW_MATE_ALIGNS[align_key], bool(flip),
+                distance_m, distance_m, distance_m, 1.0, 1.0,
+                0.0, 0.0, 0.0, False, bool(lock_rotation), 0)
+        raw = None
+        error_code = 0
+        out_status = None
+        attempts: List[Tuple[Callable[..., Any], tuple]] = []
+        try:
+            import pythoncom
+            from win32com.client import VARIANT
+            out_status = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
+            attempts.append((add5, (*args, out_status)))
+        except Exception:
+            out_status = None
+        attempts.append((add5, args))
+        attempts.append((add5, (*args, 0)))
+        last_exc: Optional[Exception] = None
+        for fn, call_args in attempts:
+            try:
+                raw = fn(*call_args)
+                break
+            except Exception as exc:
+                last_exc = exc
+                text = str(exc).lower()
+                if not ("parameter" in text or "argument" in text
+                        or "type mismatch" in text or "-2147352561" in text
+                        or "-2147352562" in text or "-2147352571" in text):
+                    self.clear_selection()
+                    raise SolidWorksError(f"AddMate5 failed for {key} mate: {exc}") from exc
+        if raw is None:
+            self.clear_selection()
+            raise SolidWorksError(
+                f"AddMate5 failed for {key} mate: {last_exc}"
+            )
+        mate = raw[0] if isinstance(raw, tuple) and raw else raw
+        if isinstance(raw, tuple) and len(raw) > 1:
+            error_code = int(raw[1] or 0)
+        elif out_status is not None:
+            error_code = int(out_status.value or 0)
+        self.clear_selection()
+        # swAddMateError_e: 0 = ErrorUknown, 1 = NoError, >=2 are real errors.
+        # Older/fake COM implementations report 0 on success, so accept both 0
+        # and 1 as long as a Mate2 object was returned.
+        if mate is None or error_code not in (0, 1):
+            raise SolidWorksError(
+                f"SolidWorks could not create {key} mate (AddMate5 error={error_code})"
+            )
+        try:
+            rebuild = getattr(self.doc, "ForceRebuild3", None)
+            if callable(rebuild):
+                rebuild_ok = (rebuild(False) is not False)
+            else:
+                edit = getattr(self.doc, "EditRebuild3", None)
+                rebuild_ok = bool(edit()) if callable(edit) else True
+        except Exception as exc:
+            raise SolidWorksError(
+                f"assembly rebuild after {key} mate failed: {exc}"
+            ) from exc
+        if not rebuild_ok:
+            raise SolidWorksError(f"assembly rebuild after {key} mate reported failure")
+        after_bodies = len(self._solid_bodies())
+        after_components = self._component_count(assembly)
+        after_wrong = self._whats_wrong()
+        if after_bodies != before_bodies:
+            raise SolidWorksError(
+                f"{key} mate changed the body count ({before_bodies} -> {after_bodies}); "
+                "bonded components must stay separate"
+            )
+        if after_wrong > before_wrong:
+            raise SolidWorksError(
+                f"{key} mate introduced {after_wrong - before_wrong} assembly error(s)"
+            )
+        mate_name = str(_safe_get(mate, "Name", "") or "")
+        return {
+            "mate": mate_name or f"{key.capitalize()}Mate",
+            "type": key,
+            "align": align_key,
+            "distance_mm": dist if key == "distance" else None,
+            "flip": bool(flip),
+            "lock_rotation": bool(lock_rotation),
+            "entity1": summary1,
+            "entity2": summary2,
+            "body_count": after_bodies,
+            "component_count": after_components,
+            "rebuild_ok": True,
+        }
 
     # -- reference planes and sketches ------------------------------------
     def _base_plane_feature(self, plane: str) -> Any:
@@ -5146,6 +5854,51 @@ class SolidWorksDocument:
         }
 
     # -- verification ------------------------------------------------------
+    @staticmethod
+    def _component_body_info(raw: Any) -> List[Any]:
+        """Normalise the various pywin32 shapes of ``GetBodies3``."""
+        if isinstance(raw, tuple) and len(raw) >= 2 and isinstance(raw[0], (list, tuple)):
+            raw = raw[0]
+        return list(raw or ())
+
+    def _assembly_space_body(self, body: Any, comp: Any) -> Any:
+        """Return a copy of ``body`` transformed into assembly coordinates.
+
+        ``IComponent2.GetBodies3`` returns bodies in the component's local
+        coordinate system.  Measuring them without applying ``Transform2``
+        would report local bounding boxes as if the components were placed at
+        the origin, which is a silent geometry approximation.
+        """
+        transform = _safe_get(comp, "Transform2", None)
+        if transform is None:
+            return body
+        copy_fn = getattr(body, "Copy", None)
+        apply_fn = getattr(body, "ApplyTransform", None)
+        if not callable(copy_fn) or not callable(apply_fn):
+            name = str(_safe_get(comp, "Name2", "") or _safe_get(comp, "Name", "") or "component")
+            raise SolidWorksError(
+                f"cannot measure {name!r} in assembly coordinates: "
+                "IBody2.Copy/ApplyTransform is unavailable"
+            )
+        try:
+            copy = copy_fn()
+            if copy is None:
+                raise SolidWorksError("IBody2.Copy returned no body")
+            copy_apply = getattr(copy, "ApplyTransform", apply_fn)
+            if copy_apply(transform) is not False:
+                return copy
+        except SolidWorksError:
+            raise
+        except Exception as exc:
+            name = str(_safe_get(comp, "Name2", "") or _safe_get(comp, "Name", "") or "component")
+            raise SolidWorksError(
+                f"cannot apply the transform of assembly component {name!r}: {exc}"
+            ) from exc
+        name = str(_safe_get(comp, "Name2", "") or _safe_get(comp, "Name", "") or "component")
+        raise SolidWorksError(
+            f"cannot apply the transform of assembly component {name!r}"
+        )
+
     def _solid_bodies(self) -> List[Any]:
         try:
             bodies = self.doc.GetBodies2(SW_SOLID_BODY, True)
@@ -5154,7 +5907,16 @@ class SolidWorksDocument:
                 bodies = self.doc.GetBodies2(SW_SOLID_BODY, False)
             except Exception:
                 bodies = None
-        return list(bodies or ())
+        found = list(bodies or ())
+        if found:
+            return found
+        components = self._raw_components()
+        if not components:
+            return found
+        for comp in components:
+            for body in self._component_bodies(comp):
+                found.append(self._assembly_space_body(body, comp))
+        return found
 
     def _surface_bodies(self) -> List[Any]:
         try:
@@ -5349,12 +6111,17 @@ class SolidWorksDocument:
         measured = self.measure(summary=True) if measure else {
             "bodies": [], "surfaces": [], "whats_wrong": self._whats_wrong()
         }
+        try:
+            components = self.components()
+        except SolidWorksError:
+            components = []
         return {
             "kernel": KERNEL,
             "title": self.title,
             "features": features,
             "bodies": measured.get("bodies", []),
             "surfaces": measured.get("surfaces", []),
+            "components": components,
             "whats_wrong": measured.get("whats_wrong", 0),
             "errors": [],
             "warnings": [],
@@ -5441,6 +6208,12 @@ class SolidWorksDocument:
                 raise SolidWorksError(f"rollback could not delete a feature: {exc}") from exc
         if self.feature_count() > max(0, int(count)):
             raise SolidWorksError("rollback did not reach the requested feature count")
+
+    def run_macro(self, path: os.PathLike[str] | str, module: str = "",
+                  procedure: str = "", timeout_s: float = 120.0) -> Dict[str, Any]:
+        """Run a trusted local macro on the owning SolidWorks session."""
+        return self.session.run_macro(path, module=module, procedure=procedure,
+                                      timeout_s=timeout_s)
 
     def roll_to(self, feature: Any, location: int = 2) -> Dict[str, Any]:
         """Roll the feature tree to a named feature (best-effort COM call: EditRollback).
