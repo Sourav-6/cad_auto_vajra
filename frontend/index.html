@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="./css/buttons.css?v=20261219f">
   <link rel="stylesheet" href="./css/layout.css?v=20261219f">
   <link rel="stylesheet" href="./css/viewport.css?v=20261219f">
-  <link rel="stylesheet" href="./css/components.css?v=20261228c">
+  <link rel="stylesheet" href="./css/components.css?v=20261228d">
   <link rel="stylesheet" href="./css/history_rail.css?v=20261219f">
 </head>
 <body>
@@ -103,9 +103,9 @@
         </button>
         <div class="user-pill-wrap" id="authUserWrap" hidden>
           <span class="user-pill-badge" id="authUserBadge"></span>
-          <button type="button" class="btn btn-sm btn-magnetic" id="btnAdminPanel" onclick="openAdminDashboard()" hidden title="Admin Token Usage Dashboard">
-            Admin
-          </button>
+          <a href="/admin" class="btn btn-sm btn-magnetic" id="btnAdminPanel" hidden title="Open Dedicated Admin Console">
+            Admin Console
+          </a>
           <button type="button" class="btn btn-sm btn-ghost" onclick="logoutUser()" title="Sign out">
             Sign out
           </button>
@@ -1056,108 +1056,6 @@
     </div>
   </div>
 
-  <div class="admin-modal-backdrop" id="adminDashboardModal" hidden>
-    <div class="admin-modal" role="dialog" aria-modal="true" aria-label="Admin Token Usage Dashboard">
-      <div class="admin-modal-head">
-        <div>
-          <h2>Admin Dashboard — Users &amp; Token Usage</h2>
-          <p class="admin-sub">SQLite-backed per-user token totals and working session breakdown</p>
-        </div>
-        <button type="button" class="btn btn-sm" onclick="closeAdminDashboard()">Close</button>
-      </div>
-      <div class="admin-tabs">
-        <button type="button" class="auth-tab is-active" id="adminTab_usage" onclick="setAdminTab('usage')">Token Usage</button>
-        <button type="button" class="auth-tab" id="adminTab_users" onclick="setAdminTab('users')">Users &amp; Roles</button>
-        <button type="button" class="auth-tab" id="adminTab_audit" onclick="setAdminTab('audit')">Audit Log</button>
-      </div>
-      <div class="admin-status-msg" id="adminStatusMsg" hidden></div>
-
-      <div class="admin-pane" id="adminPane_usage">
-        <div class="admin-toolbar">
-          <label>From <input type="date" id="adminDateFrom" /></label>
-          <label>To <input type="date" id="adminDateTo" /></label>
-          <button type="button" class="btn btn-sm" onclick="loadAdminUsageSummary()">Apply / Refresh</button>
-          <div class="admin-global-totals" id="adminGlobalTotals"></div>
-        </div>
-        <div class="admin-master-detail">
-          <aside class="admin-user-list-pane" aria-label="All users">
-            <input type="search" id="adminUserSearch" class="admin-search" placeholder="Search users..." oninput="filterAdminUsersList()" />
-            <div class="admin-user-list" id="adminUserList"></div>
-          </aside>
-          <section class="admin-user-detail-pane" id="adminUserDetailPane">
-            <div class="admin-empty-pane" id="adminEmptyUserState">Select a user from the list to inspect their completed tasks, tokens, and session details.</div>
-            <div id="adminSelectedUserView" hidden>
-              <div class="admin-user-head" id="adminSelectedUserHead"></div>
-              <div class="admin-kpis admin-kpis-4">
-                <div class="admin-kpi"><span>Completed Tasks</span><strong id="adminUserKpiCompleted">0</strong></div>
-                <div class="admin-kpi"><span>Total Sessions</span><strong id="adminUserKpiSessions">0</strong></div>
-                <div class="admin-kpi"><span>Metered Runs</span><strong id="adminUserKpiRuns">0</strong></div>
-                <div class="admin-kpi"><span>Total Tokens</span><strong id="adminUserKpiTokens">0</strong></div>
-              </div>
-              <div class="admin-token-breakdown" id="adminUserTokenBreakdown"></div>
-              <div class="admin-session-controls">
-                <div class="admin-filter-pills" id="adminSessionFilterPills">
-                  <button type="button" class="admin-pill is-active" data-filter="all" onclick="setAdminSessionFilter('all')">All</button>
-                  <button type="button" class="admin-pill" data-filter="completed" onclick="setAdminSessionFilter('completed')">Completed</button>
-                  <button type="button" class="admin-pill" data-filter="running" onclick="setAdminSessionFilter('running')">Running</button>
-                  <button type="button" class="admin-pill" data-filter="review_required" onclick="setAdminSessionFilter('review_required')">Review</button>
-                  <button type="button" class="admin-pill" data-filter="failed" onclick="setAdminSessionFilter('failed')">Failed</button>
-                  <button type="button" class="admin-pill" data-filter="deleted" onclick="setAdminSessionFilter('deleted')">Deleted</button>
-                </div>
-                <input type="search" id="adminSessionSearch" class="admin-search" placeholder="Filter session name..." oninput="renderAdminSelectedUserSessions()" />
-              </div>
-              <div class="admin-table-wrap">
-                <table class="admin-table">
-                  <thead>
-                    <tr>
-                      <th>Session Name</th><th>Engine / Kernel</th><th>Model</th><th>Status</th>
-                      <th class="num">Runs</th><th class="num">Tokens Consumed</th><th>Updated</th><th></th>
-                    </tr>
-                  </thead>
-                  <tbody id="adminUserSessionsBody"></tbody>
-                </table>
-              </div>
-              <div class="admin-session-inspector" id="adminSessionInspector" hidden></div>
-            </div>
-          </section>
-        </div>
-      </div>
-
-      <div class="admin-pane" id="adminPane_users" hidden>
-        <form id="adminCreateUserForm" class="admin-create-form" onsubmit="createAdminUser(event)">
-          <input type="text" id="adminNewUsername" placeholder="Username" minlength="3" maxlength="40" required />
-          <input type="text" id="adminNewDisplayName" placeholder="Display Name" maxlength="80" />
-          <input type="email" id="adminNewEmail" placeholder="Email (optional)" maxlength="160" />
-          <input type="password" id="adminNewPassword" placeholder="Password (min 8)" minlength="8" maxlength="256" required />
-          <select id="adminNewRole">
-            <option value="user">user</option>
-            <option value="admin">admin</option>
-          </select>
-          <button type="submit" class="btn btn-sm btn-primary">Create User</button>
-        </form>
-        <div class="admin-table-wrap">
-          <table class="admin-table">
-            <thead>
-              <tr><th>Username</th><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Last Login</th><th>Actions</th></tr>
-            </thead>
-            <tbody id="adminUsersBody"></tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="admin-pane" id="adminPane_audit" hidden>
-        <div class="admin-table-wrap">
-          <table class="admin-table">
-            <thead>
-              <tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Detail</th></tr>
-            </thead>
-            <tbody id="adminAuditBody"></tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <script type="module" src="./js/main.js?v=20261228c"></script>
+  <script type="module" src="./js/main.js?v=20261228d"></script>
 </body>
 </html>
