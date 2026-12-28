@@ -209,7 +209,7 @@ function eventCopyableText(ev) {
 function isClarificationActiveForRail() {
   const cId = String(state.clarificationJobId || '');
   const tId = String(state.historyJobId || state.activeSessionId || '');
-  return Boolean(cId && (!tId || cId === tId));
+  return Boolean(cId && tId && cId === tId);
 }
 
 function updateRailCounts() {
@@ -1895,6 +1895,7 @@ export function initHistoryRail() {
     if (payload && payload.jobId) {
       if (state.historyJobId !== payload.jobId) {
         state.historyJobId = payload.jobId;
+        state.historyEvents = [];
       }
       renderHistoryTimeline(state.historyEvents, state.historyFilter);
       if (isBuildDoubt && !state.historyAnalyticsOpen) {

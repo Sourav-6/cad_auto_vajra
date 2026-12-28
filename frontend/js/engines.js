@@ -271,7 +271,7 @@ export async function loadCodexOptions(forceRefresh = false) {
     }
     if (syncBtn) {
       syncBtn.disabled = false;
-      syncBtn.innerText = 'Sync';
+      syncBtn.innerText = 'Sync Models';
     }
   }
 }
@@ -345,7 +345,7 @@ export async function loadApiOptions(forceRefresh = false) {
     }
     if (syncBtn) {
       syncBtn.disabled = false;
-      syncBtn.innerText = 'Sync';
+      syncBtn.innerText = 'Sync Models';
     }
   }
 }
@@ -820,6 +820,13 @@ export async function refreshStatus() {
       apiPill.className = 'conn-pill standby';
       apiLabel.innerText = 'API Unknown';
     }
+    state.solidworksStatus = { available: false, reason: 'Server offline' };
+    const swPill = document.getElementById('solidworksConnPill');
+    const swLabel = document.getElementById('solidworksConnLabel');
+    if (swPill && swLabel) {
+      swPill.className = 'conn-pill standby';
+      swLabel.innerText = 'SolidWorks Unknown';
+    }
     refreshStatusSummaryText();
   }
 }
@@ -827,17 +834,31 @@ export async function refreshStatus() {
 export async function pingOpenCode() {
   const statusText = document.getElementById('pingStatusText');
   const model = document.getElementById('modelSelect').value;
+  const endpointRaw = (document.getElementById('endpointInput')?.value || 'http://127.0.0.1:4096').trim();
+  let host = '127.0.0.1';
+  let port = 4096;
+  try {
+    const parsed = new URL(endpointRaw.includes('://') ? endpointRaw : `http://${endpointRaw}`);
+    host = parsed.hostname || '127.0.0.1';
+    port = parsed.port ? parseInt(parsed.port, 10) : (parsed.protocol === 'https:' ? 443 : 80);
+  } catch (err) {
+    statusText.innerText = 'Invalid URL';
+    appendLog(`[BRIDGE] Invalid OpenCode endpoint: ${endpointRaw}`, 'warning');
+    return;
+  }
   statusText.innerText = 'Testing...';
 
   try {
     const res = await fetch('/api/test_opencode', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ host: '127.0.0.1', port: 4096, model: model })
+      body: JSON.stringify({ host, port, model })
     });
     const data = await res.json();
-    statusText.innerText = data.is_live ? `Connected (${data.latency_ms} ms)` : 'Bridge Standby (127.0.0.1:4096)';
-    appendLog(`[BRIDGE] ${data.message}`, data.is_live ? 'success' : 'muted');
+    statusText.innerText = data.ok
+      ? (data.is_live ? `Connected (${data.latency_ms} ms)` : `Bridge Standby (${host}:${port})`)
+      : (data.error || 'Unavailable');
+    appendLog(`[BRIDGE] ${data.message || data.error}`, data.is_live ? 'success' : 'muted');
   } catch (e) {
     statusText.innerText = 'Unavailable';
     appendLog('[BRIDGE] Connection test failed.', 'warning');

@@ -303,9 +303,7 @@ export function triggerBuild(resumeJobId = null) {
             const hasSc = !!data.sc_url;
             const hasStep = !!data.step_url;
             const exported = hasSc || hasStep;
-            if (data.ok && exported) {
-              appendLog(`[DONE] ${data.part_name || 'Model'} exported (.sc / .step).`, 'success');
-            } else if (exported) {
+            if (exported) {
               appendLog(`[DONE] ${data.part_name || 'Model'} finished with review required (artifacts present, not verified).`, 'warning');
             } else {
               appendLog(`[DONE] ${data.part_name || 'Model'} finished but no verified .sc/.step export was produced.`, 'warning');
@@ -409,12 +407,16 @@ export function triggerBuild(resumeJobId = null) {
         return;
       }
       if (droppedBuildId) {
-        fetch('/api/stop_build', {
+        const stopPromise = fetch('/api/stop_build', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ build_id: droppedBuildId }),
           keepalive: true,
         }).catch(() => {});
+        if (state.buildEngine !== 'codex' && state.buildEngine !== 'api') {
+          stopPromise.finally(() => fallbackDirectBuild());
+          return;
+        }
       }
       if (state.buildEngine === 'codex' || state.buildEngine === 'api') {
         restoreBuildButton();
@@ -444,7 +446,6 @@ export function triggerBuild(resumeJobId = null) {
 }
 
 export async function fallbackDirectBuild() {
-  const btn = document.getElementById('btnBuild');
   const bar = document.getElementById('progressBar');
   const metricStatus = document.getElementById('metricStatus');
   bar.style.width = '50%';
@@ -470,6 +471,7 @@ export async function fallbackDirectBuild() {
       ? ((document.getElementById('apiModelSelect')?.value || '').trim())
       : document.getElementById('modelSelect').value;
   if (state.buildEngine === 'api' && !activeModel) {
+    restoreBuildButton();
     showToast('Enter or select an API model first.', 'error');
     appendLog('[API] No model selected. Type a model id before building.', 'warning');
     return;
@@ -487,6 +489,7 @@ export async function fallbackDirectBuild() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         engine: state.buildEngine,
+        kernel: state.buildKernel || 'solidcraft',
         model: activeModel,
         reasoning: activeReasoning,
         fast_mode: activeFast,
@@ -714,6 +717,8 @@ export async function executeChatGPTCode() {
     btn.innerText = 'Execute Script';
 
     if (data.ok) {
+      setExports(data.step_url, data.sc_url);
+      if (data.usage) renderUsagePanel(data.usage);
       appendLog(`[DONE] ${data.message} (${data.command_count || 0} ops)`, 'success');
       const bar = document.getElementById('progressBar');
       if (bar) bar.style.width = '100%';
