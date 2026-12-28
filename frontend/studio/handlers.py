@@ -180,6 +180,47 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 return
             rows = db.list_working_sessions(user_id=uid, include_deleted=include_deleted, limit=500)
             self.send_json({'ok': True, 'user': db.public_user_dict(target_user), 'sessions': rows})
+        elif re.fullmatch(r'/api/admin/usage/sessions/[A-Za-z0-9._-]+/detail', path):
+            if not self._auth_admin():
+                return
+            job_id = path.split('/')[5]
+            if not config.SESSION_ID_RE.fullmatch(job_id):
+                self.send_json({'ok': False, 'error': 'Invalid session id'}, 400)
+                return
+            ws = db.get_working_session(job_id)
+            job_dir = sessions._resolve_session_dir(job_id)
+            if ws is None and job_dir is None:
+                self.send_json({'ok': False, 'error': 'Session not found'}, 404)
+                return
+            owner = db.get_user_by_id(ws['user_id']) if (ws and ws.get('user_id') is not None) else None
+            runs = db.get_usage_events(job_id=job_id, limit=200)
+            disk_details = None
+            if job_dir is not None:
+                summary = sessions._session_summary(job_dir)
+                events, ver_logs, _meas_logs, _syn = history.load_effective_interactions(job_dir)
+                disk_details = {
+                    'prompt': summary.get('prompt') or '',
+                    'part_name': summary.get('part_name') or '',
+                    'volume_mm3': summary.get('volume_mm3'),
+                    'body_count': summary.get('body_count'),
+                    'closed': summary.get('closed'),
+                    'features': summary.get('features'),
+                    'model': summary.get('model') or '',
+                    'drawings': summary.get('drawings') or [],
+                    'outputs': summary.get('outputs') or [],
+                    'failure_reason': summary.get('failure_reason') or '',
+                    'review_summary': summary.get('review_summary') or '',
+                    'analytics_pdf_url': f'/api/sessions/analytics_pdf?job_id={urllib.parse.quote(job_id)}',
+                    'interactions': events[-50:],
+                    'verification_count': len(ver_logs or []),
+                }
+            self.send_json({
+                'ok': True,
+                'session': ws,
+                'user': db.public_user_dict(owner),
+                'runs': runs,
+                'disk_details': disk_details,
+            })
         elif path == '/api/admin/usage/events':
             if not self._auth_admin():
                 return

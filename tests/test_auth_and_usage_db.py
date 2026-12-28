@@ -208,13 +208,29 @@ class AuthAndUsageDbTests(unittest.TestCase):
         self.assertEqual(st, 200)
         by_user = {u['username']: u for u in summary['users']}
         self.assertEqual(by_user['alice']['total_tokens'], 4500)
+        self.assertEqual(by_user['alice']['completed_sessions'], 1)
+        self.assertEqual(by_user['alice']['deleted_sessions'], 1)
         self.assertEqual(by_user['bob']['total_tokens'], 1500)
+        self.assertEqual(by_user['bob']['completed_sessions'], 1)
 
         st, _, alice_sess = admin_client.request(f'/api/admin/usage/users/{alice_id}/sessions?include_deleted=1')
         self.assertEqual(st, 200)
         self.assertEqual(alice_sess['sessions'][0]['session_name'], 'Bracket One')
         self.assertEqual(alice_sess['sessions'][0]['total_tokens'], 4500)
         self.assertEqual(alice_sess['sessions'][0]['is_deleted'], 1)
+
+        # Admin session detail inspector: 403 for user, full details for admin (active & soft-deleted).
+        st, _, _ = bob.request(f'/api/admin/usage/sessions/{job_b}/detail')
+        self.assertEqual(st, 403)
+        st, _, det_b = admin_client.request(f'/api/admin/usage/sessions/{job_b}/detail')
+        self.assertEqual(st, 200)
+        self.assertEqual(det_b['session']['session_name'], 'Flange Two')
+        self.assertEqual(det_b['runs'][0]['total_tokens'], 1500)
+        self.assertIsNotNone(det_b['disk_details'])
+        st, _, det_a = admin_client.request(f'/api/admin/usage/sessions/{job_a}/detail')
+        self.assertEqual(st, 200)
+        self.assertIsNone(det_a['disk_details'])
+        self.assertEqual(det_a['runs'][0]['total_tokens'], 4500)
 
         # Audit log never leaks passwords/hashes.
         st, _, audit = admin_client.request('/api/admin/audit')

@@ -2,7 +2,7 @@
 
 import { state } from './state.js';
 import { appendLog, applyConsoleSearchFilter, applyTheme, clearConsoleSearch, copyMetricVolume, getCurrentTheme, initInteractiveFeedback, initVerifyPhase, loadSfxPreference, setConsoleFilter, setVerifyPhase, toggleConsoleCollapse, toggleConsoleSearch, toggleSfx, toggleTheme, updateAllGlideIndicators, wireSearchExpandControl } from './feedback.js';
-import { closeAdminDashboard, createAdminUser, initAuth, loadAdminUsageSummary, logoutUser, openAdminDashboard, setAdminTab, setAuthMode, submitAuthForm } from './auth.js';
+import { closeAdminDashboard, createAdminUser, filterAdminUsersList, initAuth, loadAdminSessionDetail, loadAdminUsageSummary, logoutUser, openAdminDashboard, renderAdminSelectedUserSessions, setAdminSessionFilter, setAdminTab, setAuthMode, submitAuthForm } from './auth.js';
 import { applyPreviewTransform, clearAllCommittedScales, closeStageContextMenu, commitCrispImageScale, copyLastStageCoords, getActiveTransformKey, getPaneState, hasVisibleViewportImage, hidePdfCrispTile, initStageInspectionTools, refresh3dPreview, resetActivePaneZoom, resetZoom, schedulePdfCrispRender, setViewportMode, startViewportLoop, syncWipeStatesIfNeeded, toggleLoupe, updateCoords, updateOnionOpacity, zoom, zoomAt, zoomToPreset } from './viewport.js';
 import { applyPreset, clearAllAttachments, clearFileSelection, clearPresetActive, handleFilesSelected, initDropzone, navSheet, renderAttachmentsTray, selectPreview } from './attachments.js';
 import { applyClarification, closeClarificationModal } from './clarification.js';
@@ -20,9 +20,13 @@ Object.assign(window, {
   clearAllAttachments,
   closeAdminDashboard,
   createAdminUser,
+  filterAdminUsersList,
+  loadAdminSessionDetail,
   loadAdminUsageSummary,
   logoutUser,
   openAdminDashboard,
+  renderAdminSelectedUserSessions,
+  setAdminSessionFilter,
   setAdminTab,
   setAuthMode,
   submitAuthForm,

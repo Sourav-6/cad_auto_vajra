@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="./css/buttons.css?v=20261219f">
   <link rel="stylesheet" href="./css/layout.css?v=20261219f">
   <link rel="stylesheet" href="./css/viewport.css?v=20261219f">
-  <link rel="stylesheet" href="./css/components.css?v=20261228b">
+  <link rel="stylesheet" href="./css/components.css?v=20261228c">
   <link rel="stylesheet" href="./css/history_rail.css?v=20261219f">
 </head>
 <body>
@@ -1077,38 +1077,49 @@
           <label>From <input type="date" id="adminDateFrom" /></label>
           <label>To <input type="date" id="adminDateTo" /></label>
           <button type="button" class="btn btn-sm" onclick="loadAdminUsageSummary()">Apply / Refresh</button>
+          <div class="admin-global-totals" id="adminGlobalTotals"></div>
         </div>
-        <div class="admin-kpis">
-          <div class="admin-kpi"><span>Users</span><strong id="adminKpiUsers">0</strong></div>
-          <div class="admin-kpi"><span>Working Sessions</span><strong id="adminKpiSessions">0</strong></div>
-          <div class="admin-kpi"><span>Total Tokens</span><strong id="adminKpiTokens">0</strong></div>
-        </div>
-        <div class="admin-table-wrap">
-          <table class="admin-table">
-            <thead>
-              <tr>
-                <th>User</th><th>Role</th><th class="num">Sessions</th><th class="num">Runs</th>
-                <th class="num">Input</th><th class="num">Cached</th><th class="num">Output</th>
-                <th class="num">Reasoning</th><th class="num">Total Tokens</th><th>Last Activity</th><th></th>
-              </tr>
-            </thead>
-            <tbody id="adminUsageBody"></tbody>
-          </table>
-        </div>
-        <div class="admin-sessions-wrap" id="adminUserSessionsWrap" hidden>
-          <h3 id="adminUserSessionsTitle">Working Sessions</h3>
-          <div class="admin-table-wrap">
-            <table class="admin-table">
-              <thead>
-                <tr>
-                  <th>Session Name</th><th>Engine / Kernel</th><th>Model</th><th>Status</th>
-                  <th class="num">Runs</th><th class="num">Input</th><th class="num">Cached</th>
-                  <th class="num">Output</th><th class="num">Reasoning</th><th class="num">Tokens Consumed</th><th>Updated</th>
-                </tr>
-              </thead>
-              <tbody id="adminUserSessionsBody"></tbody>
-            </table>
-          </div>
+        <div class="admin-master-detail">
+          <aside class="admin-user-list-pane" aria-label="All users">
+            <input type="search" id="adminUserSearch" class="admin-search" placeholder="Search users..." oninput="filterAdminUsersList()" />
+            <div class="admin-user-list" id="adminUserList"></div>
+          </aside>
+          <section class="admin-user-detail-pane" id="adminUserDetailPane">
+            <div class="admin-empty-pane" id="adminEmptyUserState">Select a user from the list to inspect their completed tasks, tokens, and session details.</div>
+            <div id="adminSelectedUserView" hidden>
+              <div class="admin-user-head" id="adminSelectedUserHead"></div>
+              <div class="admin-kpis admin-kpis-4">
+                <div class="admin-kpi"><span>Completed Tasks</span><strong id="adminUserKpiCompleted">0</strong></div>
+                <div class="admin-kpi"><span>Total Sessions</span><strong id="adminUserKpiSessions">0</strong></div>
+                <div class="admin-kpi"><span>Metered Runs</span><strong id="adminUserKpiRuns">0</strong></div>
+                <div class="admin-kpi"><span>Total Tokens</span><strong id="adminUserKpiTokens">0</strong></div>
+              </div>
+              <div class="admin-token-breakdown" id="adminUserTokenBreakdown"></div>
+              <div class="admin-session-controls">
+                <div class="admin-filter-pills" id="adminSessionFilterPills">
+                  <button type="button" class="admin-pill is-active" data-filter="all" onclick="setAdminSessionFilter('all')">All</button>
+                  <button type="button" class="admin-pill" data-filter="completed" onclick="setAdminSessionFilter('completed')">Completed</button>
+                  <button type="button" class="admin-pill" data-filter="running" onclick="setAdminSessionFilter('running')">Running</button>
+                  <button type="button" class="admin-pill" data-filter="review_required" onclick="setAdminSessionFilter('review_required')">Review</button>
+                  <button type="button" class="admin-pill" data-filter="failed" onclick="setAdminSessionFilter('failed')">Failed</button>
+                  <button type="button" class="admin-pill" data-filter="deleted" onclick="setAdminSessionFilter('deleted')">Deleted</button>
+                </div>
+                <input type="search" id="adminSessionSearch" class="admin-search" placeholder="Filter session name..." oninput="renderAdminSelectedUserSessions()" />
+              </div>
+              <div class="admin-table-wrap">
+                <table class="admin-table">
+                  <thead>
+                    <tr>
+                      <th>Session Name</th><th>Engine / Kernel</th><th>Model</th><th>Status</th>
+                      <th class="num">Runs</th><th class="num">Tokens Consumed</th><th>Updated</th><th></th>
+                    </tr>
+                  </thead>
+                  <tbody id="adminUserSessionsBody"></tbody>
+                </table>
+              </div>
+              <div class="admin-session-inspector" id="adminSessionInspector" hidden></div>
+            </div>
+          </section>
         </div>
       </div>
 
@@ -1147,6 +1158,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/main.js?v=20261228a"></script>
+  <script type="module" src="./js/main.js?v=20261228c"></script>
 </body>
 </html>
