@@ -1131,9 +1131,6 @@ class RecordingModeller:
         self.calls.append(('finish_sketch',))
         return {'sketch': 'Sketch1', 'fully_constrained': True, 'dof': 0}
 
-    def sketch_status(self):
-        return {'sketch': 'Sketch1', 'fully_constrained': True, 'dof': 0}
-
     def extrude(self, distance, operation, direction, through_all, name):
         self.calls.append(('extrude', distance, operation, direction, through_all, name))
         return {'feature': name, 'operation': operation, 'distance_mm': distance}
@@ -1956,9 +1953,14 @@ class EndToEndFakeComTests(unittest.TestCase):
 
     def test_screenshot_returns_image_data(self):
         self.call('new_design', {})
-        payload = self.call('screenshot', {'view': 'iso'})
-        content = payload.get('content') or []
-        self.assertTrue(any(isinstance(item, dict) and item.get('data') for item in content))
+        raw_resp = self.srv.handle({
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'tools/call',
+            'params': {'name': 'screenshot', 'arguments': {'view': 'iso'}},
+        })
+        content = (raw_resp.get('result') or {}).get('content') or []
+        self.assertTrue(any(isinstance(item, dict) and item.get('type') == 'image' and item.get('data') for item in content))
 
     def test_compare_picture_still_review_required(self):
         self.call('new_design', {})

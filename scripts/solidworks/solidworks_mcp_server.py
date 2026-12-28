@@ -232,6 +232,8 @@ class SolidWorksServer:
                 payload = self._run_document(handler, arguments)
             else:
                 payload = handler(arguments)
+            if name == "screenshot" and isinstance(payload, dict) and isinstance(payload.get("content"), list):
+                return payload
             return {"content": [{"type": "text", "text": _json_text(payload)}]}
         except _BatchFailure as exc:
             return {"content": [{"type": "text", "text": _json_text(exc.payload)}], "isError": True}
@@ -300,7 +302,10 @@ class SolidWorksServer:
             raise CommandError("open needs a path")
         safe_path = self._confine_path(path, {".sldprt", ".sldasm"}, "open")
         session = self._get_session()
-        self._doc = session.open_part(safe_path)
+        if Path(safe_path).suffix.lower() == ".sldasm" and hasattr(session, "open_assembly"):
+            self._doc = session.open_assembly(safe_path)
+        else:
+            self._doc = session.open_part(safe_path)
         self._context = CommandContext(self._doc)
         _log(f"open path={safe_path}")
         return {"ok": True, "document": getattr(self._doc, "title", ""), "path": safe_path}
@@ -345,9 +350,9 @@ class SolidWorksServer:
         view = str(arguments.get("view") or "iso").strip().lower()
         # Try to set the named view before capturing.
         try:
-            named = {"iso": "Isometric", "top": "Top", "front": "Front",
-                     "right": "Right", "back": "Back", "left": "Left",
-                     "bottom": "Bottom"}.get(view, view.title())
+            named = {"iso": "*Isometric", "top": "*Top", "front": "*Front",
+                     "right": "*Right", "back": "*Back", "left": "*Left",
+                     "bottom": "*Bottom"}.get(view, "*" + view.title().lstrip("*"))
             self._doc.call(lambda: self._doc.doc.ShowNamedView2(named, -1))
         except Exception:
             pass
@@ -390,7 +395,8 @@ class SolidWorksServer:
                 raise CommandError(f"batch step {index} has no command")
             try:
                 result = execute_step(context, command_id, step.get("params"))
-            except CommandError as exc:
+            except (CommandError, SolidWorksError) as exc:
+                review_req = bool(getattr(exc, "review_required", False))
                 rolled_back = False
                 if rollback:
                     try:
@@ -409,8 +415,8 @@ class SolidWorksServer:
                         "index": index,
                         "command": command_id,
                         "error": str(exc),
-                        "review_required": bool(exc.review_required),
-                        **({"finding": str(exc)} if exc.review_required else {}),
+                        "review_required": review_req,
+                        **({"finding": str(exc)} if review_req else {}),
                     },
                     "rolled_back": rolled_back,
                 }
@@ -434,7 +440,7 @@ class SolidWorksServer:
         state = context.snapshot()
         try:
             return execute_step(context, command_id, params)
-        except CommandError:
+        except (CommandError, SolidWorksError):
             try:
                 self._doc.abort_sketch()
                 self._doc.rollback(snapshot)

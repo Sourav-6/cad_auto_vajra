@@ -64,13 +64,13 @@ class Parameter:
 
 def _parameter_kind(unit: Optional[str], expression: str) -> str:
     token = str(unit or "").strip().lower()
-    if token in {"", "1", "none", "unitless"}:
-        if token:
-            return "number"
+    if token in {"number", "count", "1", "none", "unitless"}:
+        return "number"
+    if not token:
         match = str(expression).strip().lower()
         if match.endswith("deg") or match.endswith("rad"):
             return "angle"
-        if match.endswith("mm") or match.endswith("cm") or match.endswith(" in") or match.endswith("in"):
+        if match.endswith(("mm", "cm", "in")) or (match.endswith("m") and len(match) > 1 and (match[-2].isdigit() or match[-2].isspace())):
             return "length"
         return "number"
     if token in {"deg", "rad", "degree", "degrees"}:
@@ -228,13 +228,18 @@ class CommandContext:
             "plane": payload.get("plane"),
             "offset_mm": payload.get("offset_mm", 0.0),
             "entities": [],
+            "point_ids": [],
         }
         self.active_sketch = name
 
     def remember_entities(self, created: Dict[str, Any]) -> None:
         if not self.active_sketch:
             return
-        record = self.sketches.setdefault(self.active_sketch, {"name": self.active_sketch, "entities": []})
+        record = self.sketches.setdefault(
+            self.active_sketch,
+            {"name": self.active_sketch, "entities": [], "point_ids": []},
+        )
+        point_ids = record.setdefault("point_ids", [])
         for key in ("line", "lines", "circle", "point", "points", "curves"):
             value = created.get(key)
             if value is None:
@@ -243,6 +248,8 @@ class CommandContext:
             for entity in values:
                 if entity and entity not in record["entities"]:
                     record["entities"].append(entity)
+                if key in ("point", "points") and entity and entity not in point_ids:
+                    point_ids.append(entity)
 
     def finish_active_sketch(self, payload: Dict[str, Any]) -> None:
         if self.active_sketch and self.active_sketch in self.sketches:
@@ -327,6 +334,8 @@ _UNSUPPORTED: Dict[str, str] = {
 
 
 def _unsupported_reason(command_id: str) -> Optional[str]:
+    if command_id in _SPECS:
+        return None
     if command_id in _UNSUPPORTED:
         return _UNSUPPORTED[command_id]
     for pattern, reason in _UNSUPPORTED.items():
@@ -1678,7 +1687,7 @@ def _solid_extrude(context: CommandContext, params: Dict[str, Any]) -> Dict[str,
                  "direction": "positive|negative|symmetric", "axis": "axis name or {edge:[x,y,z]}",
                  "name": "str (optional)"},
          required=(),
-         needs=("sketch_closed",))
+         needs=("finished_sketch",))
 def _solid_revolve(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
     angle = context.angle(params.get("angle", 360.0), "revolve angle")
     if angle <= 0 or angle > 360.0:
@@ -2010,6 +2019,8 @@ def _solid_hole(context: CommandContext, params: Dict[str, Any]) -> Dict[str, An
     depth = context.length(params.get("depth"), "depth") if not through_all and params.get("depth") is not None else None
     cb_diameter = context.length(params.get("cb_diameter"), "cb_diameter") if hole_type == "counterbore" and params.get("cb_diameter") is not None else None
     cb_depth = context.length(params.get("cb_depth"), "cb_depth") if hole_type == "counterbore" and params.get("cb_depth") is not None else None
+    if hole_type == "counterbore" and (cb_diameter is None or cb_depth is None):
+        raise CommandError("counterbore holes require both cb_diameter and cb_depth")
 
     # Look up the source sketch plane and points.
     sk = context.sketches.get(sketch_name)
@@ -2020,18 +2031,23 @@ def _solid_hole(context: CommandContext, params: Dict[str, Any]) -> Dict[str, An
         raise CommandError(f"sketch {sketch_name!r} has no plane recorded")
     offset_mm = float(sk.get("offset_mm", 0.0))
 
-    # Collect point coordinates from the sketch entities.
+    # Collect point coordinates from tracked sketch point IDs.
+    tracked_ids = list(sk.get("point_ids") or [])
+    entity_map = getattr(context.modeller, "_entities", {}) or {}
     points: List[Tuple[float, float]] = []
-    for eid_str, entity in context.modeller._entities.items():
-        if entity.kind == "point" and eid_str.startswith(sketch_name):
+    for eid in tracked_ids:
+        entity = entity_map.get(eid)
+        if entity is not None and getattr(entity, "kind", "") == "point":
             points.append((float(entity.u), float(entity.v)))
 
     if not points:
         raise CommandError(f"sketch {sketch_name!r} has no points")
 
+    hole_name = context.feature_name(params.get("name"), "Hole")
     # For counterbore, create the counterbore first then the drill hole.
-    if hole_type == "counterbore" and cb_diameter is not None and cb_depth is not None:
-        cb_name = context.feature_name(params.get("name"), "Counterbore")
+    if hole_type == "counterbore":
+        base_name = str(params.get("name") or "").strip()
+        cb_name = f"{base_name}_Counterbore" if base_name else context.feature_name(None, "Counterbore")
         context.modeller.hole(
             plane=plane,
             offset_mm=offset_mm,
@@ -2047,11 +2063,13 @@ def _solid_hole(context: CommandContext, params: Dict[str, Any]) -> Dict[str, An
             points=points,
             diameter_mm=diameter,
             hole_type="simple",
-            through_all=True,
-            name=context.feature_name(params.get("name"), "Hole"),
+            depth_mm=depth,
+            through_all=through_all or (depth is None),
+            name=hole_name,
         )
         return {
-            "feature": context.feature_name(params.get("name"), "Hole"),
+            "feature": hole_name,
+            "counterbore_feature": cb_name,
             "hole_type": hole_type,
             "diameter_mm": float(diameter),
             "cb_diameter_mm": float(cb_diameter),
@@ -2068,14 +2086,14 @@ def _solid_hole(context: CommandContext, params: Dict[str, Any]) -> Dict[str, An
         hole_type=hole_type,
         depth_mm=depth,
         through_all=through_all,
-        name=context.feature_name(params.get("name"), "Hole"),
+        name=hole_name,
     )
     return {
-        "feature": result.get("feature"),
+        "feature": result.get("feature") or hole_name,
         "hole_type": hole_type,
         "diameter_mm": float(diameter),
         "through_all": bool(through_all),
-                "depth_mm": float(depth) if depth is not None else None,
+        "depth_mm": float(depth) if depth is not None else None,
         "points": points,
         "plane": plane,
     }
@@ -2147,9 +2165,9 @@ def _solid_draft(context: CommandContext, params: Dict[str, Any]) -> Dict[str, A
 def _assembly_add_component(context: CommandContext, params: Dict[str, Any]) -> Dict[str, Any]:
     path = str(_required(params, "path"))
     config = str(params.get("config") or "Default")
-    x = float(params.get("x") or 0.0)
-    y = float(params.get("y") or 0.0)
-    z = float(params.get("z") or 0.0)
+    x = context.length(params["x"], "x") if params.get("x") is not None else 0.0
+    y = context.length(params["y"], "y") if params.get("y") is not None else 0.0
+    z = context.length(params["z"], "z") if params.get("z") is not None else 0.0
     name = context.modeller.add_component(path, config, x, y, z)
     return {"component": name, "path": path}
 
