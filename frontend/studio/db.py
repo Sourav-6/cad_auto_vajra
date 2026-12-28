@@ -75,6 +75,10 @@ CREATE TABLE IF NOT EXISTS working_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_working_sessions_user_updated
     ON working_sessions(user_id, is_deleted, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_working_sessions_status_updated
+    ON working_sessions(is_deleted, status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_working_sessions_updated
+    ON working_sessions(updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS token_usage_events (
     id                    INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -777,20 +781,30 @@ def get_usage_events(
     *,
     user_id: int | None = None,
     job_id: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    model: str | None = None,
+    engine: str | None = None,
+    event_type: str | None = None,
+    status: str | None = None,
     limit: int = 200,
+    offset: int = 0,
     db_path: Path | None = None,
 ) -> list[dict[str, Any]]:
-    clauses: list[str] = []
-    params: list[Any] = []
-    if user_id is not None:
-        clauses.append('t.user_id = ?')
-        params.append(int(user_id))
-    if job_id:
-        clauses.append('t.job_id = ?')
-        params.append(str(job_id).strip())
+    clauses, params = _usage_event_where(
+        user_id=user_id,
+        job_id=job_id,
+        date_from=date_from,
+        date_to=date_to,
+        model=model,
+        engine=engine,
+        event_type=event_type,
+        status=status,
+    )
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ''
-    lim = max(1, min(int(limit), 1000))
-    params.append(lim)
+    lim = max(1, min(int(limit), 5000))
+    off = max(0, int(offset))
+    params.extend([lim, off])
     conn = get_conn(db_path)
     rows = conn.execute(
         f"""
@@ -799,11 +813,472 @@ def get_usage_events(
         LEFT JOIN users u ON u.id = t.user_id
         {where}
         ORDER BY t.created_at DESC, t.id DESC
-        LIMIT ?
+        LIMIT ? OFFSET ?
         """,
         params,
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+def _usage_event_where(
+    *,
+    user_id: int | None = None,
+    job_id: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    model: str | None = None,
+    engine: str | None = None,
+    event_type: str | None = None,
+    status: str | None = None,
+) -> tuple[list[str], list[Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if user_id is not None:
+        clauses.append('t.user_id = ?')
+        params.append(int(user_id))
+    if job_id:
+        clauses.append('t.job_id = ?')
+        params.append(str(job_id).strip())
+    if date_from:
+        clauses.append('t.created_at >= ?')
+        params.append(str(date_from).strip())
+    if date_to:
+        clauses.append('t.created_at <= ?')
+        params.append(str(date_to).strip())
+    if model:
+        clauses.append('LOWER(t.model) = LOWER(?)')
+        params.append(str(model).strip())
+    if engine:
+        clauses.append('LOWER(t.engine) = LOWER(?)')
+        params.append(str(engine).strip())
+    if event_type:
+        clauses.append('t.event_type = ?')
+        params.append(str(event_type).strip().lower())
+    if status:
+        clauses.append('LOWER(t.status) = LOWER(?)')
+        params.append(str(status).strip())
+    return clauses, params
+
+
+def count_usage_events(
+    *,
+    user_id: int | None = None,
+    job_id: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    model: str | None = None,
+    engine: str | None = None,
+    event_type: str | None = None,
+    status: str | None = None,
+    db_path: Path | None = None,
+) -> int:
+    clauses, params = _usage_event_where(
+        user_id=user_id,
+        job_id=job_id,
+        date_from=date_from,
+        date_to=date_to,
+        model=model,
+        engine=engine,
+        event_type=event_type,
+        status=status,
+    )
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ''
+    conn = get_conn(db_path)
+    row = conn.execute(f'SELECT COUNT(*) AS cnt FROM token_usage_events t {where}', params).fetchone()
+    return int(row['cnt']) if row else 0
+
+
+def _escape_like(raw: str) -> str:
+    return str(raw).replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+
+
+def list_active_auth_sessions(
+    *,
+    user_id: int | None = None,
+    limit: int = 200,
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    now = utc_now_iso()
+    clauses = ['s.revoked_at IS NULL', 's.expires_at > ?']
+    params: list[Any] = [now]
+    if user_id is not None:
+        clauses.append('s.user_id = ?')
+        params.append(int(user_id))
+    lim = max(1, min(int(limit), 500))
+    params.append(lim)
+    conn = get_conn(db_path)
+    rows = conn.execute(
+        f"""
+        SELECT s.id, s.user_id, s.created_at, s.expires_at, s.last_seen_at,
+               s.ip_address, s.user_agent,
+               u.username, u.display_name, u.role, u.is_active
+        FROM auth_sessions s
+        JOIN users u ON u.id = s.user_id
+        WHERE {' AND '.join(clauses)}
+        ORDER BY s.last_seen_at DESC, s.id DESC
+        LIMIT ?
+        """,
+        params,
+    ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d['is_active'] = bool(d.get('is_active', 1))
+        out.append(d)
+    return out
+
+
+def get_auth_session_by_id(session_id: int, db_path: Path | None = None) -> dict[str, Any] | None:
+    conn = get_conn(db_path)
+    row = conn.execute(
+        """
+        SELECT s.id, s.user_id, s.token_hash, s.created_at, s.expires_at, s.last_seen_at,
+               s.revoked_at, s.ip_address, s.user_agent,
+               u.username, u.display_name, u.role
+        FROM auth_sessions s
+        JOIN users u ON u.id = s.user_id
+        WHERE s.id = ?
+        """,
+        (int(session_id),),
+    ).fetchone()
+    return _row_to_dict(row)
+
+
+def revoke_auth_session_by_id(session_id: int, db_path: Path | None = None) -> bool:
+    now = utc_now_iso()
+    with _WRITE_LOCK:
+        conn = get_conn(db_path)
+        cur = conn.execute(
+            'UPDATE auth_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL',
+            (now, int(session_id)),
+        )
+        return cur.rowcount > 0
+
+
+def list_all_working_sessions(
+    *,
+    status: str | None = None,
+    user_id: int | None = None,
+    engine: str | None = None,
+    kernel: str | None = None,
+    model: str | None = None,
+    q: str | None = None,
+    include_deleted: bool = True,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
+    db_path: Path | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    clean_status = str(status or '').strip().lower()
+    if clean_status == 'deleted':
+        clauses.append('ws.is_deleted = 1')
+    elif clean_status and clean_status != 'all':
+        clauses.append('ws.is_deleted = 0')
+        if clean_status == 'failed':
+            clauses.append("ws.status IN ('failed', 'timed_out')")
+        elif clean_status in ('review', 'review_required'):
+            clauses.append("ws.status IN ('review_required', 'needs_input')")
+        else:
+            clauses.append('LOWER(ws.status) = ?')
+            params.append(clean_status)
+    elif not include_deleted:
+        clauses.append('ws.is_deleted = 0')
+    if user_id is not None:
+        clauses.append('ws.user_id = ?')
+        params.append(int(user_id))
+    if engine:
+        clauses.append('LOWER(ws.engine) = LOWER(?)')
+        params.append(str(engine).strip())
+    if kernel:
+        clauses.append('LOWER(ws.kernel) = LOWER(?)')
+        params.append(str(kernel).strip())
+    if model:
+        clauses.append('LOWER(ws.last_model) = LOWER(?)')
+        params.append(str(model).strip())
+    if date_from:
+        clauses.append('ws.updated_at >= ?')
+        params.append(str(date_from).strip())
+    if date_to:
+        clauses.append('ws.updated_at <= ?')
+        params.append(str(date_to).strip())
+    if q and str(q).strip():
+        pat = f'%{_escape_like(str(q).strip().lower())}%'
+        clauses.append(
+            "(LOWER(ws.session_name) LIKE ? ESCAPE '\\' OR LOWER(ws.job_id) LIKE ? ESCAPE '\\' "
+            "OR LOWER(ws.last_model) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(u.username, '')) LIKE ? ESCAPE '\\')"
+        )
+        params.extend([pat, pat, pat, pat])
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ''
+    conn = get_conn(db_path)
+    cnt_row = conn.execute(
+        f"""
+        SELECT COUNT(*) AS cnt
+        FROM working_sessions ws
+        LEFT JOIN users u ON u.id = ws.user_id
+        {where}
+        """,
+        params,
+    ).fetchone()
+    total = int(cnt_row['cnt']) if cnt_row else 0
+    lim = max(1, min(int(limit), 5000))
+    off = max(0, int(offset))
+    rows = conn.execute(
+        f"""
+        SELECT ws.*, u.username, u.display_name
+        FROM working_sessions ws
+        LEFT JOIN users u ON u.id = ws.user_id
+        {where}
+        ORDER BY ws.updated_at DESC, ws.id DESC
+        LIMIT ? OFFSET ?
+        """,
+        params + [lim, off],
+    ).fetchall()
+    return [dict(r) for r in rows], total
+
+
+def get_admin_overview_stats(
+    *,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    now = utc_now_iso()
+    t_clauses: list[str] = []
+    t_params: list[Any] = []
+    ws_clauses: list[str] = []
+    ws_params: list[Any] = []
+    if date_from:
+        t_clauses.append('created_at >= ?')
+        t_params.append(str(date_from).strip())
+        ws_clauses.append('updated_at >= ?')
+        ws_params.append(str(date_from).strip())
+    if date_to:
+        t_clauses.append('created_at <= ?')
+        t_params.append(str(date_to).strip())
+        ws_clauses.append('updated_at <= ?')
+        ws_params.append(str(date_to).strip())
+    t_where = f"WHERE {' AND '.join(t_clauses)}" if t_clauses else ''
+    ws_where = f"WHERE {' AND '.join(ws_clauses)}" if ws_clauses else ''
+
+    conn = get_conn(db_path)
+    user_row = conn.execute(
+        """
+        SELECT
+            COUNT(*) AS total_users,
+            SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) AS active_accounts,
+            SUM(CASE WHEN role = 'admin' THEN 1 ELSE 0 END) AS admin_count
+        FROM users
+        """
+    ).fetchone()
+    login_row = conn.execute(
+        """
+        SELECT COUNT(*) AS active_logins, COUNT(DISTINCT user_id) AS active_login_users
+        FROM auth_sessions
+        WHERE revoked_at IS NULL AND expires_at > ?
+        """,
+        (now,),
+    ).fetchone()
+    ws_row = conn.execute(
+        f"""
+        SELECT
+            COUNT(*) AS total_sessions,
+            SUM(CASE WHEN is_deleted = 0 THEN 1 ELSE 0 END) AS active_sessions,
+            SUM(CASE WHEN is_deleted = 1 THEN 1 ELSE 0 END) AS deleted_sessions,
+            SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed_sessions,
+            SUM(CASE WHEN is_deleted = 0 AND status = 'running' THEN 1 ELSE 0 END) AS running_sessions,
+            SUM(CASE WHEN is_deleted = 0 AND status IN ('review_required', 'needs_input') THEN 1 ELSE 0 END) AS review_sessions,
+            SUM(CASE WHEN status IN ('failed', 'timed_out') THEN 1 ELSE 0 END) AS failed_sessions,
+            SUM(CASE WHEN status = 'stopped' THEN 1 ELSE 0 END) AS stopped_sessions
+        FROM working_sessions
+        {ws_where}
+        """,
+        ws_params,
+    ).fetchone()
+    tok_row = conn.execute(
+        f"""
+        SELECT
+            COALESCE(SUM(total_tokens), 0) AS total_tokens,
+            COALESCE(SUM(input_tokens), 0) AS input_tokens,
+            COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+            COALESCE(SUM(output_tokens), 0) AS output_tokens,
+            COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+            COUNT(*) AS run_count,
+            COUNT(DISTINCT user_id) AS active_users_window
+        FROM token_usage_events
+        {t_where}
+        """,
+        t_params,
+    ).fetchone()
+
+    aggs = get_usage_aggregates(date_from=date_from, date_to=date_to, db_path=db_path)
+    return {
+        'totals': {
+            'total_users': _nonneg_int(user_row['total_users']) if user_row else 0,
+            'active_accounts': _nonneg_int(user_row['active_accounts']) if user_row else 0,
+            'admin_count': _nonneg_int(user_row['admin_count']) if user_row else 0,
+            'active_logins': _nonneg_int(login_row['active_logins']) if login_row else 0,
+            'active_login_users': _nonneg_int(login_row['active_login_users']) if login_row else 0,
+            'active_users_window': _nonneg_int(tok_row['active_users_window']) if tok_row else 0,
+            'total_sessions': _nonneg_int(ws_row['total_sessions']) if ws_row else 0,
+            'active_sessions': _nonneg_int(ws_row['active_sessions']) if ws_row else 0,
+            'deleted_sessions': _nonneg_int(ws_row['deleted_sessions']) if ws_row else 0,
+            'completed_sessions': _nonneg_int(ws_row['completed_sessions']) if ws_row else 0,
+            'running_sessions': _nonneg_int(ws_row['running_sessions']) if ws_row else 0,
+            'review_sessions': _nonneg_int(ws_row['review_sessions']) if ws_row else 0,
+            'failed_sessions': _nonneg_int(ws_row['failed_sessions']) if ws_row else 0,
+            'stopped_sessions': _nonneg_int(ws_row['stopped_sessions']) if ws_row else 0,
+            'total_tokens': _nonneg_int(tok_row['total_tokens']) if tok_row else 0,
+            'input_tokens': _nonneg_int(tok_row['input_tokens']) if tok_row else 0,
+            'cached_tokens': _nonneg_int(tok_row['cached_tokens']) if tok_row else 0,
+            'output_tokens': _nonneg_int(tok_row['output_tokens']) if tok_row else 0,
+            'reasoning_tokens': _nonneg_int(tok_row['reasoning_tokens']) if tok_row else 0,
+            'run_count': _nonneg_int(tok_row['run_count']) if tok_row else 0,
+        },
+        **aggs,
+    }
+
+
+def get_usage_aggregates(
+    *,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    db_path: Path | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    clauses, params = _usage_event_where(date_from=date_from, date_to=date_to)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ''
+    conn = get_conn(db_path)
+
+    daily_rows = conn.execute(
+        f"""
+        SELECT SUBSTR(t.created_at, 1, 10) AS day,
+               COALESCE(SUM(t.total_tokens), 0) AS total_tokens,
+               COALESCE(SUM(t.input_tokens), 0) AS input_tokens,
+               COALESCE(SUM(t.output_tokens), 0) AS output_tokens,
+               COUNT(*) AS run_count
+        FROM token_usage_events t
+        {where}
+        GROUP BY day
+        ORDER BY day ASC
+        LIMIT 90
+        """,
+        params,
+    ).fetchall()
+    model_rows = conn.execute(
+        f"""
+        SELECT CASE WHEN TRIM(COALESCE(t.model, '')) = '' THEN 'unspecified' ELSE t.model END AS model,
+               COALESCE(SUM(t.total_tokens), 0) AS total_tokens,
+               COALESCE(SUM(t.input_tokens), 0) AS input_tokens,
+               COALESCE(SUM(t.output_tokens), 0) AS output_tokens,
+               COUNT(*) AS run_count
+        FROM token_usage_events t
+        {where}
+        GROUP BY 1
+        ORDER BY total_tokens DESC, run_count DESC
+        LIMIT 12
+        """,
+        params,
+    ).fetchall()
+    engine_rows = conn.execute(
+        f"""
+        SELECT CASE WHEN TRIM(COALESCE(t.engine, '')) = '' THEN 'unspecified' ELSE t.engine END AS engine,
+               CASE WHEN TRIM(COALESCE(t.kernel, '')) = '' THEN 'solidcraft' ELSE t.kernel END AS kernel,
+               COALESCE(SUM(t.total_tokens), 0) AS total_tokens,
+               COUNT(*) AS run_count
+        FROM token_usage_events t
+        {where}
+        GROUP BY 1, 2
+        ORDER BY total_tokens DESC, run_count DESC
+        """,
+        params,
+    ).fetchall()
+    top_user_rows = conn.execute(
+        f"""
+        SELECT t.user_id,
+               COALESCE(u.username, 'unassigned') AS username,
+               COALESCE(u.display_name, u.username, 'Unassigned') AS display_name,
+               COALESCE(SUM(t.total_tokens), 0) AS total_tokens,
+               COUNT(*) AS run_count
+        FROM token_usage_events t
+        LEFT JOIN users u ON u.id = t.user_id
+        {where}
+        GROUP BY t.user_id
+        ORDER BY total_tokens DESC, run_count DESC
+        LIMIT 10
+        """,
+        params,
+    ).fetchall()
+    return {
+        'daily_tokens': [dict(r) for r in daily_rows],
+        'by_model': [dict(r) for r in model_rows],
+        'by_engine': [dict(r) for r in engine_rows],
+        'top_users': [dict(r) for r in top_user_rows],
+    }
+
+
+def get_unified_activity_feed(*, limit: int = 80, db_path: Path | None = None) -> list[dict[str, Any]]:
+    lim = max(1, min(int(limit), 300))
+    conn = get_conn(db_path)
+    audit_rows = conn.execute(
+        """
+        SELECT a.id, a.created_at, a.action, a.target_type, a.target_id, a.detail_json,
+               u.username AS actor_username, u.display_name AS actor_display_name
+        FROM audit_logs a
+        LEFT JOIN users u ON u.id = a.actor_user_id
+        ORDER BY a.created_at DESC, a.id DESC
+        LIMIT ?
+        """,
+        (lim,),
+    ).fetchall()
+    usage_rows = conn.execute(
+        """
+        SELECT t.id, t.created_at, t.job_id, t.session_name_snapshot, t.engine, t.kernel,
+               t.model, t.event_type, t.status, t.total_tokens, t.duration_s,
+               u.username AS actor_username, u.display_name AS actor_display_name
+        FROM token_usage_events t
+        LEFT JOIN users u ON u.id = t.user_id
+        ORDER BY t.created_at DESC, t.id DESC
+        LIMIT ?
+        """,
+        (lim,),
+    ).fetchall()
+    items: list[dict[str, Any]] = []
+    for r in audit_rows:
+        actor = r['actor_display_name'] or r['actor_username'] or 'system'
+        items.append({
+            'kind': 'audit',
+            'created_at': r['created_at'],
+            'actor': actor,
+            'actor_username': r['actor_username'] or '',
+            'action': r['action'],
+            'target_type': r['target_type'] or '',
+            'target_id': r['target_id'] or '',
+            'status': 'warning' if 'fail' in (r['action'] or '') or 'stop' in (r['action'] or '') or 'revok' in (r['action'] or '') else 'info',
+            'summary': f"{actor}: {r['action']} ({r['target_type']}:{r['target_id']})",
+            'detail': r['detail_json'] or '{}',
+        })
+    for r in usage_rows:
+        actor = r['actor_display_name'] or r['actor_username'] or 'unassigned'
+        tok = _nonneg_int(r['total_tokens'])
+        st = str(r['status'] or '').lower()
+        lvl = 'ok' if st == 'completed' else ('warning' if st in ('review_required', 'needs_input', 'stopped') else ('error' if st in ('failed', 'timed_out') else 'info'))
+        items.append({
+            'kind': 'run',
+            'created_at': r['created_at'],
+            'actor': actor,
+            'actor_username': r['actor_username'] or '',
+            'action': f"{r['event_type']}_{st or 'done'}",
+            'target_type': 'session',
+            'target_id': r['job_id'],
+            'status': lvl,
+            'summary': f"{actor} ran {r['session_name_snapshot']} ({r['engine'] or 'cad'}/{r['kernel'] or 'solidcraft'} · {r['model'] or 'default'}) — {tok:,} tokens",
+            'tokens': tok,
+            'duration_s': r['duration_s'],
+        })
+    items.sort(key=lambda x: str(x.get('created_at') or ''), reverse=True)
+    return items[:lim]
 
 
 # ---------------------------------------------------------------------------
@@ -834,17 +1309,88 @@ def log_audit(
         )
 
 
-def list_audit_logs(*, limit: int = 100, db_path: Path | None = None) -> list[dict[str, Any]]:
+def _audit_where(
+    *,
+    action: str | None = None,
+    actor_user_id: int | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    q: str | None = None,
+) -> tuple[list[str], list[Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if action:
+        clauses.append('LOWER(a.action) = LOWER(?)')
+        params.append(str(action).strip())
+    if actor_user_id is not None:
+        clauses.append('a.actor_user_id = ?')
+        params.append(int(actor_user_id))
+    if date_from:
+        clauses.append('a.created_at >= ?')
+        params.append(str(date_from).strip())
+    if date_to:
+        clauses.append('a.created_at <= ?')
+        params.append(str(date_to).strip())
+    if q and str(q).strip():
+        pat = f'%{_escape_like(str(q).strip().lower())}%'
+        clauses.append(
+            "(LOWER(a.action) LIKE ? ESCAPE '\\' OR LOWER(a.target_id) LIKE ? ESCAPE '\\' "
+            "OR LOWER(a.detail_json) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(u.username, '')) LIKE ? ESCAPE '\\')"
+        )
+        params.extend([pat, pat, pat, pat])
+    return clauses, params
+
+
+def list_audit_logs(
+    *,
+    action: str | None = None,
+    actor_user_id: int | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    q: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    clauses, params = _audit_where(action=action, actor_user_id=actor_user_id, date_from=date_from, date_to=date_to, q=q)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ''
     lim = max(1, min(int(limit), 500))
+    off = max(0, int(offset))
+    params.extend([lim, off])
     conn = get_conn(db_path)
     rows = conn.execute(
-        """
+        f"""
         SELECT a.*, u.username AS actor_username
         FROM audit_logs a
         LEFT JOIN users u ON u.id = a.actor_user_id
+        {where}
         ORDER BY a.created_at DESC, a.id DESC
-        LIMIT ?
+        LIMIT ? OFFSET ?
         """,
-        (lim,),
+        params,
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+def count_audit_logs(
+    *,
+    action: str | None = None,
+    actor_user_id: int | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    q: str | None = None,
+    db_path: Path | None = None,
+) -> int:
+    clauses, params = _audit_where(action=action, actor_user_id=actor_user_id, date_from=date_from, date_to=date_to, q=q)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ''
+    conn = get_conn(db_path)
+    row = conn.execute(
+        f"""
+        SELECT COUNT(*) AS cnt
+        FROM audit_logs a
+        LEFT JOIN users u ON u.id = a.actor_user_id
+        {where}
+        """,
+        params,
+    ).fetchone()
+    return int(row['cnt']) if row else 0
