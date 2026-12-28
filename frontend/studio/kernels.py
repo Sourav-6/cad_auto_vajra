@@ -69,13 +69,18 @@ def get_solidcraft_args(host='127.0.0.1', port=27878):
     finally:
         s.close()
 
+    allow_any = os.environ.get('CAD_STUDIO_ALLOW_ANY_PATH', '').strip() == '1'
     if is_live:
         args = [cli_path, 'mcp', '--connect', f'{host}:{port}']
         if token:
             args.extend(['--token', token])
-        args.append('--allow-any-path')
+        if allow_any:
+            args.append('--allow-any-path')
         return args, True, f"SolidCraft Desktop Window ({host}:{port})"
-    return [cli_path, 'mcp', '--headless', '--allow-any-path'], False, "SolidCraft Engine (Headless MCP)"
+    args = [cli_path, 'mcp', '--headless']
+    if allow_any:
+        args.append('--allow-any-path')
+    return args, False, "SolidCraft Engine (Headless MCP)"
 
 
 def _solidworks_exe_path():

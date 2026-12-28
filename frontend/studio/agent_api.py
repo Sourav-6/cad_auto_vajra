@@ -182,6 +182,30 @@ def _read_bounded_body(handler: Any) -> bytes:
     return handler.rfile.read(length) if length > 0 else b''
 
 
+def _validate_llm_base_url(base_url: str, mode: str) -> str:
+    import ipaddress
+    parsed = urllib.parse.urlparse(base_url)
+    host = (parsed.hostname or '').strip().lower()
+    if not host or parsed.username or parsed.password:
+        raise agent_jobs.AgentJobError(400, 'INVALID_INPUT', 'X-LLM-Base-URL must be a valid URL without credentials.')
+    is_loopback = host in ('127.0.0.1', 'localhost', '::1')
+    if parsed.scheme == 'http':
+        if not (mode == 'local' and is_loopback):
+            raise agent_jobs.AgentJobError(400, 'INVALID_INPUT', 'X-LLM-Base-URL must use https:// (or loopback http:// in local mode).')
+    elif parsed.scheme != 'https':
+        raise agent_jobs.AgentJobError(400, 'INVALID_INPUT', 'X-LLM-Base-URL must use https:// (or loopback http://).')
+    if mode == 'hosted':
+        if is_loopback:
+            raise agent_jobs.AgentJobError(400, 'INVALID_INPUT', 'Loopback X-LLM-Base-URL is not permitted in hosted mode.')
+        try:
+            ip = ipaddress.ip_address(host)
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+                raise agent_jobs.AgentJobError(400, 'INVALID_INPUT', 'Private or reserved IP addresses are not permitted for X-LLM-Base-URL.')
+        except ValueError:
+            pass
+    return base_url
+
+
 def _extract_llm_override(handler: Any, body_obj: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """Read optional ephemeral BYOK LLM headers/fields strictly into memory."""
     api_key = str(handler.headers.get('X-LLM-API-Key') or '').strip()
@@ -197,9 +221,7 @@ def _extract_llm_override(handler: Any, body_obj: dict[str, Any] | None = None) 
     if api_key:
         out['api_key'] = api_key
     if base_url:
-        if not base_url.startswith(('https://', 'http://127.0.0.1', 'http://localhost')):
-            raise agent_jobs.AgentJobError(400, 'INVALID_INPUT', 'X-LLM-Base-URL must use https:// (or loopback http://).')
-        out['base_url'] = base_url
+        out['base_url'] = _validate_llm_base_url(base_url, _gateway_mode())
     if model:
         out['model'] = model[:160]
     return out

@@ -165,6 +165,8 @@ def analyze_drawing(query=""):
         if recent_files:
             filename = recent_files[0].name
 
+    if Path(filename).suffix.lower() not in ('.pdf', '.png', '.jpg', '.jpeg', '.dxf'):
+        return {'ok': False, 'error': 'Unsupported drawing file type'}
     target = (uploads_dir / filename).resolve()
     if not target.is_relative_to(uploads_dir.resolve()):
         return {'ok': False, 'error': 'Invalid filename'}
@@ -173,11 +175,7 @@ def analyze_drawing(query=""):
         if resolved is not None:
             target = resolved
     if not target.exists():
-        ws_cand = (workspace_dir / filename).resolve()
-        if ws_cand.is_relative_to(workspace_dir.resolve()):
-            target = ws_cand
-    if not target.exists():
-        return {'ok': False, 'error': f'File not found: {filename}'}
+        return {'ok': False, 'error': f'File not found: {Path(filename).name}'}
 
     try:
         import blueprint_analyzer
@@ -315,8 +313,11 @@ def render_preview_3d_png(query=""):
                     },
                 }),
             ]) + '\n'
+            cli_args = [cli_exe, 'mcp', '--headless']
+            if os.environ.get('CAD_STUDIO_ALLOW_ANY_PATH', '').strip() == '1':
+                cli_args.append('--allow-any-path')
             res = subprocess.run(
-                [cli_exe, 'mcp', '--headless', '--allow-any-path'],
+                cli_args,
                 input=payload,
                 capture_output=True,
                 text=True,

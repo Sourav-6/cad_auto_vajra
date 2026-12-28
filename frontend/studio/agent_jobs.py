@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
 import uuid
 from pathlib import Path
 from typing import Any, Callable
@@ -801,9 +802,14 @@ def create_job(
 
     if norm_engine == 'api' and runner_fn is None:
         has_override_key = bool(str((llm_override or {}).get('api_key') or '').strip())
-        has_custom_base = bool(str((llm_override or {}).get('base_url') or '').strip())
+        override_base = str((llm_override or {}).get('base_url') or '').strip()
+        has_custom_base = bool(override_base)
+        override_host = (urllib.parse.urlparse(override_base).hostname or '').lower() if override_base else ''
+        is_loopback_base = override_host in ('127.0.0.1', 'localhost', '::1')
         env_status = config.api_agent_bridge.get_api_status() if config.api_agent_bridge else {}
-        if mode == 'hosted' and not (has_override_key or (has_custom_base and '127.0.0.1' in str((llm_override or {}).get('base_url')))):
+        if has_custom_base and not has_override_key and not (mode == 'local' and is_loopback_base):
+            raise AgentJobError(400, 'LLM_KEY_MISSING', 'Provide X-LLM-API-Key when overriding X-LLM-Base-URL (server credentials are never forwarded to caller URLs).')
+        if mode == 'hosted' and not has_override_key:
             raise AgentJobError(400, 'LLM_KEY_MISSING', 'Provide your LLM API key via X-LLM-API-Key header for hosted API builds.')
         if not has_override_key and not has_custom_base and not (env_status.get('available') or env_status.get('configured')):
             raise AgentJobError(400, 'LLM_KEY_MISSING', 'Configure API_KEY on the backend or pass X-LLM-API-Key header.')
@@ -870,6 +876,15 @@ def clarify_job(
 ) -> dict[str, Any]:
     """Record clarification answers and re-queue a review_required job."""
     job_dir, meta = resolve_tenant_job(job_id, tenant_id)
+    if str(meta.get('engine') or 'api') == 'api' and runner_fn is None:
+        has_override_key = bool(str((llm_override or {}).get('api_key') or '').strip())
+        override_base = str((llm_override or {}).get('base_url') or '').strip()
+        override_host = (urllib.parse.urlparse(override_base).hostname or '').lower() if override_base else ''
+        is_loopback_base = override_host in ('127.0.0.1', 'localhost', '::1')
+        if override_base and not has_override_key and not is_loopback_base:
+            raise AgentJobError(400, 'LLM_KEY_MISSING', 'Provide X-LLM-API-Key when overriding X-LLM-Base-URL.')
+        if os.environ.get('AGENT_API_MODE', 'local').strip().lower() == 'hosted' and not has_override_key:
+            raise AgentJobError(400, 'LLM_KEY_MISSING', 'Provide your LLM API key via X-LLM-API-Key header for hosted API builds.')
     with _REGISTRY_LOCK:
         if job_id in _ACTIVE_BUILD_IDS:
             raise AgentJobError(409, 'JOB_BUSY', 'Job is currently running.')
@@ -913,6 +928,15 @@ def approve_job(job_id: str, tenant_id: str) -> dict[str, Any]:
 def cancel_job(job_id: str, tenant_id: str) -> dict[str, Any]:
     """Cancel only the specified tenant-owned job."""
     job_dir, meta = resolve_tenant_job(job_id, tenant_id)
+    if str(meta.get('engine') or 'api') == 'api' and runner_fn is None:
+        has_override_key = bool(str((llm_override or {}).get('api_key') or '').strip())
+        override_base = str((llm_override or {}).get('base_url') or '').strip()
+        override_host = (urllib.parse.urlparse(override_base).hostname or '').lower() if override_base else ''
+        is_loopback_base = override_host in ('127.0.0.1', 'localhost', '::1')
+        if override_base and not has_override_key and not is_loopback_base:
+            raise AgentJobError(400, 'LLM_KEY_MISSING', 'Provide X-LLM-API-Key when overriding X-LLM-Base-URL.')
+        if os.environ.get('AGENT_API_MODE', 'local').strip().lower() == 'hosted' and not has_override_key:
+            raise AgentJobError(400, 'LLM_KEY_MISSING', 'Provide your LLM API key via X-LLM-API-Key header for hosted API builds.')
     with _REGISTRY_LOCK:
         ev = _ACTIVE_CANCEL_EVENTS.get(job_id)
         bid = _ACTIVE_BUILD_IDS.get(job_id)

@@ -142,12 +142,20 @@ def execute_raw_code(req):
         except Exception as e:
             return {'ok': False, 'error': str(e)}
 
-    temp_script = scripts_dir / 'chatgpt_custom_run.py'
-    with open(temp_script, 'w', encoding='utf-8') as f:
-        f.write(raw_code)
+    if os.environ.get('CAD_STUDIO_ALLOW_EXECUTE_RAW', '').strip() != '1':
+        return {
+            'ok': False,
+            'error': 'Raw Python execution is disabled by default. Set CAD_STUDIO_ALLOW_EXECUTE_RAW=1 to enable locally, or paste SolidCraft JSON commands.',
+            'step_url': '',
+            'sc_url': ''
+        }
 
+    import tempfile
     try:
-        res = subprocess.run([sys.executable, str(temp_script)], capture_output=True, text=True, timeout=35)
+        with tempfile.TemporaryDirectory(prefix='cad_studio_raw_') as td:
+            temp_script = Path(td) / 'custom_run.py'
+            temp_script.write_text(raw_code, encoding='utf-8')
+            res = subprocess.run([sys.executable, str(temp_script)], capture_output=True, text=True, timeout=35)
         return {
             'ok': res.returncode == 0,
             'stdout': res.stdout,
@@ -732,17 +740,41 @@ def run_stream_build(
         return
 
     slug = re.sub(r'[^a-zA-Z0-9_-]', '_', part_title.split('(')[0].strip().lower()).strip('_') or 'custom_model'
+    job_dir = requested_session_dir
+    if job_dir is None and resumed_via_checkpoint and prev_checkpoint:
+        raw_jd = str(prev_checkpoint.get('job_dir') or '').strip()
+        if raw_jd:
+            cand_jd = Path(raw_jd).resolve()
+            if cand_jd.is_dir() and cand_jd.parent == sessions._jobs_dir().resolve():
+                job_dir = cand_jd
+                builds._set_build_job(build_id, job_dir.name)
+
+    def _safe_cp_path(raw_p):
+        if not raw_p:
+            return None
+        try:
+            p = Path(str(raw_p)).resolve()
+            allowed_roots = [output_dir.resolve()]
+            if job_dir is not None:
+                allowed_roots.append(job_dir.resolve())
+            if any(p.is_relative_to(r) for r in allowed_roots) and p.is_file():
+                return p
+        except OSError:
+            pass
+        return None
+
     partial_sc = ''
     if resumed_via_checkpoint and prev_checkpoint:
-        cp_sc = prev_checkpoint.get('sc_path') or ''
-        sc_path = Path(cp_sc) if (cp_sc and Path(cp_sc).exists()) else (output_dir / f"{slug}.sc")
-        cp_step = prev_checkpoint.get('step_path') or ''
-        step_path = Path(cp_step) if (cp_step and Path(cp_step).exists()) else sc_path.with_suffix('.step')
+        cp_sc_p = _safe_cp_path(prev_checkpoint.get('sc_path'))
+        sc_path = cp_sc_p if cp_sc_p is not None else (output_dir / f"{slug}.sc")
+        cp_step_p = _safe_cp_path(prev_checkpoint.get('step_path'))
+        step_path = cp_step_p if cp_step_p is not None else sc_path.with_suffix('.step')
         slug = sc_path.stem
         if not selected_filenames:
             cp_drawings = prev_checkpoint.get('drawing_paths') or []
-            selected_filenames = [Path(p).name for p in cp_drawings if Path(p).exists()]
-        partial_sc = prev_checkpoint.get('partial_sc_path') or ''
+            selected_filenames = [Path(p).name for p in cp_drawings if sessions._resolve_drawing_path(Path(p).name, job_dir=job_dir)]
+        partial_p = _safe_cp_path(prev_checkpoint.get('partial_sc_path'))
+        partial_sc = str(partial_p) if partial_p is not None else ''
     else:
         sc_path = (requested_session_dir / f"{slug}.sc") if requested_session_dir is not None else (output_dir / f"{slug}.sc")
         step_path = (requested_session_dir / f"{slug}.step") if requested_session_dir is not None else (output_dir / f"{slug}.step")
@@ -759,11 +791,6 @@ def run_stream_build(
             completed_count = max(completed_count, 1)
     skipped_steps = min(completed_count, len(feature_steps))
 
-    job_dir = requested_session_dir
-    if job_dir is None and resumed_via_checkpoint and prev_checkpoint:
-        job_dir = Path(prev_checkpoint.get('job_dir') or '').resolve()
-        if job_dir and job_dir.is_dir() and job_dir.parent == sessions._jobs_dir().resolve():
-            builds._set_build_job(build_id, job_dir.name)
     if job_dir is not None:
         local_drawings = [p for p in (sessions._resolve_drawing_path(fn, job_dir=job_dir) for fn in selected_filenames) if p]
         sessions._archive_session_inputs(job_dir, local_drawings)

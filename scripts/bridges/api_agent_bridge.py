@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -365,7 +366,30 @@ class ApiRequestError(RuntimeError):
         self.url = url
 
 
+def _contains_blocked_command(value: Any) -> Optional[str]:
+    """Recursively reject blocked file/lifecycle commands nested inside batch/execute payloads."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if str(k).strip().lower() in ("command", "tool", "name") and isinstance(v, str):
+                cand = v.strip().lower()
+                tail = cand.rsplit(".", 1)[-1]
+                if cand in _BLOCKED_TOOLS or tail in _BLOCKED_TOOLS or any(tok in tail for tok in ("save", "export", "delete", "unlink", "write_file")):
+                    return cand
+            found = _contains_blocked_command(v)
+            if found:
+                return found
+    elif isinstance(value, list):
+        for item in value:
+            found = _contains_blocked_command(item)
+            if found:
+                return found
+    return None
+
+
 def _request_json(url: str, cfg: Dict[str, Any], timeout_s: float, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError(f"Unsupported or unsafe API URL scheme/format: {parsed.scheme or 'none'}")
     data = None if payload is None else json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers=_auth_headers(cfg), method="POST" if payload is not None else "GET")
     try:
@@ -995,6 +1019,14 @@ def build_with_api(
     """Build a part by driving SolidCraft MCP with an OpenAI-compatible model."""
     cfg = get_api_config(api_model)
     if isinstance(api_config_override, dict):
+        override_changes_target = any(
+            str(api_config_override.get(k) or "").strip()
+            for k in ("base_url", "key_header", "key_prefix")
+        )
+        has_override_key = bool(str(api_config_override.get("api_key") or "").strip())
+        if override_changes_target and not has_override_key:
+            # Never forward server credentials to a caller-supplied endpoint or header format.
+            cfg["api_key"] = ""
         for key in ("base_url", "api_key", "model", "chat_path", "key_header", "key_prefix", "include_images"):
             val = api_config_override.get(key)
             if val is None:
@@ -1053,7 +1085,9 @@ def build_with_api(
             cli_path = r"C:\Program Files\SolidCraft\solidcraft-cli.exe"
             if not os.path.exists(cli_path):
                 cli_path = "solidcraft-cli"
-            solidcraft_args = [cli_path, "mcp", "--headless", "--allow-any-path"]
+            solidcraft_args = [cli_path, "mcp", "--headless"]
+            if os.environ.get("CAD_STUDIO_ALLOW_ANY_PATH", "").strip() == "1":
+                solidcraft_args.append("--allow-any-path")
 
     resolved_paths: List[Path] = []
     for candidate in list(file_paths or []) + ([file_path] if file_path else []):
@@ -1353,6 +1387,10 @@ def build_with_api(
                     })
                     if not _is_allowed_tool(original_name):
                         result_text = f"ERROR: tool `{original_name}` is not available in this build mode."
+                        result = {"isError": True}
+                    elif original_name in ("batch", "execute") and _contains_blocked_command(arguments):
+                        blocked_inner = _contains_blocked_command(arguments)
+                        result_text = f"ERROR: nested command `{blocked_inner}` is blocked in this build mode."
                         result = {"isError": True}
                     else:
                         try:

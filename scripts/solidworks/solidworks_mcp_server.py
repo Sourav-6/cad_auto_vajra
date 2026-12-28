@@ -257,11 +257,34 @@ class SolidWorksServer:
             payload["finding"] = message
         return {"content": [{"type": "text", "text": _json_text(payload)}], "isError": True}
 
+    def _confine_path(self, raw_path: str, allowed_exts: set[str], label: str) -> str:
+        import os
+        cand = Path(raw_path).expanduser().resolve()
+        if allowed_exts and cand.suffix.lower() not in allowed_exts:
+            raise CommandError(f"{label} unsupported extension '{cand.suffix or '(none)'}'")
+        env_roots = os.environ.get("SOLIDWORKS_ALLOWED_ROOTS", "").strip()
+        if env_roots:
+            roots = [Path(r).expanduser().resolve() for r in env_roots.split(os.pathsep) if r.strip()]
+        else:
+            repo_root = Path(__file__).resolve().parent.parent.parent
+            roots = [
+                (repo_root / "output").resolve(),
+                (repo_root / "frontend" / "uploads").resolve(),
+                (Path.cwd() / "output").resolve(),
+            ]
+        if not any(cand.is_relative_to(root) for root in roots):
+            raise CommandError(f"{label} path escapes allowed workspace directories")
+        return str(cand)
+
     # -- lifecycle tools ---------------------------------------------------
     def _tool_new_design(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         session = self._get_session()
         template = arguments.get("template")
+        if template:
+            template = self._confine_path(str(template).strip(), {".prtdot", ".asmdot"}, "template")
         doc_type = str(arguments.get("type") or "part").strip().lower()
+        if doc_type not in ("part", "assembly"):
+            raise CommandError(f"Unsupported design type '{doc_type}'; use 'part' or 'assembly'")
         if doc_type == "assembly":
             self._doc = session.new_assembly(template)
         else:
@@ -275,18 +298,20 @@ class SolidWorksServer:
         path = str(arguments.get("path") or "").strip()
         if not path:
             raise CommandError("open needs a path")
+        safe_path = self._confine_path(path, {".sldprt", ".sldasm"}, "open")
         session = self._get_session()
-        self._doc = session.open_part(path)
+        self._doc = session.open_part(safe_path)
         self._context = CommandContext(self._doc)
-        _log(f"open path={path}")
-        return {"ok": True, "document": getattr(self._doc, "title", ""), "path": path}
+        _log(f"open path={safe_path}")
+        return {"ok": True, "document": getattr(self._doc, "title", ""), "path": safe_path}
 
     def _tool_save(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         self._require_document()
         path = str(arguments.get("path") or "").strip()
         if not path:
             raise CommandError("save needs a path")
-        saved = self._doc.save(path)
+        safe_path = self._confine_path(path, {".sldprt", ".sldasm"}, "save")
+        saved = self._doc.save(safe_path)
         return {"ok": True, "path": saved}
 
     def _tool_export(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -300,7 +325,8 @@ class SolidWorksServer:
                 f"export {suffix or '(no extension)'} is not supported by the SolidWorks "
                 "backend yet; use .step or .sldasm"
             )
-        exported = self._doc.export(path)
+        safe_path = self._confine_path(path, {".step", ".stp", ".sldasm"}, "export")
+        exported = self._doc.export(safe_path)
         return {"ok": True, "path": exported}
 
     def _tool_close_design(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
