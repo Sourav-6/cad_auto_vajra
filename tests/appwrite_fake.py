@@ -160,19 +160,26 @@ class _FakeHandler(BaseHTTPRequestHandler):
                 self._send(200, self.state.public_user(user))
             return
         # /v1/users or /v1/users/{id} or /v1/users/{id}/sessions
-        if len(parts) >= 3 and parts[:2] == ['v1', 'users']:
+        if len(parts) >= 2 and parts[:2] == ['v1', 'users']:
             if not self._check_key():
                 return
             if len(parts) == 2:
                 qs = parse_qs(parsed.query)
                 search = (qs.get('search', [''])[0] or '').strip().lower()
+                cursor = (qs.get('cursor', [''])[0] or '').strip()
                 limit = min(int(qs.get('limit', ['100'])[0] or 100), 100)
                 with self.state.lock:
-                    rows = [
-                        self.state.public_user(u) for u in self.state.users.values()
+                    matched = [
+                        u for u in self.state.users.values()
                         if not search or search in str(u.get('email') or '').lower() or search in str(u.get('name') or '').lower()
-                    ][:limit]
-                self._send(200, {'total': len(rows), 'users': rows})
+                    ]
+                    if cursor:
+                        idx = next((i for i, u in enumerate(matched) if u['$id'] == cursor), None)
+                        if idx is not None:
+                            matched = matched[idx + 1:]
+                    rows = [self.state.public_user(u) for u in matched[:limit]]
+                    total = len(matched)
+                self._send(200, {'total': total, 'users': rows})
                 return
             uid = parts[2]
             with self.state.lock:

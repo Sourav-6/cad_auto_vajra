@@ -113,10 +113,11 @@ class AuthAndUsageDbTests(unittest.TestCase):
         cols = [r['name'] for r in conn.execute('PRAGMA table_info(users);').fetchall()]
         self.assertNotIn('token_quota', cols)
         self.assertNotIn('password_hash', cols)
+        self.assertNotIn('role', cols)
         self.assertIn('id', cols)
         mig = conn.execute('SELECT version FROM schema_migrations;').fetchone()[0]
         self.assertEqual(mig, db.SCHEMA_VERSION)
-        self.assertEqual(db.SCHEMA_VERSION, 2)
+        self.assertEqual(db.SCHEMA_VERSION, 3)
 
     def test_appwrite_client_uses_project_and_session_headers(self) -> None:
         created = appwrite.create_user(email='client@example.com', password='ClientPass!1', name='Client')
@@ -306,7 +307,7 @@ class AuthAndUsageDbTests(unittest.TestCase):
         self.assertEqual(st, 200)
 
     def test_concurrent_token_writes_under_wal(self) -> None:
-        u = db.create_user(user_id='appwrite_stress', username='stress', role='user', db_path=self.db_path)
+        u = db.create_user(user_id='appwrite_stress', username='stress', db_path=self.db_path)
         db.upsert_working_session(job_id='job_stress', user_id=u['id'], session_name='Stress Test', db_path=self.db_path)
         errors: list[Exception] = []
 
@@ -621,7 +622,9 @@ class AuthAndUsageDbTests(unittest.TestCase):
         self.assertEqual(legacy['email'], 'olduser@example.com')
         self.assertFalse(bool(legacy['is_active']))
         self.assertEqual(db.get_working_session('legacy_job', db_path=legacy_path)['total_tokens'], 9876)
-        self.assertEqual(db.SCHEMA_VERSION, 2)
+        self.assertEqual(db.SCHEMA_VERSION, 3)
+        cols = [r['name'] for r in db.get_conn(legacy_path).execute('PRAGMA table_info(users);').fetchall()]
+        self.assertNotIn('role', cols)
 
         # Signing in with the same Appwrite email re-links the legacy history.
         client = _HttpClient(self.base)
@@ -638,6 +641,137 @@ class AuthAndUsageDbTests(unittest.TestCase):
         self.assertEqual(ws['total_tokens'], 9876)
         self.assertEqual(db.get_admin_usage_summary(db_path=legacy_path)[0]['total_tokens'], 9876)
         db.reset_db_cache()
+
+    def test_v2_database_drops_role_column_and_preserves_history(self) -> None:
+        v2_path = self.tmp_root / 'v2_schema.db'
+        v2_sql = db._SCHEMA_SQL.replace(
+            "is_active     INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),",
+            "role          TEXT    NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),\n"
+            "    is_active     INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),",
+            1,
+        )
+        conn = sqlite3.connect(v2_path)
+        conn.executescript(v2_sql)
+        now = '2026-01-01T00:00:00Z'
+        conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?)", (now,))
+        conn.execute(
+            "INSERT INTO users (id, username, display_name, email, role, is_active, created_at, updated_at) "
+            "VALUES ('aw_v2_admin', 'v2admin', 'V2 Admin', 'v2admin@example.com', 'admin', 1, ?, ?)",
+            (now, now),
+        )
+        conn.execute(
+            "INSERT INTO users (id, username, display_name, email, role, is_active, created_at, updated_at) "
+            "VALUES ('aw_v2_user', 'v2user', 'V2 User', 'v2user@example.com', 'user', 1, ?, ?)",
+            (now, now),
+        )
+        conn.execute(
+            "INSERT INTO auth_sessions (id, user_id, token_hash, appwrite_session_id, created_at, expires_at, last_seen_at) "
+            "VALUES (5, 'aw_v2_admin', 'hash_v2_sess', 'sess_v2', ?, '2099-01-01T00:00:00Z', ?)",
+            (now, now),
+        )
+        conn.execute(
+            "INSERT INTO working_sessions (id, job_id, user_id, session_name, status, total_tokens, created_at, updated_at) "
+            "VALUES (3, 'job_v2_keep', 'aw_v2_admin', 'V2 Bracket', 'completed', 4321, ?, ?)",
+            (now, now),
+        )
+        conn.execute(
+            "INSERT INTO token_usage_events (id, idempotency_key, user_id, working_session_id, session_name_snapshot, job_id, total_tokens, created_at) "
+            "VALUES (2, 'idem_v2', 'aw_v2_admin', 3, 'V2 Bracket', 'job_v2_keep', 4321, ?)",
+            (now,),
+        )
+        conn.execute(
+            "INSERT INTO audit_logs (id, actor_user_id, action, created_at) VALUES (4, 'aw_v2_admin', 'login_ok', ?)",
+            (now,),
+        )
+        conn.commit()
+        conn.close()
+
+        db.init_db(v2_path)
+        cols = [r['name'] for r in db.get_conn(v2_path).execute('PRAGMA table_info(users);').fetchall()]
+        self.assertNotIn('role', cols)
+        versions = [r['version'] for r in db.get_conn(v2_path).execute('SELECT version FROM schema_migrations;').fetchall()]
+        self.assertEqual(versions, [3])
+
+        row = db.get_user_by_id('aw_v2_admin', db_path=v2_path)
+        self.assertIsNotNone(row)
+        self.assertNotIn('role', row)
+        self.assertEqual(row['email'], 'v2admin@example.com')
+        self.assertEqual(db.get_working_session('job_v2_keep', db_path=v2_path)['total_tokens'], 4321)
+        sess = db.get_auth_session_user('hash_v2_sess', db_path=v2_path)
+        self.assertIsNotNone(sess)
+        self.assertEqual(sess['id'], 'aw_v2_admin')
+        self.assertNotIn('role', sess)
+        self.assertEqual(len(db.get_usage_events(job_id='job_v2_keep', db_path=v2_path)), 1)
+        self.assertEqual(db.list_audit_logs(limit=10, db_path=v2_path)[0]['action'], 'login_ok')
+
+        # New sessions/users after migration do not collide with preserved IDs.
+        created = db.create_auth_session(
+            user_id='aw_v2_admin', token_hash='hash_after_v2_mig',
+            expires_at='2099-01-01T00:00:00Z', db_path=v2_path,
+        )
+        self.assertGreater(created['id'], 5)
+
+    def test_roles_come_from_appwrite_labels_and_are_never_stored_locally(self) -> None:
+        # Pre-existing Appwrite admin with label (local DB is completely empty).
+        aw_admin = appwrite.create_user(email='labeladmin@example.com', password='LabelAdminPass!1', name='Label Admin')
+        admin_uid = appwrite.user_id_of(aw_admin)
+        appwrite.update_labels(admin_uid, ['admin'])
+        self.assertEqual(db.list_users(self.db_path), [])
+
+        # needs_setup is False because Appwrite already has an admin label, even with empty local DB.
+        anon = _HttpClient(self.base)
+        st, _, status = anon.request('/api/auth/status')
+        self.assertEqual(st, 200)
+        self.assertFalse(status['needs_setup'])
+
+        # First-time setup is also rejected because an Appwrite admin already exists.
+        st, _, _ = anon.request('/api/auth/setup', method='POST', body={
+            'email': 'secondadmin@example.com', 'password': 'SecondAdminPass!1',
+        })
+        self.assertEqual(st, 403)
+
+        # Login resolves admin role from label; local SQLite users row has no role column.
+        client = _HttpClient(self.base)
+        st, _, body = client.request('/api/auth/login', method='POST', body={
+            'email': 'labeladmin@example.com', 'password': 'LabelAdminPass!1',
+        })
+        self.assertEqual(st, 200)
+        self.assertEqual(body['user']['role'], 'admin')
+        cols = [r['name'] for r in db.get_conn(self.db_path).execute('PRAGMA table_info(users);').fetchall()]
+        self.assertNotIn('role', cols)
+        local_row = db.get_user_by_id(admin_uid, db_path=self.db_path)
+        self.assertNotIn('role', local_row)
+
+        st, _, logins = client.request('/api/admin/auth_sessions')
+        self.assertEqual(st, 200)
+        self.assertEqual(logins['sessions'][0]['role'], 'admin')
+        st, _, summary = client.request('/api/admin/usage/summary')
+        self.assertEqual(st, 200)
+        self.assertEqual(summary['users'][0]['role'], 'admin')
+        st, _, users_dir = client.request('/api/admin/users')
+        self.assertEqual(st, 200)
+        self.assertEqual(users_dir['users'][0]['role'], 'admin')
+        st, _, ov = client.request('/api/admin/overview')
+        self.assertEqual(st, 200)
+        self.assertEqual(ov['totals']['admin_count'], 1)
+
+        # Removing label directly in Appwrite revokes admin rights without any local DB role write.
+        appwrite.update_labels(admin_uid, [])
+        auth._cache_clear()
+        st, _, status = client.request('/api/auth/status')
+        self.assertEqual(st, 200)
+        self.assertEqual(status['user']['role'], 'user')
+        st, _, _ = client.request('/api/admin/overview')
+        self.assertEqual(st, 403)
+
+        # Adding label directly in Appwrite restores admin rights.
+        appwrite.update_labels(admin_uid, ['admin'])
+        auth._cache_clear()
+        st, _, status = client.request('/api/auth/status')
+        self.assertEqual(st, 200)
+        self.assertEqual(status['user']['role'], 'admin')
+        st, _, _ = client.request('/api/admin/overview')
+        self.assertEqual(st, 200)
 
 
 class AppwriteTlsTests(unittest.TestCase):

@@ -1,10 +1,11 @@
 """SQLite database layer for Appwrite user mirrors, login sessions, and token usage.
 
 Appwrite Auth is the identity provider; the local ``users`` table mirrors
-Appwrite accounts keyed by their Appwrite ``$id`` and stores role/usage data.
-Legacy v1 SQLite databases (local scrypt passwords + integer user IDs) are
-upgraded in place to schema v2 while preserving working-session and token
-usage history under ``legacy-<id>`` mirror rows.
+Appwrite accounts keyed by their Appwrite ``$id`` for profile and usage
+bookkeeping only. User roles are never stored locally — they come from Appwrite
+labels at runtime. Legacy v1 SQLite databases (local scrypt passwords + integer
+user IDs) and v2 databases (with a local ``role`` column) are upgraded in place
+while preserving working-session and token usage history.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _WRITE_LOCK = threading.RLock()
 _LOCAL = threading.local()
@@ -38,7 +39,6 @@ CREATE TABLE IF NOT EXISTS users (
     username      TEXT    NOT NULL DEFAULT '' COLLATE NOCASE,
     display_name  TEXT    NOT NULL DEFAULT '',
     email         TEXT    UNIQUE COLLATE NOCASE,
-    role          TEXT    NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),
     is_active     INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
     created_at    TEXT    NOT NULL,
     updated_at    TEXT    NOT NULL,
@@ -238,15 +238,14 @@ def _migrate_v1_to_v2(conn: sqlite3.Connection) -> None:
             new_id = id_map[str(u['id'])]
             conn.execute(
                 """
-                INSERT INTO users (id, username, display_name, email, role, is_active, created_at, updated_at, last_login_at)
-                VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
+                INSERT INTO users (id, username, display_name, email, is_active, created_at, updated_at, last_login_at)
+                VALUES (?, ?, ?, ?, 0, ?, ?, ?)
                 """,
                 (
                     new_id,
                     str(u.get('username') or '').lower(),
                     str(u.get('display_name') or ''),
                     u.get('email'),
-                    'admin' if u.get('role') == 'admin' else 'user',
                     str(u.get('created_at') or now),
                     now,
                     u.get('last_login_at'),
@@ -320,6 +319,75 @@ def _migrate_v1_to_v2(conn: sqlite3.Connection) -> None:
             conn.execute('PRAGMA foreign_keys = ON;')
 
 
+def _has_user_role_column(conn: sqlite3.Connection) -> bool:
+    try:
+        cols = conn.execute('PRAGMA table_info(users);').fetchall()
+    except sqlite3.Error:
+        return False
+    return any(str(c['name']) == 'role' for c in cols)
+
+
+def _migrate_v2_to_v3(conn: sqlite3.Connection) -> None:
+    """Drop the local ``users.role`` column; Appwrite labels own roles now.
+
+    Rebuilds the table set with the v3 schema and copies every row back so
+    sessions, usage history, and audit logs are preserved intact.
+    """
+    tables = ('token_usage_events', 'working_sessions', 'auth_sessions', 'users', 'audit_logs')
+    saved: dict[str, list[dict[str, Any]]] = {}
+    for table in tables:
+        saved[table] = [dict(r) for r in conn.execute(f'SELECT * FROM {table}').fetchall()]
+
+    insert_columns: dict[str, tuple[str, ...]] = {
+        'users': ('id', 'username', 'display_name', 'email', 'is_active', 'created_at', 'updated_at', 'last_login_at'),
+        'auth_sessions': (
+            'id', 'user_id', 'token_hash', 'appwrite_session_id', 'created_at', 'expires_at',
+            'last_seen_at', 'revoked_at', 'ip_address', 'user_agent',
+        ),
+        'working_sessions': (
+            'id', 'job_id', 'user_id', 'session_name', 'engine', 'kernel', 'last_model', 'status',
+            'input_tokens', 'cached_tokens', 'output_tokens', 'reasoning_tokens', 'total_tokens',
+            'run_count', 'is_deleted', 'deleted_at', 'created_at', 'updated_at',
+        ),
+        'token_usage_events': (
+            'id', 'idempotency_key', 'user_id', 'working_session_id', 'session_name_snapshot',
+            'job_id', 'engine', 'kernel', 'model', 'event_type', 'input_tokens', 'cached_tokens',
+            'output_tokens', 'reasoning_tokens', 'total_tokens', 'duration_s', 'status', 'created_at',
+        ),
+        'audit_logs': ('id', 'actor_user_id', 'action', 'target_type', 'target_id', 'detail_json', 'created_at'),
+    }
+
+    was_fk = bool(conn.execute('PRAGMA foreign_keys;').fetchone()[0])
+    conn.execute('PRAGMA foreign_keys = OFF;')
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        for table in tables:
+            conn.execute(f'DROP TABLE IF EXISTS {table};')
+        _exec_schema_statements(conn, _SCHEMA_SQL)
+        for table in tables:
+            cols = insert_columns[table]
+            col_list = ', '.join(cols)
+            placeholders = ', '.join('?' for _ in cols)
+            rows = saved[table]
+            if rows:
+                conn.executemany(
+                    f'INSERT INTO {table} ({col_list}) VALUES ({placeholders})',
+                    [tuple(row.get(c) for c in cols) for row in rows],
+                )
+        now = utc_now_iso()
+        conn.execute(
+            'INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)',
+            (SCHEMA_VERSION, now),
+        )
+        conn.execute('COMMIT')
+    except Exception:
+        conn.execute('ROLLBACK')
+        raise
+    finally:
+        if was_fk:
+            conn.execute('PRAGMA foreign_keys = ON;')
+
+
 def init_db(db_path: Path | None = None) -> Path:
     target = Path(db_path).resolve() if db_path is not None else get_db_path()
     target_str = str(target)
@@ -335,16 +403,14 @@ def init_db(db_path: Path | None = None) -> Path:
             _LOCAL.conns = conns
         if _is_legacy_schema(conn):
             _migrate_v1_to_v2(conn)
+        elif _has_user_role_column(conn):
+            _migrate_v2_to_v3(conn)
         _exec_schema_statements(conn, _SCHEMA_SQL)
-        row = conn.execute(
-            'SELECT version FROM schema_migrations WHERE version = ?',
-            (SCHEMA_VERSION,),
-        ).fetchone()
-        if row is None:
-            conn.execute(
-                'INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)',
-                (SCHEMA_VERSION, utc_now_iso()),
-            )
+        conn.execute(
+            'INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)',
+            (SCHEMA_VERSION, utc_now_iso()),
+        )
+        conn.execute('DELETE FROM schema_migrations WHERE version < ?', (SCHEMA_VERSION,))
         _INITIALIZED_PATHS.add(target_str)
     return target
 
@@ -369,7 +435,7 @@ def _clean_user_id(val: Any) -> str | None:
     return clean or None
 
 
-def public_user_dict(user: dict[str, Any] | None) -> dict[str, Any] | None:
+def public_user_dict(user: dict[str, Any] | None, *, role: str = 'user') -> dict[str, Any] | None:
     if not user:
         return None
     return {
@@ -377,7 +443,7 @@ def public_user_dict(user: dict[str, Any] | None) -> dict[str, Any] | None:
         'username': user['username'],
         'display_name': user.get('display_name') or user['username'],
         'email': user.get('email'),
-        'role': user['role'],
+        'role': role,
         'is_active': bool(user.get('is_active', 1)),
         'created_at': user.get('created_at') or '',
         'updated_at': user.get('updated_at') or '',
@@ -389,30 +455,22 @@ def public_user_dict(user: dict[str, Any] | None) -> dict[str, Any] | None:
 # Users
 # ---------------------------------------------------------------------------
 
-def count_admins(db_path: Path | None = None) -> int:
-    conn = get_conn(db_path)
-    row = conn.execute("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin'").fetchone()
-    return int(row['cnt']) if row else 0
-
-
 def create_user(
     *,
     user_id: str,
     username: str = '',
     display_name: str = '',
     email: str | None = None,
-    role: str = 'user',
     is_active: bool = True,
     db_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Upsert a local mirror row for an Appwrite account."""
+    """Upsert a local profile mirror row for an Appwrite account (no role stored)."""
     clean_id = _clean_user_id(user_id)
     if not clean_id:
         raise ValueError('user_id is required')
     clean_email = str(email).strip().lower() if email and str(email).strip() else None
     clean_user = str(username or '').strip().lower() or (clean_email.split('@', 1)[0] if clean_email else clean_id)
     clean_display = str(display_name or '').strip()[:80] or clean_user
-    clean_role = 'admin' if role == 'admin' else 'user'
     now = utc_now_iso()
     with _WRITE_LOCK:
         conn = get_conn(db_path)
@@ -420,17 +478,16 @@ def create_user(
         try:
             conn.execute(
                 """
-                INSERT INTO users (id, username, display_name, email, role, is_active, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO users (id, username, display_name, email, is_active, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     username = excluded.username,
                     display_name = excluded.display_name,
                     email = excluded.email,
-                    role = excluded.role,
                     is_active = excluded.is_active,
                     updated_at = excluded.updated_at
                 """,
-                (clean_id, clean_user, clean_display, clean_email, clean_role, 1 if is_active else 0, now, now),
+                (clean_id, clean_user, clean_display, clean_email, 1 if is_active else 0, now, now),
             )
             row = conn.execute('SELECT * FROM users WHERE id = ?', (clean_id,)).fetchone()
             conn.execute('COMMIT')
@@ -488,8 +545,8 @@ def relink_legacy_user(appwrite_user_id: str, email: str, db_path: Path | None =
             # Ensure the Appwrite ID exists before re-pointing foreign keys.
             conn.execute(
                 """
-                INSERT OR IGNORE INTO users (id, username, display_name, email, role, is_active, created_at, updated_at)
-                VALUES (?, '', '', NULL, 'user', 0, ?, ?)
+                INSERT OR IGNORE INTO users (id, username, display_name, email, is_active, created_at, updated_at)
+                VALUES (?, '', '', NULL, 0, ?, ?)
                 """,
                 (clean_id, now, now),
             )
@@ -506,7 +563,7 @@ def relink_legacy_user(appwrite_user_id: str, email: str, db_path: Path | None =
 
 def list_users(db_path: Path | None = None) -> list[dict[str, Any]]:
     conn = get_conn(db_path)
-    rows = conn.execute('SELECT * FROM users ORDER BY role DESC, username ASC').fetchall()
+    rows = conn.execute('SELECT * FROM users ORDER BY username ASC').fetchall()
     return [dict(r) for r in rows]
 
 
@@ -525,7 +582,6 @@ def update_user(
     *,
     display_name: str | None = None,
     email: str | None = None,
-    role: str | None = None,
     is_active: bool | None = None,
     db_path: Path | None = None,
 ) -> dict[str, Any] | None:
@@ -538,11 +594,6 @@ def update_user(
         clean_email = str(email).strip().lower() or None
         fields.append('email = ?')
         params.append(clean_email)
-    if role is not None:
-        if role not in ('user', 'admin'):
-            raise ValueError('Invalid role')
-        fields.append('role = ?')
-        params.append(role)
     if is_active is not None:
         fields.append('is_active = ?')
         params.append(1 if is_active else 0)
@@ -951,7 +1002,6 @@ def get_admin_usage_summary(
             u.username,
             u.display_name,
             u.email,
-            u.role,
             u.is_active,
             u.last_login_at,
             u.created_at,
@@ -1117,7 +1167,7 @@ def list_active_auth_sessions(
         f"""
         SELECT s.id, s.user_id, s.appwrite_session_id, s.created_at, s.expires_at, s.last_seen_at,
                s.ip_address, s.user_agent,
-               u.username, u.display_name, u.role, u.is_active
+               u.username, u.display_name, u.is_active
         FROM auth_sessions s
         JOIN users u ON u.id = s.user_id
         WHERE {' AND '.join(clauses)}
@@ -1140,7 +1190,7 @@ def get_auth_session_by_id(session_id: int, db_path: Path | None = None) -> dict
         """
         SELECT s.id, s.user_id, s.token_hash, s.appwrite_session_id, s.created_at, s.expires_at, s.last_seen_at,
                s.revoked_at, s.ip_address, s.user_agent,
-               u.username, u.display_name, u.role
+               u.username, u.display_name
         FROM auth_sessions s
         JOIN users u ON u.id = s.user_id
         WHERE s.id = ?
@@ -1274,8 +1324,7 @@ def get_admin_overview_stats(
         """
         SELECT
             COUNT(*) AS total_users,
-            SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) AS active_accounts,
-            SUM(CASE WHEN role = 'admin' THEN 1 ELSE 0 END) AS admin_count
+            SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) AS active_accounts
         FROM users
         """
     ).fetchone()
@@ -1324,7 +1373,6 @@ def get_admin_overview_stats(
         'totals': {
             'total_users': _nonneg_int(user_row['total_users']) if user_row else 0,
             'active_accounts': _nonneg_int(user_row['active_accounts']) if user_row else 0,
-            'admin_count': _nonneg_int(user_row['admin_count']) if user_row else 0,
             'active_logins': _nonneg_int(login_row['active_logins']) if login_row else 0,
             'active_login_users': _nonneg_int(login_row['active_login_users']) if login_row else 0,
             'active_users_window': _nonneg_int(tok_row['active_users_window']) if tok_row else 0,

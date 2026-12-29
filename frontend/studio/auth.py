@@ -33,6 +33,12 @@ _ACCOUNT_CACHE_LOCK = threading.Lock()
 _ACCOUNT_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _ACCOUNT_CACHE_TTL_S = 10.0
 
+# Roles live exclusively in Appwrite user labels (never in SQLite). This brief
+# in-memory cache only serves admin directory listings that show role badges.
+_ROLES_CACHE_LOCK = threading.Lock()
+_ROLES_CACHE: tuple[float, dict[str, str]] | None = None
+_ROLES_CACHE_TTL_S = 10.0
+
 
 class AuthError(Exception):
     """Structured HTTP authentication/authorization error."""
@@ -161,11 +167,60 @@ def _clear_login_failures(key: str) -> None:
 
 
 def _cache_clear(token_hash: str | None = None) -> None:
+    global _ROLES_CACHE
     with _ACCOUNT_CACHE_LOCK:
         if token_hash is None:
             _ACCOUNT_CACHE.clear()
         else:
             _ACCOUNT_CACHE.pop(token_hash, None)
+    with _ROLES_CACHE_LOCK:
+        _ROLES_CACHE = None
+
+
+def _appwrite_roles_map(*, force_refresh: bool = False) -> dict[str, str]:
+    """Return ``{appwrite_user_id: 'admin'|'user'}`` derived from Appwrite labels.
+
+    Nothing is persisted locally; a 10-second in-memory cache avoids hammering
+    Appwrite when admin dashboards poll several endpoints at once.
+    """
+    global _ROLES_CACHE
+    if not appwrite.admin_api_configured():
+        return {}
+    now = time.monotonic()
+    with _ROLES_CACHE_LOCK:
+        if not force_refresh and _ROLES_CACHE and (now - _ROLES_CACHE[0]) < _ROLES_CACHE_TTL_S:
+            return dict(_ROLES_CACHE[1])
+    roles: dict[str, str] = {}
+    for item in appwrite.list_all_users():
+        uid = appwrite.user_id_of(item)
+        if uid:
+            roles[uid] = 'admin' if appwrite.is_admin_user(item) else 'user'
+    with _ROLES_CACHE_LOCK:
+        _ROLES_CACHE = (now, dict(roles))
+    return roles
+
+
+def _safe_roles_map() -> dict[str, str]:
+    try:
+        return _appwrite_roles_map()
+    except appwrite.AppwriteError:
+        return {}
+
+
+def appwrite_role_for_user_id(user_id: str) -> str:
+    return _safe_roles_map().get(str(user_id or ''), 'user')
+
+
+def attach_appwrite_roles(rows: list[dict[str, Any]], *, id_key: str = 'id') -> list[dict[str, Any]]:
+    """Attach ``role`` to row dicts from Appwrite labels (never from SQLite)."""
+    roles = _safe_roles_map()
+    for row in rows:
+        row['role'] = roles.get(str(row.get(id_key) or ''), 'user')
+    return rows
+
+
+def count_appwrite_admins() -> int:
+    return sum(1 for role in _safe_roles_map().values() if role == 'admin')
 
 
 def _translate_appwrite_error(exc: appwrite.AppwriteError) -> AuthError:
@@ -198,10 +253,9 @@ def sync_appwrite_user(appwrite_user: dict[str, Any]) -> dict[str, Any]:
         username=appwrite.username_of(appwrite_user),
         display_name=appwrite.display_name_of(appwrite_user),
         email=email,
-        role=role,
         is_active=appwrite.is_active_user(appwrite_user),
     )
-    return db.public_user_dict(row)
+    return db.public_user_dict(row, role=role) or {}
 
 
 def _issue_session(
@@ -306,10 +360,17 @@ def can_access_job(user: dict[str, Any] | None, job_id: str) -> bool:
 def auth_status_payload(handler: Any) -> dict[str, Any]:
     db.init_db()
     user = get_current_user(handler)
+    needs_setup = False
+    if not user and appwrite.admin_api_configured():
+        try:
+            needs_setup = not appwrite.has_admin_user()
+        except appwrite.AppwriteError:
+            # Fail safe to normal Sign In rather than forcing the setup form.
+            needs_setup = False
     return {
         'ok': True,
         'authenticated': bool(user),
-        'needs_setup': db.count_admins() == 0,
+        'needs_setup': needs_setup,
         'signup_enabled': True,
         'auth_provider': 'appwrite',
         'configured': appwrite.configured(),
@@ -327,7 +388,11 @@ def setup_first_admin(data: dict[str, Any], handler: Any) -> tuple[dict[str, Any
     if not appwrite.admin_api_configured():
         raise AuthError(503, 'Appwrite server API key is required for admin setup. Set APPWRITE_API_KEY.')
     db.init_db()
-    if db.count_admins() > 0:
+    try:
+        already_has_admin = appwrite.has_admin_user()
+    except appwrite.AppwriteError as exc:
+        raise _translate_appwrite_error(exc) from exc
+    if already_has_admin:
         raise AuthError(403, 'Admin account has already been configured.')
     email = _validate_email(data.get('email') or data.get('username'))
     password = _validate_password(data.get('password'))
@@ -374,7 +439,7 @@ def register_user(data: dict[str, Any], handler: Any) -> tuple[dict[str, Any], s
         try:
             appwrite.update_labels(user['id'], labels)
             user['role'] = 'user'
-            db.update_user(user['id'], role='user')
+            _cache_clear()
         except appwrite.AppwriteError:
             pass
     db.log_audit(actor_user_id=user['id'], action='user_registered', target_type='user', target_id=user['id'], detail={'email': email})
@@ -461,8 +526,11 @@ def bootstrap_env_admin() -> bool:
     if not email_raw or not password or not appwrite.admin_api_configured():
         return False
     db.init_db()
-    if db.count_admins() > 0:
-        return False
+    try:
+        if appwrite.has_admin_user():
+            return False
+    except appwrite.AppwriteError as exc:
+        raise _translate_appwrite_error(exc) from exc
     email = _validate_email(email_raw)
     pw = _validate_password(password)
     try:
@@ -480,6 +548,7 @@ def bootstrap_env_admin() -> bool:
     except appwrite.AppwriteError as exc:
         raise _translate_appwrite_error(exc) from exc
     user = sync_appwrite_user(aw_user)
+    _cache_clear()
     db.log_audit(actor_user_id=user['id'], action='admin_env_bootstrap', target_type='user', target_id=user['id'])
     return True
 
@@ -507,6 +576,7 @@ def admin_create_user(actor: dict[str, Any], data: dict[str, Any]) -> dict[str, 
     except appwrite.AppwriteError as exc:
         raise _translate_appwrite_error(exc) from exc
     user = sync_appwrite_user(aw_user)
+    _cache_clear()
     db.log_audit(
         actor_user_id=actor['id'],
         action='admin_user_created',
@@ -566,8 +636,8 @@ def admin_update_user(actor: dict[str, Any], user_id: str, data: dict[str, Any])
         target_type='user',
         target_id=target['id'],
         detail={
-            'role': role if role is not None else target['role'],
-            'is_active': is_active if is_active is not None else bool(target['is_active']),
+            'role': 'admin' if appwrite.is_admin_user(aw_updated) else 'user',
+            'is_active': is_active if is_active is not None else appwrite.is_active_user(aw_updated),
             'password_reset': bool(password),
         },
     )

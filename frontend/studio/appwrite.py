@@ -272,6 +272,38 @@ def list_users(*, limit: int = 100, search: str = '', cursor: str = '') -> list[
     return list(data.get('users') or [])
 
 
+def list_all_users(*, page_size: int = 100) -> list[dict[str, Any]]:
+    """Fetch every Appwrite user (paginated)."""
+    out: list[dict[str, Any]] = []
+    cursor = ''
+    limit = min(max(int(page_size), 1), 100)
+    while True:
+        batch = list_users(limit=limit, cursor=cursor)
+        out.extend(batch)
+        if len(batch) < limit:
+            break
+        next_cursor = str(batch[-1].get('$id') or '') if batch else ''
+        if not next_cursor or next_cursor == cursor:
+            break
+        cursor = next_cursor
+    return out
+
+
+def has_admin_user() -> bool:
+    """True when at least one Appwrite user carries the admin label."""
+    cursor = ''
+    while True:
+        batch = list_users(limit=100, cursor=cursor)
+        if any(is_admin_user(u) for u in batch):
+            return True
+        if len(batch) < 100:
+            return False
+        next_cursor = str(batch[-1].get('$id') or '') if batch else ''
+        if not next_cursor or next_cursor == cursor:
+            return False
+        cursor = next_cursor
+
+
 def create_user(*, email: str, password: str, name: str = '', user_id: str | None = None) -> dict[str, Any]:
     payload = {
         'userId': user_id or unique_id(),

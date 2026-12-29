@@ -206,6 +206,7 @@ def dispatch(handler: Any, method: str, parsed: Any) -> bool:
             stats = db.get_admin_overview_stats(date_from=date_from, date_to=date_to)
             live_builds = builds._list_active_builds()
             stats['totals']['live_builds'] = len(live_builds)
+            stats['totals']['admin_count'] = auth.count_appwrite_admins()
             handler.send_json({
                 'ok': True,
                 'range': {'from': date_from, 'to': date_to},
@@ -252,7 +253,7 @@ def dispatch(handler: Any, method: str, parsed: Any) -> bool:
             uid_raw = (qs.get('user_id', [''])[0] or '').strip()
             uid = uid_raw or None
             limit = _parse_int((qs.get('limit', ['200'])[0] or ''), 200, minimum=1, maximum=500)
-            rows = db.list_active_auth_sessions(user_id=uid, limit=limit)
+            rows = auth.attach_appwrite_roles(db.list_active_auth_sessions(user_id=uid, limit=limit), id_key='user_id')
             handler.send_json({
                 'ok': True,
                 'sessions': rows,

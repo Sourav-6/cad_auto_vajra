@@ -196,7 +196,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             qs = urllib.parse.parse_qs(parsed.query)
             date_from = (qs.get('from', [''])[0] or '').strip() or None
             date_to = (qs.get('to', [''])[0] or '').strip() or None
-            self.send_json({'ok': True, 'users': db.get_admin_usage_summary(date_from=date_from, date_to=date_to)})
+            summary_rows = db.get_admin_usage_summary(date_from=date_from, date_to=date_to)
+            self.send_json({'ok': True, 'users': auth.attach_appwrite_roles(summary_rows)})
         elif re.fullmatch(r'/api/admin/usage/users/[A-Za-z0-9._-]{1,64}/sessions', path):
             if not self._auth_admin():
                 return
@@ -208,7 +209,11 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 self.send_json({'ok': False, 'error': 'User not found'}, 404)
                 return
             rows = db.list_working_sessions(user_id=uid, include_deleted=include_deleted, limit=500)
-            self.send_json({'ok': True, 'user': db.public_user_dict(target_user), 'sessions': rows})
+            self.send_json({
+                'ok': True,
+                'user': db.public_user_dict(target_user, role=auth.appwrite_role_for_user_id(uid)),
+                'sessions': rows,
+            })
         elif re.fullmatch(r'/api/admin/usage/sessions/[A-Za-z0-9._-]+/detail', path):
             if not self._auth_admin():
                 return
@@ -246,14 +251,15 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             self.send_json({
                 'ok': True,
                 'session': ws,
-                'user': db.public_user_dict(owner),
+                'user': db.public_user_dict(owner, role=auth.appwrite_role_for_user_id(owner['id']) if owner else 'user'),
                 'runs': runs,
                 'disk_details': disk_details,
             })
         elif path == '/api/admin/users':
             if not self._auth_admin():
                 return
-            self.send_json({'ok': True, 'users': [db.public_user_dict(u) for u in db.list_users()]})
+            local_users = auth.attach_appwrite_roles(db.list_users())
+            self.send_json({'ok': True, 'users': [db.public_user_dict(u, role=u['role']) for u in local_users]})
         elif path == '/api/status':
             if not self._auth_user():
                 return
