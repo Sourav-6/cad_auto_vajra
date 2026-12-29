@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SolidFlow Admin Console — Activity &amp; System Management</title>
+  <script>
+    (function() {
+      try {
+        var saved = localStorage.getItem('solidflow_theme');
+        if (saved === 'dark' || saved === 'light') {
+          document.documentElement.setAttribute('data-theme', saved);
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./css/tokens.css?v=20261228d">
+  <link rel="stylesheet" href="./css/buttons.css?v=20261228d">
+  <link rel="stylesheet" href="./css/admin.css?v=20261228d">
+</head>
+<body class="admin-body">
+  <div class="adm-shell">
+    <!-- Persistent Left Sidebar -->
+    <aside class="adm-sidebar" aria-label="Admin Console navigation">
+      <div class="adm-brand">
+        <div class="adm-brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z"/>
+            <path d="M3 7l9 5 9-5"/>
+            <path d="M12 22V12"/>
+          </svg>
+        </div>
+        <div class="adm-brand-text">
+          <strong>SolidFlow Admin</strong>
+          <span>Management Console</span>
+        </div>
+      </div>
+
+      <nav class="adm-nav" id="admNav">
+        <button type="button" class="adm-nav-item is-active" data-view="overview">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/>
+            <rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>
+          </svg>
+          <span>Overview</span>
+        </button>
+        <button type="button" class="adm-nav-item" data-view="live">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+          </svg>
+          <span>Live Monitor</span>
+          <span class="adm-nav-badge" id="admLiveBadge" hidden>0</span>
+        </button>
+        <button type="button" class="adm-nav-item" data-view="users">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+            <circle cx="9" cy="7" r="4"/>
+            <path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+          </svg>
+          <span>Users &amp; Activity</span>
+        </button>
+        <button type="button" class="adm-nav-item" data-view="sessions">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <polyline points="14 2 14 8 20 8"/>
+            <line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/>
+          </svg>
+          <span>All Sessions</span>
+          <span class="adm-nav-badge is-warn" id="admReviewBadge" hidden>0</span>
+        </button>
+        <button type="button" class="adm-nav-item" data-view="tokens">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="12" y1="1" x2="12" y2="23"/>
+            <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>
+          </svg>
+          <span>Token Analytics</span>
+        </button>
+        <button type="button" class="adm-nav-item" data-view="audit">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          </svg>
+          <span>Audit &amp; System</span>
+        </button>
+      </nav>
+
+      <div class="adm-sidebar-foot">
+        <a href="/?stay=workbench" class="btn btn-sm adm-foot-link" title="Open the 2D/3D CAD build workbench">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+            <polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>
+          </svg>
+          <span>Open Workbench</span>
+        </a>
+        <div class="adm-admin-card" id="admCurrentUser">
+          <div class="adm-avatar" id="admAvatarInitials">A</div>
+          <div class="adm-admin-meta">
+            <strong id="admAdminName">Admin</strong>
+            <span id="admAdminSub">Loading...</span>
+          </div>
+        </div>
+        <div class="adm-foot-actions">
+          <button type="button" class="btn btn-sm btn-ghost" id="admThemeBtn" title="Toggle theme">Dark</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="admLogoutBtn" title="Sign out">Sign out</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Content Column -->
+    <div class="adm-main-col">
+      <header class="adm-topbar">
+        <div class="adm-topbar-left">
+          <h1 id="admPageTitle">Overview</h1>
+          <p id="admPageSubtitle">Real-time user activity, builds, and token consumption</p>
+        </div>
+        <div class="adm-topbar-right">
+          <div class="adm-range-pills" id="admRangePills" role="group" aria-label="Date range">
+            <button type="button" class="adm-pill" data-days="today">Today</button>
+            <button type="button" class="adm-pill is-active" data-days="7">7d</button>
+            <button type="button" class="adm-pill" data-days="30">30d</button>
+            <button type="button" class="adm-pill" data-days="all">All</button>
+            <button type="button" class="adm-pill" data-days="custom">Custom</button>
+          </div>
+          <div class="adm-custom-range" id="admCustomRange" hidden>
+            <input type="date" id="admDateFrom" aria-label="From date">
+            <span>to</span>
+            <input type="date" id="admDateTo" aria-label="To date">
+          </div>
+          <button type="button" class="btn btn-sm" id="admAutoRefreshBtn" aria-pressed="false" title="Toggle 10-second live refresh">
+            <span class="adm-pulse-dot" id="admAutoDot"></span>
+            <span id="admAutoLabel">Auto: Off</span>
+          </button>
+          <button type="button" class="btn btn-sm btn-primary" id="admRefreshBtn">Refresh</button>
+        </div>
+      </header>
+
+      <div class="adm-banner" id="admBanner" hidden></div>
+
+      <main class="adm-content">
+        <!-- View 1: Overview -->
+        <section class="adm-view" id="view-overview">
+          <div class="adm-kpi-grid" id="ovKpiGrid">
+            <article class="adm-kpi-card">
+              <span>Active Users</span>
+              <strong id="ovKpiActiveUsers">0</strong>
+              <small id="ovKpiUsersSub">0 total accounts</small>
+            </article>
+            <article class="adm-kpi-card is-accent">
+              <span>Running Builds</span>
+              <strong id="ovKpiLiveBuilds">0</strong>
+              <small id="ovKpiLoginsSub">0 active logins</small>
+            </article>
+            <article class="adm-kpi-card is-warn">
+              <span>Needs Review</span>
+              <strong id="ovKpiReview">0</strong>
+              <small>Awaiting clarification / review</small>
+            </article>
+            <article class="adm-kpi-card is-ok">
+              <span>Completed Tasks</span>
+              <strong id="ovKpiCompleted">0</strong>
+              <small id="ovKpiTotalSessionsSub">0 total sessions</small>
+            </article>
+            <article class="adm-kpi-card is-err">
+              <span>Failed / Timed Out</span>
+              <strong id="ovKpiFailed">0</strong>
+              <small id="ovKpiStoppedSub">0 stopped</small>
+            </article>
+            <article class="adm-kpi-card is-velvet">
+              <span>Total Tokens</span>
+              <strong id="ovKpiTokens">0</strong>
+              <small id="ovKpiRunsSub">0 metered runs</small>
+            </article>
+          </div>
+
+          <div class="adm-token-split" id="ovTokenSplit"></div>
+
+          <div class="adm-card">
+            <div class="adm-card-head">
+              <h2>System &amp; Kernel Health</h2>
+              <span class="adm-muted" id="ovHealthUpdated">—</span>
+            </div>
+            <div class="adm-health-strip" id="ovHealthStrip"></div>
+          </div>
+
+          <div class="adm-grid-2">
+            <div class="adm-card">
+              <div class="adm-card-head">
+                <h2>Daily Token Consumption</h2>
+                <span class="adm-muted">UTC · selected period</span>
+              </div>
+              <div class="adm-chart-box" id="ovDailyChart"></div>
+            </div>
+            <div class="adm-card">
+              <div class="adm-card-head">
+                <h2>Tokens by Model</h2>
+                <span class="adm-muted">Top models</span>
+              </div>
+              <div class="adm-bars-box" id="ovModelBars"></div>
+            </div>
+          </div>
+
+          <div class="adm-grid-2">
+            <div class="adm-card">
+              <div class="adm-card-head">
+                <h2>Top Users by Tokens</h2>
+                <button type="button" class="btn btn-sm btn-ghost" data-goto="users">View all users</button>
+              </div>
+              <div class="adm-bars-box" id="ovTopUsers"></div>
+            </div>
+            <div class="adm-card">
+              <div class="adm-card-head">
+                <h2>Live Activity Feed</h2>
+                <span class="adm-muted" id="ovFeedCount">0 events</span>
+              </div>
+              <div class="adm-feed" id="ovActivityFeed"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- View 2: Live Monitor -->
+        <section class="adm-view" id="view-live" hidden>
+          <div class="adm-card">
+            <div class="adm-card-head">
+              <div>
+                <h2>Running CAD Builds</h2>
+                <p class="adm-muted">Active in-memory builds currently executing across all users</p>
+              </div>
+              <span class="adm-chip" id="liveBuildCountChip">0 active</span>
+            </div>
+            <div class="adm-table-wrap">
+              <table class="adm-table">
+                <thead>
+                  <tr>
+                    <th>User</th><th>Session</th><th>Engine / Kernel</th><th>Model</th>
+                    <th>Started</th><th class="num">Elapsed</th><th>Build ID</th><th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="liveBuildsBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="adm-card">
+            <div class="adm-card-head">
+              <div>
+                <h2>Active Login Sessions</h2>
+                <p class="adm-muted">Currently valid browser authentication sessions stored in SQLite</p>
+              </div>
+              <span class="adm-chip" id="liveLoginCountChip">0 active</span>
+            </div>
+            <div class="adm-table-wrap">
+              <table class="adm-table">
+                <thead>
+                  <tr>
+                    <th>User</th><th>Role</th><th>IP Address</th><th>Browser / Agent</th>
+                    <th>Signed In</th><th>Last Seen</th><th>Expires</th><th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="liveLoginsBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- View 3: Users & Activity (Master-Detail) -->
+        <section class="adm-view" id="view-users" hidden>
+          <div class="adm-toolbar">
+            <input type="search" id="usrSearch" class="adm-input adm-search-wide" placeholder="Search username, display name, or email...">
+            <select id="usrRoleFilter" class="adm-input" aria-label="Filter role">
+              <option value="all">All Roles</option>
+              <option value="user">Users</option>
+              <option value="admin">Admins</option>
+            </select>
+            <select id="usrStatusFilter" class="adm-input" aria-label="Filter account status">
+              <option value="all">All Status</option>
+              <option value="active">Active</option>
+              <option value="disabled">Disabled</option>
+            </select>
+            <select id="usrSort" class="adm-input" aria-label="Sort users">
+              <option value="tokens">Sort: Tokens</option>
+              <option value="completed">Sort: Completed</option>
+              <option value="sessions">Sort: Sessions</option>
+              <option value="recent">Sort: Last Login</option>
+              <option value="username">Sort: Username</option>
+            </select>
+            <button type="button" class="btn btn-sm btn-primary adm-ml-auto" id="btnOpenCreateUser">+ Create User</button>
+          </div>
+
+          <div class="adm-master-detail">
+            <aside class="adm-user-rail" aria-label="Users directory">
+              <div class="adm-rail-list" id="usrList"></div>
+            </aside>
+            <section class="adm-detail-card" id="usrDetailPane">
+              <div class="adm-empty-state" id="usrEmptyState">Select a user from the directory to review their activity, completed tasks, tokens, and sessions.</div>
+              <div id="usrSelectedView" hidden>
+                <div class="adm-user-head" id="usrSelectedHead"></div>
+                <div class="adm-kpi-grid adm-kpi-4">
+                  <div class="adm-kpi-card is-ok"><span>Completed Tasks</span><strong id="usrKpiCompleted">0</strong></div>
+                  <div class="adm-kpi-card"><span>Total Sessions</span><strong id="usrKpiSessions">0</strong></div>
+                  <div class="adm-kpi-card"><span>Metered Runs</span><strong id="usrKpiRuns">0</strong></div>
+                  <div class="adm-kpi-card is-velvet"><span>Total Tokens</span><strong id="usrKpiTokens">0</strong></div>
+                </div>
+                <div class="adm-token-split" id="usrTokenChips"></div>
+
+                <div class="adm-subhead">
+                  <h3>Working Sessions</h3>
+                  <div class="adm-toolbar-inline">
+                    <div class="adm-filter-pills" id="usrSessionPills">
+                      <button type="button" class="adm-pill is-active" data-filter="all">All</button>
+                      <button type="button" class="adm-pill" data-filter="completed">Completed</button>
+                      <button type="button" class="adm-pill" data-filter="running">Running</button>
+                      <button type="button" class="adm-pill" data-filter="review_required">Review</button>
+                      <button type="button" class="adm-pill" data-filter="failed">Failed</button>
+                      <button type="button" class="adm-pill" data-filter="deleted">Deleted</button>
+                    </div>
+                    <input type="search" id="usrSessionSearch" class="adm-input" placeholder="Filter sessions...">
+                  </div>
+                </div>
+                <div class="adm-table-wrap">
+                  <table class="adm-table">
+                    <thead>
+                      <tr>
+                        <th>Session</th><th>Engine / Kernel</th><th>Model</th><th>Status</th>
+                        <th class="num">Runs</th><th class="num">Tokens</th><th>Updated</th><th></th>
+                      </tr>
+                    </thead>
+                    <tbody id="usrSessionsBody"></tbody>
+                  </table>
+                </div>
+
+                <div class="adm-subhead" style="margin-top:16px;">
+                  <h3>Recent Account Events</h3>
+                </div>
+                <div class="adm-feed adm-feed-compact" id="usrAuditList"></div>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <!-- View 4: All Sessions -->
+        <section class="adm-view" id="view-sessions" hidden>
+          <div class="adm-toolbar">
+            <div class="adm-filter-pills" id="allSessPills">
+              <button type="button" class="adm-pill is-active" data-status="all">All</button>
+              <button type="button" class="adm-pill" data-status="running">Running</button>
+              <button type="button" class="adm-pill" data-status="review_required">Needs Review</button>
+              <button type="button" class="adm-pill" data-status="completed">Completed</button>
+              <button type="button" class="adm-pill" data-status="failed">Failed</button>
+              <button type="button" class="adm-pill" data-status="stopped">Stopped</button>
+              <button type="button" class="adm-pill" data-status="deleted">Deleted</button>
+            </div>
+            <input type="search" id="allSessSearch" class="adm-input" placeholder="Search session, job id, model, user...">
+            <select id="allSessEngine" class="adm-input" aria-label="Filter engine">
+              <option value="">All Engines</option>
+              <option value="blueprint">Blueprint</option>
+              <option value="codex">Codex</option>
+              <option value="api">API</option>
+            </select>
+            <select id="allSessKernel" class="adm-input" aria-label="Filter kernel">
+              <option value="">All Kernels</option>
+              <option value="solidcraft">SolidCraft</option>
+              <option value="solidworks">SolidWorks</option>
+            </select>
+            <button type="button" class="btn btn-sm adm-ml-auto" id="btnExportSessionsCsv">Export CSV</button>
+          </div>
+
+          <div class="adm-card">
+            <div class="adm-table-wrap">
+              <table class="adm-table">
+                <thead>
+                  <tr>
+                    <th>Session</th><th>Owner</th><th>Engine / Kernel</th><th>Model</th><th>Status</th>
+                    <th class="num">Runs</th><th class="num">Tokens</th><th>Updated</th><th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="allSessBody"></tbody>
+              </table>
+            </div>
+            <div class="adm-pager" id="allSessPager"></div>
+          </div>
+        </section>
+
+        <!-- View 5: Token Analytics -->
+        <section class="adm-view" id="view-tokens" hidden>
+          <div class="adm-grid-2">
+            <div class="adm-card">
+              <div class="adm-card-head"><h2>Breakdown by User</h2></div>
+              <div class="adm-bars-box" id="tokByUser"></div>
+            </div>
+            <div class="adm-card">
+              <div class="adm-card-head"><h2>Breakdown by Engine &amp; Kernel</h2></div>
+              <div class="adm-bars-box" id="tokByEngine"></div>
+            </div>
+          </div>
+
+          <div class="adm-card">
+            <div class="adm-card-head">
+              <h2>Token Usage Ledger</h2>
+              <div class="adm-toolbar-inline">
+                <input type="text" id="tokModelFilter" class="adm-input" placeholder="Model filter...">
+                <select id="tokEngineFilter" class="adm-input" aria-label="Filter engine">
+                  <option value="">All Engines</option>
+                  <option value="blueprint">Blueprint</option>
+                  <option value="codex">Codex</option>
+                  <option value="api">API</option>
+                </select>
+                <select id="tokTypeFilter" class="adm-input" aria-label="Filter event type">
+                  <option value="">All Types</option>
+                  <option value="build">build</option>
+                  <option value="resume">resume</option>
+                  <option value="clarify">clarify</option>
+                </select>
+                <button type="button" class="btn btn-sm" id="btnApplyTokFilters">Filter</button>
+                <button type="button" class="btn btn-sm" id="btnExportUsageCsv">Export CSV</button>
+              </div>
+            </div>
+            <div class="adm-table-wrap">
+              <table class="adm-table">
+                <thead>
+                  <tr>
+                    <th>Time</th><th>User</th><th>Session</th><th>Type</th><th>Engine / Kernel</th><th>Model</th>
+                    <th>Status</th><th class="num">Duration</th><th class="num">Input</th><th class="num">Cached</th>
+                    <th class="num">Output</th><th class="num">Reason</th><th class="num">Total</th>
+                  </tr>
+                </thead>
+                <tbody id="tokLedgerBody"></tbody>
+              </table>
+            </div>
+            <div class="adm-pager" id="tokLedgerPager"></div>
+          </div>
+        </section>
+
+        <!-- View 6: Audit & System -->
+        <section class="adm-view" id="view-audit" hidden>
+          <div class="adm-card">
+            <div class="adm-card-head">
+              <h2>System Info &amp; Storage</h2>
+              <span class="adm-muted">Read-only runtime diagnostics</span>
+            </div>
+            <div class="adm-sys-grid" id="sysInfoGrid"></div>
+          </div>
+
+          <div class="adm-card">
+            <div class="adm-card-head">
+              <h2>Audit Log</h2>
+              <div class="adm-toolbar-inline">
+                <input type="search" id="auditSearch" class="adm-input" placeholder="Search action, target, user...">
+                <button type="button" class="btn btn-sm" id="btnApplyAuditFilter">Search</button>
+              </div>
+            </div>
+            <div class="adm-table-wrap">
+              <table class="adm-table">
+                <thead>
+                  <tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Detail</th></tr>
+                </thead>
+                <tbody id="auditBody"></tbody>
+              </table>
+            </div>
+            <div class="adm-pager" id="auditPager"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Slide-over Session Detail Drawer -->
+  <div class="adm-drawer-backdrop" id="sessionDrawerBackdrop" hidden>
+    <aside class="adm-drawer" role="dialog" aria-modal="true" aria-label="Session Details">
+      <div class="adm-drawer-head">
+        <div>
+          <h3 id="drawerTitle">Session Details</h3>
+          <p class="adm-muted" id="drawerSubtitle"></p>
+        </div>
+        <button type="button" class="btn btn-sm" id="drawerCloseBtn">Close</button>
+      </div>
+      <div class="adm-drawer-body" id="drawerBody"></div>
+    </aside>
+  </div>
+
+  <!-- Create / Edit User Modal -->
+  <div class="adm-modal-backdrop" id="userModalBackdrop" hidden>
+    <div class="adm-modal" role="dialog" aria-modal="true" aria-labelledby="userModalTitle">
+      <div class="adm-drawer-head">
+        <h3 id="userModalTitle">Create User</h3>
+        <button type="button" class="btn btn-sm" id="userModalCloseBtn">Close</button>
+      </div>
+      <form id="userModalForm" class="adm-form">
+        <input type="hidden" id="umUserId">
+        <label class="adm-field" id="umUsernameWrap">
+          <span>Username</span>
+          <input type="text" id="umUsername" class="adm-input" minlength="3" maxlength="40" placeholder="Enter username">
+        </label>
+        <label class="adm-field">
+          <span>Display Name</span>
+          <input type="text" id="umDisplayName" class="adm-input" maxlength="80" placeholder="Optional full name">
+        </label>
+        <label class="adm-field">
+          <span>Email</span>
+          <input type="email" id="umEmail" class="adm-input" maxlength="160" placeholder="Optional email">
+        </label>
+        <label class="adm-field" id="umRoleWrap">
+          <span>Role</span>
+          <select id="umRole" class="adm-input">
+            <option value="user">user</option>
+            <option value="admin">admin</option>
+          </select>
+        </label>
+        <label class="adm-field" id="umPasswordWrap">
+          <span id="umPasswordLabel">Password (min 8 characters)</span>
+          <input type="password" id="umPassword" class="adm-input" minlength="8" maxlength="256" placeholder="Minimum 8 characters">
+        </label>
+        <div class="adm-form-err" id="umError" hidden></div>
+        <div class="adm-form-actions">
+          <button type="button" class="btn btn-sm" id="userModalCancelBtn">Cancel</button>
+          <button type="submit" class="btn btn-sm btn-primary" id="userModalSubmitBtn">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="./js/admin.js?v=20261228d"></script>
+</body>
+</html>

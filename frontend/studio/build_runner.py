@@ -190,7 +190,7 @@ def execute_raw_code(req):
         return {'ok': False, 'error': str(e)}
 
 
-def run_direct_build(req):
+def run_direct_build(req, user=None):
     """Handle synchronous POST /api/build requests across api, codex, and local engines."""
     output_dir = sessions._output_dir()
     workspace_dir = sessions._workspace_dir()
@@ -231,7 +231,14 @@ def run_direct_build(req):
 
     try:
         t0 = time.time()
-        tracker = history.BuildHistoryTracker(engine=engine, model=model, kernel=kernel, prompt=prompt)
+        tracker = history.BuildHistoryTracker(
+            engine=engine,
+            model=model,
+            kernel=kernel,
+            prompt=prompt,
+            user_id=user['id'] if user else None,
+            session_name=session_name,
+        )
         if engine == 'api' and config.api_agent_bridge:
             api_status = config.api_agent_bridge.get_api_status()
             if not (api_status.get('available') or api_status.get('configured')):
@@ -520,6 +527,7 @@ def run_stream_build(
     build_id,
     cancel_event,
     emit,
+    user=None,
 ):
     output_dir = sessions._output_dir()
     workspace_dir = sessions._workspace_dir()
@@ -530,6 +538,9 @@ def run_stream_build(
         kernel=kernel,
         prompt=prompt,
         resumed=bool(resume_job),
+        user_id=user['id'] if user else None,
+        run_id=build_id,
+        session_name=session_name,
     )
     emit_raw = emit
 
@@ -608,6 +619,7 @@ def run_stream_build(
             job_dir = prep['job_dir']
             sc_path, step_path = prep['sc_path'], prep['step_path']
             builds._set_build_job(build_id, job_dir.name)
+            builds._update_build_meta(build_id, session_name=session_name or job_dir.name, engine=engine, kernel=kernel, model=model)
             sessions._write_session_meta(job_dir, engine=engine, backend=kernel, status='running', prompt=prompt)
             tracker.set_job_dir(job_dir)
             emit('started', {'build_id': build_id, 'engine': engine, 'backend': kernel, 'job_id': job_dir.name, 'resumed': bool(prep['resume_job_dir'])})
@@ -788,6 +800,7 @@ def run_stream_build(
             if cand_jd.is_dir() and cand_jd.parent == sessions._jobs_dir().resolve():
                 job_dir = cand_jd
                 builds._set_build_job(build_id, job_dir.name)
+                builds._update_build_meta(build_id, session_name=session_name or job_dir.name, engine=engine, kernel=kernel, model=model)
 
     def _safe_cp_path(raw_p):
         if not raw_p:

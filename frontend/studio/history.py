@@ -1337,12 +1337,15 @@ def record_user_clarification(payload: dict) -> tuple[int, dict]:
 class BuildHistoryTracker:
     """Tracks one build attempt cleanly and writes lifecycle/measurement/checkpoint events per job."""
 
-    def __init__(self, *, engine='', model='', kernel='', prompt='', resumed=False):
+    def __init__(self, *, engine='', model='', kernel='', prompt='', resumed=False, user_id=None, run_id='', session_name=''):
         self.engine = str(engine or '').strip().lower()
         self.model = str(model or '').strip()
         self.kernel = str(kernel or '').strip().lower()
         self.prompt = str(prompt or '').strip()
         self.resumed = bool(resumed)
+        self.user_id = int(user_id) if user_id is not None else None
+        self.run_id = str(run_id or '').strip() or f'run_{uuid.uuid4().hex[:12]}'
+        self.session_name = str(session_name or '').strip()[:80]
         self.started_at = time.time()
         self.job_dir: Path | None = None
         self.started_logged = False
@@ -1354,6 +1357,14 @@ class BuildHistoryTracker:
         self._seen_stages: set[tuple] = set()
         self._last_cp_sig = None
         self._last_val_sig = None
+
+    def _effective_session_name(self, job_dir: Path) -> str:
+        if self.session_name:
+            return self.session_name
+        meta = sessions._read_json_file(job_dir / 'session.json') or {}
+        cp = sessions._read_json_file(job_dir / 'checkpoint.json') or {}
+        ev = sessions._read_json_file(job_dir / 'evidence.json') or {}
+        return sessions._session_title(job_dir, cp, ev, meta)[:80]
 
     def set_job_dir(self, job_dir: str | Path | None) -> None:
         if job_dir is None:
@@ -1373,6 +1384,19 @@ class BuildHistoryTracker:
                 summary=self.prompt[:2000] if self.prompt else '',
                 status='running',
             )
+            try:
+                from . import db as _db_mod
+                _db_mod.upsert_working_session(
+                    job_id=resolved.name,
+                    user_id=self.user_id,
+                    session_name=self._effective_session_name(resolved),
+                    engine=self.engine,
+                    kernel=self.kernel,
+                    last_model=self.model,
+                    status='running',
+                )
+            except Exception:
+                pass
 
     def observe_event(self, event_type: str, data: dict) -> None:
         if not isinstance(data, dict):
@@ -1584,3 +1608,20 @@ class BuildHistoryTracker:
             usage=usage,
             duration_s=elapsed,
         )
+        try:
+            from . import db as _db_mod
+            _db_mod.record_token_usage(
+                idempotency_key=f'{self.run_id}:{self.job_dir.name}',
+                job_id=self.job_dir.name,
+                user_id=self.user_id,
+                session_name=self._effective_session_name(self.job_dir),
+                engine=self.engine,
+                kernel=self.kernel,
+                model=(usage or {}).get('model') or self.model,
+                event_type='resume' if self.resumed else 'build',
+                usage=usage,
+                duration_s=elapsed,
+                status=end_status,
+            )
+        except Exception:
+            pass

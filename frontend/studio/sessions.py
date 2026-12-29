@@ -266,7 +266,7 @@ def _session_slug(name):
     return re.sub(r'[^a-zA-Z0-9_-]', '_', str(name or 'session').lower()).strip('_')[:48] or 'session'
 
 
-def _create_session(name, engine='', jobs_root=None, backend=''):
+def _create_session(name, engine='', jobs_root=None, backend='', user_id=None):
     """Create a real job folder immediately so + New can show a tab."""
     clean = re.sub(r'\s+', ' ', str(name or '')).strip()[:80] or 'Untitled session'
     engine_name = str(engine or '').strip().lower()
@@ -284,6 +284,19 @@ def _create_session(name, engine='', jobs_root=None, backend=''):
         engine=engine_name or None,
         backend=kernel_name,
     )
+    if user_id is not None:
+        try:
+            from . import db as _db_mod
+            _db_mod.upsert_working_session(
+                job_id=job_dir.name,
+                user_id=int(user_id),
+                session_name=clean,
+                engine=engine_name,
+                kernel=kernel_name,
+                status='new',
+            )
+        except Exception:
+            pass
     return _session_summary(job_dir)
 
 
@@ -662,14 +675,32 @@ def _session_summary(job_dir, active_ids=frozenset()):
     }
 
 
-def _scan_sessions(limit=50, jobs_root=None, active_ids=None):
-    """Return build sessions newest first, one per output/jobs/<job_id> folder."""
+def _scan_sessions(limit=50, jobs_root=None, active_ids=None, user_id=None, is_admin=True):
+    """Return build sessions newest first, one per output/jobs/<job_id> folder.
+
+    When user_id is provided and is_admin is False, returns only active sessions
+    owned by that user in SQLite (leaving legacy pre-auth folders admin-only).
+    """
     root = Path(jobs_root) if jobs_root is not None else _jobs_dir()
     if active_ids is None:
         active_ids = builds._active_job_ids()
     sessions = []
     if not root.is_dir():
         return sessions
+
+    ws_by_job = {}
+    if user_id is not None or is_admin:
+        try:
+            from . import db as _db_mod
+            if jobs_root is None:
+                for row in _db_mod.list_working_sessions(
+                    user_id=None if is_admin else int(user_id),
+                    include_deleted=False,
+                    limit=500,
+                ):
+                    ws_by_job[row['job_id']] = row
+        except Exception:
+            ws_by_job = {}
 
     def _mtime(path):
         try:
@@ -679,9 +710,21 @@ def _scan_sessions(limit=50, jobs_root=None, active_ids=None):
 
     job_dirs = [d for d in root.iterdir() if d.is_dir() and not d.is_symlink()]
     job_dirs.sort(key=_mtime, reverse=True)
-    for job_dir in job_dirs[:max(0, int(limit))]:
+    lim = max(0, int(limit))
+    for job_dir in job_dirs:
+        if len(sessions) >= lim:
+            break
+        ws_row = ws_by_job.get(job_dir.name)
+        if user_id is not None and not is_admin:
+            if not ws_row or ws_row.get('user_id') != int(user_id):
+                continue
         try:
-            sessions.append(_session_summary(job_dir, active_ids))
+            item = _session_summary(job_dir, active_ids)
+            if ws_row:
+                item['total_tokens'] = int(ws_row.get('total_tokens') or 0)
+                item['run_count'] = int(ws_row.get('run_count') or 0)
+                item['owner_username'] = ws_row.get('username') or ''
+            sessions.append(item)
         except OSError:
             continue
     return sessions
@@ -716,6 +759,12 @@ def _delete_session(job_id, jobs_root=None):
         shutil.rmtree(target)
     except OSError as exc:
         return {'ok': False, 'error': str(exc)}
+    if jobs_root is None:
+        try:
+            from . import db as _db_mod
+            _db_mod.soft_delete_working_session(job_id)
+        except Exception:
+            pass
     return {'ok': True, 'job_id': job_id, 'removed_files': removed_files}
 
 
@@ -771,6 +820,12 @@ def approve_session(job_id):
         } or None,
     )
     summary['interaction_count'] = len(_history_mod.load_interactions(target))
+    try:
+        from . import db as _db_mod
+        if _db_mod.get_working_session(job_id):
+            _db_mod.upsert_working_session(job_id=job_id, status='completed')
+    except Exception:
+        pass
     return 200, {'ok': True, 'job_id': job_id, 'status': 'completed', 'session': summary}
 
 
