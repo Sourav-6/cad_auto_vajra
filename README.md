@@ -35,6 +35,8 @@ Authentication is delegated to **Appwrite Auth** (`frontend/studio/appwrite.py`,
 
 Configure `.env` with `APPWRITE_ENDPOINT`, `APPWRITE_PROJECT_ID`, and `APPWRITE_API_KEY` (server key used for admin setup and user management). The admin role is granted via the `APPWRITE_ADMIN_LABEL` label (default `admin`) on the Appwrite user.
 
+If sign-in reports `TLS certificate verification failed` / `CERTIFICATE_VERIFY_FAILED`, the host's certificate chain is not trusted by the local OS CA store. Install the issuing CA in the system trust store, or set `APPWRITE_CA_FILE` to a PEM bundle containing that CA (system roots remain trusted). `APPWRITE_TLS_INSECURE=1` disables verification and is only for local troubleshooting.
+
 - **First-time admin setup:** Open the studio and create the first admin on the setup screen (or set `CAD_STUDIO_ADMIN_EMAIL` + `CAD_STUDIO_ADMIN_PASSWORD`, or run `python -m frontend.studio.auth_cli create-admin <email>`).
 - **User signup & sign-in:** Email/password accounts are created and verified by Appwrite from the Sign Up / Sign In tabs. Self-signup can never assign the admin label.
 - **Legacy migration:** On startup, existing v1 SQLite databases are upgraded to schema v2 (Appwrite string IDs). Previous local accounts are preserved as inactive `legacy-<id>` rows with their token history; signing in to Appwrite with the same email re-links that history to the Appwrite user automatically.

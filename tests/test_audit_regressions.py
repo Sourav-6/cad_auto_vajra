@@ -121,6 +121,27 @@ class PhaseCBackendAndEvidenceRegressions(unittest.TestCase):
             finally:
                 os.environ.pop('CAD_TEST_BOM_KEY', None)
 
+    def test_dotenv_loader_strips_unquoted_inline_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            env_file = Path(td) / '.env'
+            env_file.write_text(
+                'CAD_TEST_PROJECT= 6b323af000237fd228ac   # comment\n'
+                'CAD_TEST_SECRET=abc#def   # trailing comment\n'
+                'CAD_TEST_QUOTED="has # inside"  # trailing comment\n',
+                encoding='utf-8',
+            )
+            keys = ('CAD_TEST_PROJECT', 'CAD_TEST_SECRET', 'CAD_TEST_QUOTED')
+            for key in keys:
+                os.environ.pop(key, None)
+            try:
+                self.assertTrue(config._load_dotenv_file(env_file))
+                self.assertEqual(os.environ.get('CAD_TEST_PROJECT'), '6b323af000237fd228ac')
+                self.assertEqual(os.environ.get('CAD_TEST_SECRET'), 'abc#def')
+                self.assertEqual(os.environ.get('CAD_TEST_QUOTED'), 'has # inside')
+            finally:
+                for key in keys:
+                    os.environ.pop(key, None)
+
     def test_agent_api_prefix_bool_and_llm_override_no_nameerror(self) -> None:
         fake_handler = mock.MagicMock()
         fake_handler.headers = {'X-LLM-Base-URL': 'https://api.openai.com/v1', 'X-LLM-Model': 'm1'}

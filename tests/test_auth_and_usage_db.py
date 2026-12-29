@@ -6,6 +6,7 @@ import http.cookiejar
 import json
 import os
 import sqlite3
+import ssl
 import sys
 import tempfile
 import threading
@@ -637,6 +638,102 @@ class AuthAndUsageDbTests(unittest.TestCase):
         self.assertEqual(ws['total_tokens'], 9876)
         self.assertEqual(db.get_admin_usage_summary(db_path=legacy_path)[0]['total_tokens'], 9876)
         db.reset_db_cache()
+
+
+class AppwriteTlsTests(unittest.TestCase):
+    """TLS trust configuration and actionable certificate-error reporting."""
+
+    # Public cross-signed intermediate (Certainly Intermediate R1 -> Starfield Root G2)
+    # representing a CA that may be missing from an OS trust store.
+    EXTRA_CA_PEM = """-----BEGIN CERTIFICATE-----
+MIIEoDCCA4igAwIBAgIIEYMc3ky1c+UwDQYJKoZIhvcNAQELBQAwgY8xCzAJBgNV
+BAYTAlVTMRAwDgYDVQQIEwdBcml6b25hMRMwEQYDVQQHEwpTY290dHNkYWxlMSUw
+IwYDVQQKExxTdGFyZmllbGQgVGVjaG5vbG9naWVzLCBJbmMuMTIwMAYDVQQDEylT
+dGFyZmllbGQgUm9vdCBDZXJ0aWZpY2F0ZSBBdXRob3JpdHkgLSBHMjAeFw0yMjA2
+MjIwMDAwMDBaFw0zMjA2MjEyMzU5NTlaMEUxCzAJBgNVBAYTAlVTMRIwEAYDVQQK
+EwlDZXJ0YWlubHkxIjAgBgNVBAMTGUNlcnRhaW5seSBJbnRlcm1lZGlhdGUgUjEw
+ggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQCW0khmsa1kAMrw6Q6kPsiZ
+6LfWXQcpcDnu1+Ql7+FYYyBKT3zFSsjx+ZTI2yRG2sFOwbBMchtQf5MGUoQfNznR
+ANlqUNXdWlMrkso93JburzqBEoNGy8utK0TNnepMbb1yc4YuXk/nMRZaBPA2Lh8u
+twUG3vMvNQHsliV48CQ+4CJutM34rvI9AfJeI2CkcxBUlCyYatGcA12nvCr7dGdy
+EKeG5G4XyBak48571FtQqNqkSkCQlqmv93LVoOHqzEQKcJWw8zPxZc0dnORZVmgL
+l3Ws/QltCsIf6OTyQOfGHi81ehr6P4j1KQ56MfgWcqBqdeIANxVcb0ZVVb3SiEhT
+AgMBAAGjggFHMIIBQzASBgNVHRMBAf8ECDAGAQH/AgEAMA4GA1UdDwEB/wQEAwIB
+hjAdBgNVHSUEFjAUBggrBgEFBQcDAQYIKwYBBQUHAwIwHQYDVR0OBBYEFL2Xnd+h
+2BslmeMMBAaJZBLXZSTHMB8GA1UdIwQYMBaAFHwMMh+n2TB/xH1oo2Kooc6rB1sn
+MF4GCCsGAQUFBwEBBFIwUDBOBggrBgEFBQcwAoZCaHR0cDovL2NlcnRpZmljYXRl
+cy5zdGFyZmllbGR0ZWNoLmNvbS9yZXBvc2l0b3J5L3Nmcm9vdC1nMi5jcnQuY2Vy
+MDsGA1UdHwQ0MDIwMKAuoCyGKmh0dHA6Ly9jcmwuc3RhcmZpZWxkdGVjaC5jb20v
+c2Zyb290LWcyLmNybDAhBgNVHSAEGjAYMAgGBmeBDAECATAMBgorBgEEAYOGGQEB
+MA0GCSqGSIb3DQEBCwUAA4IBAQBosoh/lcTPBVC36SxIqjmdnuKwHs4SUDa/o5+y
+AJ22DaZDIFMJS+LLhslCVPAO9lQ5LR0AviC8atueKWOxPUw5aNDodEpIe988xSNa
+LSuPXsAB93FJ5v2BxdCiDHlIZbJPAOVQAo+rP2WgaTcDFX6g6LvK1b/RS9kL+rCB
+OebvFIbOmhfErkXjR7F6p759ftTQ23tT1qoTgegkySRgugEp0mtveWq87UIsGgdI
+e3UVWONiA9l3hTmxRyHkaYLlBzDdVPt4MIUkFrxZAz/8ebh+x2KNfAO6Mxi/vdS0
+9NEqn0ekjRmQK5UvHXoBNHVvZ1VrbMv6hlIMCt++bfb6UBoK
+-----END CERTIFICATE-----
+"""
+
+    def setUp(self) -> None:
+        self._orig_env = dict(os.environ)
+        self._tmp = tempfile.TemporaryDirectory()
+        for name in ('APPWRITE_CA_FILE', 'APPWRITE_CA_BUNDLE', 'APPWRITE_TLS_INSECURE'):
+            os.environ.pop(name, None)
+        os.environ['APPWRITE_ENDPOINT'] = 'https://cloud.appwrite.io/v1'
+        os.environ['APPWRITE_PROJECT_ID'] = 'test-project'
+
+    def tearDown(self) -> None:
+        os.environ.clear()
+        os.environ.update(self._orig_env)
+        self._tmp.cleanup()
+
+    def test_default_context_verifies_and_custom_ca_is_added(self) -> None:
+        base = appwrite.ssl_context()
+        self.assertEqual(base.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(base.check_hostname)
+        base_ca_count = base.cert_store_stats()['x509']
+
+        ca_path = Path(self._tmp.name) / 'extra-ca.pem'
+        ca_path.write_text(self.EXTRA_CA_PEM, encoding='ascii')
+        os.environ['APPWRITE_CA_FILE'] = str(ca_path)
+
+        ctx = appwrite.ssl_context()
+        self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+        self.assertEqual(ctx.cert_store_stats()['x509'], base_ca_count + 1)
+
+    def test_tls_insecure_opt_in_disables_verification(self) -> None:
+        os.environ['APPWRITE_TLS_INSECURE'] = '1'
+        ctx = appwrite.ssl_context()
+        self.assertEqual(ctx.verify_mode, ssl.CERT_NONE)
+        self.assertFalse(ctx.check_hostname)
+
+    def test_invalid_ca_file_reports_config_error(self) -> None:
+        os.environ['APPWRITE_CA_FILE'] = str(Path(self._tmp.name) / 'missing.pem')
+        with self.assertRaises(appwrite.AppwriteError) as ctx:
+            appwrite.ssl_context()
+        self.assertEqual(ctx.exception.status, 503)
+        self.assertIn('APPWRITE_CA_FILE', ctx.exception.message)
+
+    def test_request_passes_context_and_explains_certificate_failure(self) -> None:
+        with mock.patch('urllib.request.urlopen') as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = b'{}'
+            appwrite.get_account('session-secret')
+            kwargs = urlopen.call_args.kwargs
+            self.assertEqual(kwargs['context'].verify_mode, ssl.CERT_REQUIRED)
+
+            urlopen.side_effect = urllib.error.URLError(
+                ssl.SSLCertVerificationError(
+                    1,
+                    '[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: '
+                    'unable to get local issuer certificate (_ssl.c:1087)',
+                )
+            )
+            with self.assertRaises(appwrite.AppwriteError) as ctx:
+                appwrite.get_account('session-secret')
+            self.assertEqual(ctx.exception.status, 503)
+            self.assertIn('TLS certificate verification failed', ctx.exception.message)
+            self.assertIn('APPWRITE_CA_FILE', ctx.exception.message)
+            self.assertIn('APPWRITE_TLS_INSECURE=1', ctx.exception.message)
 
 
 if __name__ == '__main__':

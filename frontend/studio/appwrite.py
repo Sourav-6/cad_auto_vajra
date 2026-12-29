@@ -8,8 +8,10 @@ desktop server and PyInstaller bundles work without extra Python packages.
 
 from __future__ import annotations
 
+import http.cookies
 import json
 import os
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -56,9 +58,82 @@ def admin_api_configured() -> bool:
     return configured() and bool(api_key())
 
 
+def ca_bundle() -> str:
+    """Optional extra CA bundle (PEM) trusted in addition to system roots."""
+    return (os.environ.get('APPWRITE_CA_FILE') or os.environ.get('APPWRITE_CA_BUNDLE') or '').strip()
+
+
+def tls_insecure() -> bool:
+    """Opt-in escape hatch for hosts with a TLS-inspecting proxy and no CA bundle."""
+    return (os.environ.get('APPWRITE_TLS_INSECURE') or '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def ssl_context() -> ssl.SSLContext:
+    """Build the TLS context used for Appwrite requests.
+
+    System root CAs are always trusted. ``APPWRITE_CA_FILE`` adds an extra CA
+    bundle (useful for corporate proxies, self-hosted Appwrite, or a server
+    whose intermediate chain is not trusted by the local OS store).
+    ``APPWRITE_TLS_INSECURE=1`` disables certificate verification; it is meant
+    only for local troubleshooting and should never be used in production.
+    """
+    if tls_insecure():
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+    ctx = ssl.create_default_context()
+    bundle = ca_bundle()
+    if bundle:
+        try:
+            ctx.load_verify_locations(cafile=bundle)
+        except (OSError, ssl.SSLError) as err:
+            raise AppwriteError(503, f'Could not load APPWRITE_CA_FILE "{bundle}": {err}') from err
+    return ctx
+
+
 def unique_id() -> str:
     """Tell Appwrite to generate a unique identifier server-side."""
     return 'unique()'
+
+
+def _session_secret_from_headers(headers: Any, body: dict[str, Any]) -> dict[str, Any]:
+    """Recover the session secret when Appwrite sends it via headers.
+
+    Appwrite Cloud creates sessions with ``POST /account/sessions/email`` (and
+    legacy ``POST /account/sessions``) and returns the session object in the
+    JSON body without ``secret``; the secret is delivered in
+    ``X-Fallback-Cookies`` and ``Set-Cookie`` instead. Self-hosted fakes and
+    older servers still include ``secret`` in the body, which takes precedence.
+    """
+    if body.get('secret'):
+        return body
+    secret = ''
+    fallback = headers.get('X-Fallback-Cookies') or ''
+    if fallback:
+        try:
+            cookies = json.loads(fallback)
+        except ValueError:
+            cookies = {}
+        if isinstance(cookies, dict):
+            for name, value in cookies.items():
+                if str(name).startswith('a_session_') and value:
+                    secret = str(value)
+                    break
+    if not secret and headers.get('Set-Cookie'):
+        jar = http.cookies.SimpleCookie()
+        try:
+            jar.load(headers.get('Set-Cookie'))
+        except http.cookies.CookieError:
+            pass
+        for morsel in jar.values():
+            if morsel.key.startswith('a_session_') and morsel.value:
+                secret = morsel.value
+                break
+    if secret:
+        body = dict(body)
+        body['secret'] = secret
+    return body
 
 
 def _request(
@@ -92,9 +167,14 @@ def _request(
         headers['X-Appwrite-Key'] = key
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as resp:
+        with urllib.request.urlopen(req, timeout=_TIMEOUT_S, context=ssl_context()) as resp:
             raw = resp.read().decode('utf-8', errors='replace')
-            return json.loads(raw) if raw.strip().startswith('{') else {}
+            body = json.loads(raw) if raw.strip().startswith('{') else {}
+            if method.upper() == 'POST' and '/sessions' in path and not use_key:
+                body = _session_secret_from_headers(resp.headers, body)
+            return body
+    except AppwriteError:
+        raise
     except urllib.error.HTTPError as err:
         raw = err.read().decode('utf-8', errors='replace')
         try:
@@ -104,8 +184,22 @@ def _request(
         message = str(body.get('message') or raw.strip()[:200] or 'Appwrite request failed.')
         raise AppwriteError(err.code, message, int(body.get('code') or 0), str(body.get('type') or '')) from err
     except urllib.error.URLError as err:
+        if isinstance(err.reason, ssl.SSLCertVerificationError):
+            raise AppwriteError(
+                503,
+                f'Could not reach Appwrite: TLS certificate verification failed ({err.reason}). '
+                'Install the server CA in the system trust store or set APPWRITE_CA_FILE to a PEM CA bundle. '
+                'For local troubleshooting only, APPWRITE_TLS_INSECURE=1 disables verification.',
+            ) from err
         raise AppwriteError(503, f'Could not reach Appwrite: {err.reason}') from err
     except (TimeoutError, OSError) as err:
+        if isinstance(err, ssl.SSLCertVerificationError):
+            raise AppwriteError(
+                503,
+                f'Could not reach Appwrite: TLS certificate verification failed ({err}). '
+                'Install the server CA in the system trust store or set APPWRITE_CA_FILE to a PEM CA bundle. '
+                'For local troubleshooting only, APPWRITE_TLS_INSECURE=1 disables verification.',
+            ) from err
         raise AppwriteError(503, f'Could not reach Appwrite: {err}') from err
     except ValueError as err:
         raise AppwriteError(502, 'Invalid response from Appwrite.') from err
@@ -248,8 +342,12 @@ def is_admin_user(appwrite_user: dict[str, Any]) -> bool:
 
 
 def is_active_user(appwrite_user: dict[str, Any]) -> bool:
-    status = str(appwrite_user.get('status') or 'active').strip().lower()
-    return status == 'active' and not bool(appwrite_user.get('disabled'))
+    # Appwrite Cloud may return status as a boolean (true/false) instead of 'active'/'blocked'.
+    status = appwrite_user.get('status', 'active')
+    if isinstance(status, bool):
+        return status and not bool(appwrite_user.get('disabled'))
+    clean = str(status or 'active').strip().lower()
+    return clean == 'active' and not bool(appwrite_user.get('disabled'))
 
 
 def username_of(appwrite_user: dict[str, Any]) -> str:

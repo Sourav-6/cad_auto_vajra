@@ -23,8 +23,15 @@ def _load_dotenv_file(path):
             if not name:
                 continue
             value = value.strip()
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
-                value = value[1:-1]
+            if value[:1] in ('"', "'"):
+                quote = value[0]
+                end = value.find(quote, 1)
+                tail = value[end + 1:].strip() if end != -1 else ''
+                if end != -1 and (not tail or tail.startswith('#')):
+                    value = value[1:end]
+            else:
+                # Unquoted inline comments (whitespace + '#') are documentation, not part of the value.
+                value = re.sub(r'\s+#.*$', '', value).strip()
             if name not in os.environ:
                 os.environ[name] = value
         return True
