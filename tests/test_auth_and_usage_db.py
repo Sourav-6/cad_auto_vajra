@@ -1,10 +1,11 @@
-"""Unit & HTTP integration tests for SQLite auth, self-signup, RBAC, and token usage tracking."""
+"""Unit & HTTP integration tests for Appwrite Auth, RBAC, and token usage tracking."""
 
 from __future__ import annotations
 
 import http.cookiejar
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -16,11 +17,14 @@ from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = REPO_ROOT / 'frontend'
-if str(FRONTEND_DIR) not in sys.path:
-    sys.path.insert(0, str(FRONTEND_DIR))
+TESTS_DIR = REPO_ROOT / 'tests'
+for _p in (str(FRONTEND_DIR), str(TESTS_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import server  # noqa: E402
-from studio import auth, config, db, history  # noqa: E402
+from appwrite_fake import FakeAppwriteServer  # noqa: E402
+from studio import appwrite, auth, config, db, history  # noqa: E402
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -63,9 +67,16 @@ class AuthAndUsageDbTests(unittest.TestCase):
         self.output_dir.mkdir(parents=True)
 
         self._orig_env = dict(os.environ)
+        self.fake_appwrite = FakeAppwriteServer()
+        self.fake_appwrite.__enter__()
+        os.environ['APPWRITE_ENDPOINT'] = self.fake_appwrite.base_url
+        os.environ['APPWRITE_PROJECT_ID'] = self.fake_appwrite.project_id
+        os.environ['APPWRITE_API_KEY'] = self.fake_appwrite.api_key
+        os.environ['APPWRITE_ADMIN_LABEL'] = 'admin'
         os.environ['CAD_STUDIO_DB_PATH'] = str(self.db_path)
         db.reset_db_cache()
         auth._FAILED_LOGINS.clear()
+        auth._cache_clear()
 
         self._patches = [
             mock.patch.object(config, 'DB_PATH', self.db_path),
@@ -89,25 +100,37 @@ class AuthAndUsageDbTests(unittest.TestCase):
         db.reset_db_cache()
         for p in reversed(self._patches):
             p.stop()
+        self.fake_appwrite.__exit__(None, None, None)
         os.environ.clear()
         os.environ.update(self._orig_env)
         self._tmp.cleanup()
 
-    def test_schema_wal_and_no_quota_column(self) -> None:
+    def test_schema_wal_and_no_local_password_column(self) -> None:
         conn = db.get_conn(self.db_path)
         mode = conn.execute('PRAGMA journal_mode;').fetchone()[0]
         self.assertEqual(str(mode).lower(), 'wal')
         cols = [r['name'] for r in conn.execute('PRAGMA table_info(users);').fetchall()]
         self.assertNotIn('token_quota', cols)
+        self.assertNotIn('password_hash', cols)
+        self.assertIn('id', cols)
         mig = conn.execute('SELECT version FROM schema_migrations;').fetchone()[0]
         self.assertEqual(mig, db.SCHEMA_VERSION)
+        self.assertEqual(db.SCHEMA_VERSION, 2)
 
-    def test_password_hashing_and_verification(self) -> None:
-        hashed = auth.hash_password('StrongPass!123')
-        self.assertTrue(hashed.startswith('scrypt$'))
-        self.assertNotIn('StrongPass!123', hashed)
-        self.assertTrue(auth.verify_password('StrongPass!123', hashed))
-        self.assertFalse(auth.verify_password('WrongPass!123', hashed))
+    def test_appwrite_client_uses_project_and_session_headers(self) -> None:
+        created = appwrite.create_user(email='client@example.com', password='ClientPass!1', name='Client')
+        uid = appwrite.user_id_of(created)
+        self.assertTrue(uid)
+        session = appwrite.create_email_password_session('client@example.com', 'ClientPass!1')
+        self.assertTrue(session.get('secret'))
+        account = appwrite.get_account(session['secret'])
+        self.assertEqual(account['$id'], uid)
+        self.assertEqual(account['email'], 'client@example.com')
+        appwrite.update_labels(uid, [appwrite.admin_label()])
+        self.assertTrue(appwrite.is_admin_user(appwrite.get_user(uid)))
+        with self.assertRaises(appwrite.AppwriteError) as ctx:
+            appwrite.create_email_password_session('client@example.com', 'WrongPass!1')
+        self.assertEqual(ctx.exception.status, 401)
 
     def test_full_auth_signup_rbac_token_rollup_and_soft_delete_flow(self) -> None:
         anon = _HttpClient(self.base)
@@ -116,6 +139,7 @@ class AuthAndUsageDbTests(unittest.TestCase):
         self.assertFalse(data['authenticated'])
         self.assertTrue(data['needs_setup'])
         self.assertTrue(data['signup_enabled'])
+        self.assertEqual(data['auth_provider'], 'appwrite')
 
         # Unauthenticated workbench endpoints require login.
         for protected in ('/api/status', '/api/sessions', '/api/admin/users'):
@@ -124,29 +148,30 @@ class AuthAndUsageDbTests(unittest.TestCase):
         st, _, _ = anon.request('/api/execute_raw', method='POST', body={'code': ''})
         self.assertEqual(st, 401)
 
-        # First-time admin setup.
+        # First-time admin setup creates an Appwrite account + admin label + session.
         admin_client = _HttpClient(self.base)
         st, hdrs, data = admin_client.request('/api/auth/setup', method='POST', body={
-            'username': 'admin1',
+            'email': 'admin1@example.com',
             'display_name': 'Admin One',
             'password': 'AdminPassword!1',
         })
         self.assertEqual(st, 201)
         self.assertEqual(data['user']['role'], 'admin')
+        self.assertTrue(str(data['user']['id']).startswith('usr_'))
         self.assertIn('HttpOnly', hdrs.get('Set-Cookie', ''))
         self.assertIn('SameSite=Lax', hdrs.get('Set-Cookie', ''))
 
         # Second setup blocked.
         st, _, _ = anon.request('/api/auth/setup', method='POST', body={
-            'username': 'evil_admin',
+            'email': 'evil_admin@example.com',
             'password': 'EvilPassword!1',
         })
         self.assertEqual(st, 403)
 
-        # Self-signup ignores role='admin' and creates role='user'.
+        # Self-signup ignores role='admin' and creates a standard Appwrite user.
         alice = _HttpClient(self.base)
         st, _, data = alice.request('/api/auth/register', method='POST', body={
-            'username': 'alice',
+            'email': 'alice@example.com',
             'display_name': 'Alice',
             'password': 'AlicePassword!1',
             'role': 'admin',
@@ -157,12 +182,13 @@ class AuthAndUsageDbTests(unittest.TestCase):
 
         bob = _HttpClient(self.base)
         st, _, data = bob.request('/api/auth/register', method='POST', body={
-            'username': 'bob',
+            'email': 'bob@example.com',
             'display_name': 'Bob',
             'password': 'BobPassword!1',
         })
         self.assertEqual(st, 201)
         bob_id = data['user']['id']
+        self.assertNotEqual(alice_id, bob_id)
 
         # Open space: non-admin user can reach /api/execute_raw (validation error, not 403).
         st, _, raw_resp = alice.request('/api/execute_raw', method='POST', body={'code': ''})
@@ -240,20 +266,22 @@ class AuthAndUsageDbTests(unittest.TestCase):
         self.assertIsNone(det_a['disk_details'])
         self.assertEqual(det_a['runs'][0]['total_tokens'], 4500)
 
-        # Audit log never leaks passwords/hashes.
+        # Audit log never leaks passwords or Appwrite session secrets.
         st, _, audit = admin_client.request('/api/admin/audit')
         self.assertEqual(st, 200)
         audit_blob = json.dumps(audit)
         self.assertNotIn('AlicePassword!1', audit_blob)
-        self.assertNotIn('scrypt$', audit_blob)
+        self.assertNotIn('appwrite_secret_', audit_blob)
 
-        # Disabling Alice revokes her session immediately.
+        # Disabling Alice blocks her Appwrite status and revokes her local session immediately.
         st, _, _ = admin_client.request(f'/api/admin/users/{alice_id}/update', method='POST', body={'is_active': False})
         self.assertEqual(st, 200)
         st, _, _ = alice.request('/api/sessions')
         self.assertEqual(st, 401)
+        st, _, _ = anon.request('/api/auth/login', method='POST', body={'email': 'alice@example.com', 'password': 'AlicePassword!1'})
+        self.assertEqual(st, 403)
 
-        # Logout revokes Bob's session.
+        # Logout revokes Bob's Appwrite session and local cookie.
         st, _, _ = bob.request('/api/auth/logout', method='POST', body={})
         self.assertEqual(st, 200)
         st, _, _ = bob.request('/api/sessions')
@@ -261,13 +289,23 @@ class AuthAndUsageDbTests(unittest.TestCase):
 
         # Login throttling after 5 failed attempts.
         for _ in range(5):
-            st, _, _ = anon.request('/api/auth/login', method='POST', body={'username': 'bob', 'password': 'wrong'})
+            st, _, _ = anon.request('/api/auth/login', method='POST', body={'email': 'bob@example.com', 'password': 'wrong'})
             self.assertEqual(st, 401)
-        st, _, _ = anon.request('/api/auth/login', method='POST', body={'username': 'bob', 'password': 'wrong'})
+        st, _, _ = anon.request('/api/auth/login', method='POST', body={'email': 'bob@example.com', 'password': 'wrong'})
         self.assertEqual(st, 429)
 
+        # Throttle cooldown still applies to correct credentials, but other accounts work.
+        st, _, _ = bob.request('/api/auth/login', method='POST', body={'email': 'bob@example.com', 'password': 'BobPassword!1'})
+        self.assertEqual(st, 429)
+        fresh_admin = _HttpClient(self.base)
+        st, _, data = fresh_admin.request('/api/auth/login', method='POST', body={'email': 'admin1@example.com', 'password': 'AdminPassword!1'})
+        self.assertEqual(st, 200)
+        self.assertEqual(data['user']['role'], 'admin')
+        st, _, _ = fresh_admin.request('/api/sessions')
+        self.assertEqual(st, 200)
+
     def test_concurrent_token_writes_under_wal(self) -> None:
-        u = db.create_user(username='stress', password_hash='h', role='user', db_path=self.db_path)
+        u = db.create_user(user_id='appwrite_stress', username='stress', role='user', db_path=self.db_path)
         db.upsert_working_session(job_id='job_stress', user_id=u['id'], session_name='Stress Test', db_path=self.db_path)
         errors: list[Exception] = []
 
@@ -305,7 +343,7 @@ class AuthAndUsageDbTests(unittest.TestCase):
 
         admin = _HttpClient(self.base, follow_redirects=False)
         st, _, _ = admin.request('/api/auth/setup', method='POST', body={
-            'username': 'mgr1',
+            'email': 'mgr1@example.com',
             'display_name': 'Manager One',
             'password': 'ManagerPassword!1',
         })
@@ -313,7 +351,7 @@ class AuthAndUsageDbTests(unittest.TestCase):
 
         user_c = _HttpClient(self.base, follow_redirects=False)
         st, _, reg = user_c.request('/api/auth/register', method='POST', body={
-            'username': 'builder1',
+            'email': 'builder1@example.com',
             'display_name': 'Builder One',
             'password': 'BuilderPassword!1',
         })
@@ -340,12 +378,17 @@ class AuthAndUsageDbTests(unittest.TestCase):
             self.assertEqual(st_a, 401, f'Expected 401 anon on {ep}')
             self.assertEqual(st_u, 403, f'Expected 403 user on {ep}')
 
-        # Admin gets dedicated admin.html.
+        # Admin gets dedicated admin.html and Appwrite auth system info.
         st, hdrs, body = admin.request('/admin')
         self.assertEqual(st, 200)
         self.assertIn('text/html', hdrs.get('Content-Type', ''))
         self.assertIn('SolidFlow Admin Console', body)
         self.assertIn('admin.js', body)
+        st, _, sys_info = admin.request('/api/admin/system')
+        self.assertEqual(st, 200)
+        self.assertEqual(sys_info['auth']['provider'], 'appwrite')
+        self.assertEqual(sys_info['auth']['project_id'], self.fake_appwrite.project_id)
+        self.assertNotIn('api_key', sys_info['auth'])
 
         # Create formula-injection session name to verify CSV neutralization.
         dangerous_name = "=CMD|'/C calc'!A0"
@@ -424,11 +467,12 @@ class AuthAndUsageDbTests(unittest.TestCase):
         self.assertEqual(ov2['totals']['deleted_sessions'], 1)
         self.assertEqual(ov2['totals']['total_tokens'], 2400)
 
-        # Active login session listing + single revoke immediately locks out builder1.
+        # Active login session listing + single revoke immediately locks out builder1 (Appwrite + local).
         st, _, logins = admin.request('/api/admin/auth_sessions')
         self.assertEqual(st, 200)
         builder_sess = [s for s in logins['sessions'] if s['username'] == 'builder1']
         self.assertEqual(len(builder_sess), 1)
+        self.assertTrue(builder_sess[0]['appwrite_session_id'])
         st, _, rev = admin.request(f"/api/admin/auth_sessions/{builder_sess[0]['id']}/revoke", method='POST', body={})
         self.assertEqual(st, 200)
         self.assertTrue(rev['revoked'])
@@ -441,6 +485,158 @@ class AuthAndUsageDbTests(unittest.TestCase):
         actions = {row['action'] for row in audit['logs']}
         for expected in ('admin_build_stopped', 'admin_csv_exported', 'admin_session_deleted', 'admin_session_revoked'):
             self.assertIn(expected, actions)
+
+    def test_admin_user_management_and_revoke_all_sessions(self) -> None:
+        admin = _HttpClient(self.base)
+        st, _, _ = admin.request('/api/auth/setup', method='POST', body={
+            'email': 'owner@example.com',
+            'display_name': 'Owner',
+            'password': 'OwnerPassword!1',
+        })
+        self.assertEqual(st, 201)
+
+        # Admin creates a user in Appwrite with a user label.
+        st, _, created = admin.request('/api/admin/users', method='POST', body={
+            'email': 'teammate@example.com',
+            'display_name': 'Teammate',
+            'role': 'user',
+            'password': 'TeammatePassword!1',
+        })
+        self.assertEqual(st, 201)
+        uid = created['user']['id']
+        self.assertEqual(created['user']['role'], 'user')
+        self.assertFalse(appwrite.is_admin_user(appwrite.get_user(uid)))
+
+        teammate = _HttpClient(self.base)
+        st, _, _ = teammate.request('/api/auth/login', method='POST', body={
+            'email': 'teammate@example.com', 'password': 'TeammatePassword!1',
+        })
+        self.assertEqual(st, 200)
+        st, _, _ = teammate.request('/api/sessions')
+        self.assertEqual(st, 200)
+
+        # Promote to admin via Appwrite labels; next request sees admin role.
+        st, _, promoted = admin.request(f'/api/admin/users/{uid}/update', method='POST', body={'role': 'admin'})
+        self.assertEqual(st, 200)
+        self.assertEqual(promoted['user']['role'], 'admin')
+        self.assertTrue(appwrite.is_admin_user(appwrite.get_user(uid)))
+        st, _, _ = teammate.request('/api/admin/overview')
+        self.assertEqual(st, 200)
+
+        # Revoke all sessions for a user: removes Appwrite sessions and local cookies.
+        st, _, rev = admin.request(f'/api/admin/users/{uid}/revoke_sessions', method='POST', body={})
+        self.assertEqual(st, 200)
+        self.assertTrue(rev['ok'])
+        st, _, _ = teammate.request('/api/sessions')
+        self.assertEqual(st, 401)
+        self.assertEqual(appwrite.list_user_sessions(uid), [])
+
+        # Cannot demote or disable self.
+        st, _, status = admin.request('/api/auth/status')
+        self.assertEqual(st, 200)
+        self_id = status['user']['id']
+        st, _, err = admin.request(f'/api/admin/users/{self_id}/update', method='POST', body={'role': 'user'})
+        self.assertEqual(st, 400)
+        st, _, err = admin.request(f'/api/admin/users/{self_id}/update', method='POST', body={'is_active': False})
+        self.assertEqual(st, 400)
+
+        # Password reset in Appwrite revokes existing sessions.
+        fresh = _HttpClient(self.base)
+        st, _, _ = fresh.request('/api/auth/login', method='POST', body={
+            'email': 'teammate@example.com', 'password': 'TeammatePassword!1',
+        })
+        self.assertEqual(st, 200)
+        st, _, _ = admin.request(f'/api/admin/users/{uid}/update', method='POST', body={'password': 'NewTeammatePass!2'})
+        self.assertEqual(st, 200)
+        st, _, _ = fresh.request('/api/sessions')
+        self.assertEqual(st, 401)
+        st, _, _ = admin.request('/api/auth/login', method='POST', body={
+            'email': 'teammate@example.com', 'password': 'NewTeammatePass!2',
+        })
+        self.assertEqual(st, 200)
+
+    def test_legacy_v1_sqlite_migration_preserves_history_and_relinks_on_appwrite_login(self) -> None:
+        legacy_path = self.tmp_root / 'legacy.db'
+        conn = sqlite3.connect(legacy_path)
+        conn.execute("PRAGMA foreign_keys = OFF;")
+        conn.executescript("""
+            CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+            INSERT INTO schema_migrations VALUES (1, '2026-01-01T00:00:00Z');
+            CREATE TABLE users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                display_name TEXT NOT NULL DEFAULT '', email TEXT UNIQUE COLLATE NOCASE,
+                password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user',
+                is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_login_at TEXT
+            );
+            CREATE TABLE auth_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL, expires_at TEXT NOT NULL, last_seen_at TEXT NOT NULL,
+                revoked_at TEXT, ip_address TEXT NOT NULL DEFAULT '', user_agent TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE working_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL UNIQUE,
+                user_id INTEGER REFERENCES users(id) ON DELETE SET NULL, session_name TEXT NOT NULL,
+                engine TEXT NOT NULL DEFAULT '', kernel TEXT NOT NULL DEFAULT 'solidcraft',
+                last_model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'new',
+                input_tokens INTEGER NOT NULL DEFAULT 0, cached_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0, reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+                total_tokens INTEGER NOT NULL DEFAULT 0, run_count INTEGER NOT NULL DEFAULT 0,
+                is_deleted INTEGER NOT NULL DEFAULT 0, deleted_at TEXT,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            CREATE TABLE token_usage_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, idempotency_key TEXT NOT NULL UNIQUE,
+                user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                working_session_id INTEGER REFERENCES working_sessions(id) ON DELETE SET NULL,
+                session_name_snapshot TEXT NOT NULL, job_id TEXT NOT NULL,
+                engine TEXT NOT NULL DEFAULT '', kernel TEXT NOT NULL DEFAULT 'solidcraft',
+                model TEXT NOT NULL DEFAULT '', event_type TEXT NOT NULL DEFAULT 'build',
+                input_tokens INTEGER NOT NULL DEFAULT 0, cached_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0, reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+                total_tokens INTEGER NOT NULL DEFAULT 0, duration_s REAL, status TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE audit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                action TEXT NOT NULL, target_type TEXT NOT NULL DEFAULT '', target_id TEXT NOT NULL DEFAULT '',
+                detail_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL
+            );
+            INSERT INTO users VALUES (7, 'olduser', 'Old User', 'olduser@example.com', 'scrypt$16384$8$1$abc$def', 'user', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', NULL);
+            INSERT INTO working_sessions (id, job_id, user_id, session_name, status, total_tokens, created_at, updated_at)
+                VALUES (1, 'legacy_job', 7, 'Legacy Part', 'completed', 9876, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO token_usage_events (id, idempotency_key, user_id, working_session_id, session_name_snapshot, job_id, total_tokens, created_at)
+                VALUES (1, 'legacy_run', 7, 1, 'Legacy Part', 'legacy_job', 9876, '2026-01-01T00:00:00Z');
+            INSERT INTO audit_logs (id, actor_user_id, action, created_at) VALUES (1, 7, 'login_ok', '2026-01-01T00:00:00Z');
+        """)
+        conn.commit()
+        conn.close()
+
+        os.environ['CAD_STUDIO_DB_PATH'] = str(legacy_path)
+        db.reset_db_cache()
+        db.init_db(legacy_path)
+        legacy = db.get_user_by_id('legacy-7', db_path=legacy_path)
+        self.assertIsNotNone(legacy)
+        self.assertEqual(legacy['email'], 'olduser@example.com')
+        self.assertFalse(bool(legacy['is_active']))
+        self.assertEqual(db.get_working_session('legacy_job', db_path=legacy_path)['total_tokens'], 9876)
+        self.assertEqual(db.SCHEMA_VERSION, 2)
+
+        # Signing in with the same Appwrite email re-links the legacy history.
+        client = _HttpClient(self.base)
+        st, _, reg = client.request('/api/auth/register', method='POST', body={
+            'email': 'olduser@example.com',
+            'display_name': 'Old User',
+            'password': 'NewAppwritePass!1',
+        })
+        self.assertEqual(st, 201)
+        uid = reg['user']['id']
+        self.assertIsNone(db.get_user_by_id('legacy-7', db_path=legacy_path))
+        ws = db.get_working_session('legacy_job', db_path=legacy_path)
+        self.assertEqual(ws['user_id'], uid)
+        self.assertEqual(ws['total_tokens'], 9876)
+        self.assertEqual(db.get_admin_usage_summary(db_path=legacy_path)[0]['total_tokens'], 9876)
+        db.reset_db_cache()
 
 
 if __name__ == '__main__':

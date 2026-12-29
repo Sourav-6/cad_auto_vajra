@@ -29,14 +29,17 @@ The older text and image builder remains available through **Watch Agent Build**
 
 For external AI agent integrations, see the opt-in authenticated `/api/v1/agent/*` gateway documented in [docs/AGENT_API.md](docs/AGENT_API.md). `.env` files in the repo root (or `frontend/.env`) are auto-loaded on startup without overriding shell environment variables.
 
-## User Login, Self-Signup & Admin Token Dashboard (SQLite)
+## Appwrite Auth & Admin Token Dashboard (SQLite usage store)
 
-The workbench uses Python's built-in `sqlite3` (WAL mode) at `output/data/cad_studio.db` (overridable via `CAD_STUDIO_DB_PATH`) with `scrypt` password hashing and `HttpOnly; SameSite=Lax` session cookies:
+Authentication is delegated to **Appwrite Auth** (`frontend/studio/appwrite.py`, stdlib REST client). Appwrite owns email/password accounts, session secrets, and role labels; the local Python server keeps an `HttpOnly; SameSite=Lax` cookie holding the Appwrite session secret and mirrors Appwrite accounts by `$id` in SQLite (`output/data/cad_studio.db`, overridable via `CAD_STUDIO_DB_PATH`) for working-session ownership, token accounting, and audit history. No passwords or password hashes are stored locally.
 
-- **First-time admin setup:** Open the studio and create the first admin account on the setup screen (or set `CAD_STUDIO_ADMIN_USER` + `CAD_STUDIO_ADMIN_PASSWORD`, or run `python -m frontend.studio.auth_cli create-admin <username>`).
-- **User signup:** Anyone can register a standard `user` account from the Sign Up tab.
+Configure `.env` with `APPWRITE_ENDPOINT`, `APPWRITE_PROJECT_ID`, and `APPWRITE_API_KEY` (server key used for admin setup and user management). The admin role is granted via the `APPWRITE_ADMIN_LABEL` label (default `admin`) on the Appwrite user.
+
+- **First-time admin setup:** Open the studio and create the first admin on the setup screen (or set `CAD_STUDIO_ADMIN_EMAIL` + `CAD_STUDIO_ADMIN_PASSWORD`, or run `python -m frontend.studio.auth_cli create-admin <email>`).
+- **User signup & sign-in:** Email/password accounts are created and verified by Appwrite from the Sign Up / Sign In tabs. Self-signup can never assign the admin label.
+- **Legacy migration:** On startup, existing v1 SQLite databases are upgraded to schema v2 (Appwrite string IDs). Previous local accounts are preserved as inactive `legacy-<id>` rows with their token history; signing in to Appwrite with the same email re-links that history to the Appwrite user automatically.
 - **Session & token tracking:** Each user's working sessions (`session_name`, engine, kernel, model, status) and consumed tokens (`input`, `cached`, `output`, `reasoning`, `total`) are recorded in `working_sessions` and the append-only `token_usage_events` ledger. Deleting a CAD session soft-deletes it in SQLite so token history stays intact.
-- **Admin Dashboard:** Admins can click **Admin** in the header to inspect per-user token totals, drill into every user's working sessions, manage roles/accounts, and view audit logs.
+- **Admin Dashboard:** Admins can click **Admin** in the header to inspect per-user token totals, drill into every user's working sessions, manage Appwrite roles/accounts, revoke Appwrite sessions, and view audit logs.
 
 ## Build sessions
 

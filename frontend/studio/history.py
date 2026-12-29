@@ -1343,7 +1343,7 @@ class BuildHistoryTracker:
         self.kernel = str(kernel or '').strip().lower()
         self.prompt = str(prompt or '').strip()
         self.resumed = bool(resumed)
-        self.user_id = int(user_id) if user_id is not None else None
+        self.user_id = str(user_id).strip() if user_id is not None else None
         self.run_id = str(run_id or '').strip() or f'run_{uuid.uuid4().hex[:12]}'
         self.session_name = str(session_name or '').strip()[:80]
         self.started_at = time.time()

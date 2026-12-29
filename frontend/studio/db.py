@@ -1,4 +1,11 @@
-"""SQLite database layer for users, login sessions, working sessions, and token usage."""
+"""SQLite database layer for Appwrite user mirrors, login sessions, and token usage.
+
+Appwrite Auth is the identity provider; the local ``users`` table mirrors
+Appwrite accounts keyed by their Appwrite ``$id`` and stores role/usage data.
+Legacy v1 SQLite databases (local scrypt passwords + integer user IDs) are
+upgraded in place to schema v2 while preserving working-session and token
+usage history under ``legacy-<id>`` mirror rows.
+"""
 
 from __future__ import annotations
 
@@ -13,7 +20,7 @@ from typing import Any
 
 from . import config
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _WRITE_LOCK = threading.RLock()
 _LOCAL = threading.local()
@@ -27,11 +34,10 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 );
 
 CREATE TABLE IF NOT EXISTS users (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    username      TEXT    NOT NULL UNIQUE COLLATE NOCASE,
+    id            TEXT    PRIMARY KEY,
+    username      TEXT    NOT NULL DEFAULT '' COLLATE NOCASE,
     display_name  TEXT    NOT NULL DEFAULT '',
     email         TEXT    UNIQUE COLLATE NOCASE,
-    password_hash TEXT    NOT NULL,
     role          TEXT    NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),
     is_active     INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
     created_at    TEXT    NOT NULL,
@@ -40,15 +46,16 @@ CREATE TABLE IF NOT EXISTS users (
 );
 
 CREATE TABLE IF NOT EXISTS auth_sessions (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    token_hash   TEXT    NOT NULL UNIQUE,
-    created_at   TEXT    NOT NULL,
-    expires_at   TEXT    NOT NULL,
-    last_seen_at TEXT    NOT NULL,
-    revoked_at   TEXT,
-    ip_address   TEXT    NOT NULL DEFAULT '',
-    user_agent   TEXT    NOT NULL DEFAULT ''
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id             TEXT    NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash          TEXT    NOT NULL UNIQUE,
+    appwrite_session_id TEXT    NOT NULL DEFAULT '',
+    created_at          TEXT    NOT NULL,
+    expires_at          TEXT    NOT NULL,
+    last_seen_at        TEXT    NOT NULL,
+    revoked_at          TEXT,
+    ip_address          TEXT    NOT NULL DEFAULT '',
+    user_agent          TEXT    NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_auth_sessions_exp  ON auth_sessions(expires_at);
@@ -56,7 +63,7 @@ CREATE INDEX IF NOT EXISTS idx_auth_sessions_exp  ON auth_sessions(expires_at);
 CREATE TABLE IF NOT EXISTS working_sessions (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     job_id           TEXT    NOT NULL UNIQUE,
-    user_id          INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    user_id          TEXT    REFERENCES users(id) ON DELETE SET NULL,
     session_name     TEXT    NOT NULL,
     engine           TEXT    NOT NULL DEFAULT '',
     kernel           TEXT    NOT NULL DEFAULT 'solidcraft',
@@ -83,7 +90,7 @@ CREATE INDEX IF NOT EXISTS idx_working_sessions_updated
 CREATE TABLE IF NOT EXISTS token_usage_events (
     id                    INTEGER PRIMARY KEY AUTOINCREMENT,
     idempotency_key       TEXT    NOT NULL UNIQUE,
-    user_id               INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    user_id               TEXT    REFERENCES users(id) ON DELETE SET NULL,
     working_session_id    INTEGER REFERENCES working_sessions(id) ON DELETE SET NULL,
     session_name_snapshot TEXT    NOT NULL,
     job_id                TEXT    NOT NULL,
@@ -107,7 +114,7 @@ CREATE INDEX IF NOT EXISTS idx_usage_model_created   ON token_usage_events(model
 
 CREATE TABLE IF NOT EXISTS audit_logs (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    actor_user_id TEXT    REFERENCES users(id) ON DELETE SET NULL,
     action        TEXT    NOT NULL,
     target_type   TEXT    NOT NULL DEFAULT '',
     target_id     TEXT    NOT NULL DEFAULT '',
@@ -185,6 +192,134 @@ def reset_db_cache() -> None:
         _INITIALIZED_PATHS.clear()
 
 
+def _exec_schema_statements(conn: sqlite3.Connection, sql: str) -> None:
+    """Execute schema statements individually (safe inside an explicit transaction)."""
+    for raw in sql.split(';'):
+        stmt = raw.strip()
+        if stmt:
+            conn.execute(stmt)
+
+
+def _is_legacy_schema(conn: sqlite3.Connection) -> bool:
+    try:
+        cols = conn.execute('PRAGMA table_info(users);').fetchall()
+    except sqlite3.Error:
+        return False
+    if not cols:
+        return False
+    return any(str(c['name']) == 'password_hash' for c in cols) or any(
+        str(c['name']) == 'id' and 'INT' in str(c['type']).upper() for c in cols
+    )
+
+
+def _migrate_v1_to_v2(conn: sqlite3.Connection) -> None:
+    """Rebuild legacy local-password tables with Appwrite string IDs.
+
+    Existing users become inactive ``legacy-<id>`` rows so their working
+    sessions and token ledger remain queryable in the admin console. Their
+    local login sessions are dropped (Appwrite sessions must be re-established).
+    Signing into the matching Appwrite email re-links the history automatically.
+    """
+    legacy_users = [dict(r) for r in conn.execute('SELECT * FROM users').fetchall()]
+    legacy_working = [dict(r) for r in conn.execute('SELECT * FROM working_sessions').fetchall()]
+    legacy_usage = [dict(r) for r in conn.execute('SELECT * FROM token_usage_events').fetchall()]
+    legacy_audit = [dict(r) for r in conn.execute('SELECT * FROM audit_logs').fetchall()]
+    id_map = {str(u['id']): f"legacy-{u['id']}" for u in legacy_users}
+
+    was_fk = bool(conn.execute('PRAGMA foreign_keys;').fetchone()[0])
+    conn.execute('PRAGMA foreign_keys = OFF;')
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        for table in ('token_usage_events', 'working_sessions', 'auth_sessions', 'users', 'audit_logs'):
+            conn.execute(f'DROP TABLE IF EXISTS {table};')
+        _exec_schema_statements(conn, _SCHEMA_SQL)
+        now = utc_now_iso()
+        for u in legacy_users:
+            new_id = id_map[str(u['id'])]
+            conn.execute(
+                """
+                INSERT INTO users (id, username, display_name, email, role, is_active, created_at, updated_at, last_login_at)
+                VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
+                """,
+                (
+                    new_id,
+                    str(u.get('username') or '').lower(),
+                    str(u.get('display_name') or ''),
+                    u.get('email'),
+                    'admin' if u.get('role') == 'admin' else 'user',
+                    str(u.get('created_at') or now),
+                    now,
+                    u.get('last_login_at'),
+                ),
+            )
+        for row in legacy_working:
+            uid = id_map.get(str(row.get('user_id'))) if row.get('user_id') is not None else None
+            conn.execute(
+                """
+                INSERT INTO working_sessions (
+                    id, job_id, user_id, session_name, engine, kernel, last_model, status,
+                    input_tokens, cached_tokens, output_tokens, reasoning_tokens, total_tokens,
+                    run_count, is_deleted, deleted_at, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row['id'], row['job_id'], uid, row['session_name'], row.get('engine') or '',
+                    row.get('kernel') or 'solidcraft', row.get('last_model') or '', row.get('status') or 'new',
+                    row.get('input_tokens') or 0, row.get('cached_tokens') or 0,
+                    row.get('output_tokens') or 0, row.get('reasoning_tokens') or 0,
+                    row.get('total_tokens') or 0, row.get('run_count') or 0,
+                    row.get('is_deleted') or 0, row.get('deleted_at'),
+                    row.get('created_at') or now, row.get('updated_at') or now,
+                ),
+            )
+        for row in legacy_usage:
+            uid = id_map.get(str(row.get('user_id'))) if row.get('user_id') is not None else None
+            conn.execute(
+                """
+                INSERT INTO token_usage_events (
+                    id, idempotency_key, user_id, working_session_id, session_name_snapshot,
+                    job_id, engine, kernel, model, event_type,
+                    input_tokens, cached_tokens, output_tokens, reasoning_tokens, total_tokens,
+                    duration_s, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row['id'], row['idempotency_key'], uid, row.get('working_session_id'),
+                    row.get('session_name_snapshot') or '', row['job_id'],
+                    row.get('engine') or '', row.get('kernel') or 'solidcraft',
+                    row.get('model') or '', row.get('event_type') or 'build',
+                    row.get('input_tokens') or 0, row.get('cached_tokens') or 0,
+                    row.get('output_tokens') or 0, row.get('reasoning_tokens') or 0,
+                    row.get('total_tokens') or 0, row.get('duration_s'),
+                    row.get('status') or '', row.get('created_at') or now,
+                ),
+            )
+        for row in legacy_audit:
+            uid = id_map.get(str(row.get('actor_user_id'))) if row.get('actor_user_id') is not None else None
+            conn.execute(
+                """
+                INSERT INTO audit_logs (id, actor_user_id, action, target_type, target_id, detail_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row['id'], uid, row['action'], row.get('target_type') or '',
+                    row.get('target_id') or '', row.get('detail_json') or '{}',
+                    row.get('created_at') or now,
+                ),
+            )
+        conn.execute(
+            'INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)',
+            (SCHEMA_VERSION, now),
+        )
+        conn.execute('COMMIT')
+    except Exception:
+        conn.execute('ROLLBACK')
+        raise
+    finally:
+        if was_fk:
+            conn.execute('PRAGMA foreign_keys = ON;')
+
+
 def init_db(db_path: Path | None = None) -> Path:
     target = Path(db_path).resolve() if db_path is not None else get_db_path()
     target_str = str(target)
@@ -198,7 +333,9 @@ def init_db(db_path: Path | None = None) -> Path:
             _ALL_CONNS.append(conn)
             conns[target_str] = conn
             _LOCAL.conns = conns
-        conn.executescript(_SCHEMA_SQL)
+        if _is_legacy_schema(conn):
+            _migrate_v1_to_v2(conn)
+        _exec_schema_statements(conn, _SCHEMA_SQL)
         row = conn.execute(
             'SELECT version FROM schema_migrations WHERE version = ?',
             (SCHEMA_VERSION,),
@@ -222,6 +359,14 @@ def _nonneg_int(val: Any) -> int:
     except (TypeError, ValueError):
         return 0
     return n if n >= 0 else 0
+
+
+def _clean_user_id(val: Any) -> str | None:
+    """Normalize an Appwrite user ID (string); legacy integer IDs are accepted."""
+    if val is None:
+        return None
+    clean = str(val).strip()
+    return clean or None
 
 
 def public_user_dict(user: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -252,31 +397,42 @@ def count_admins(db_path: Path | None = None) -> int:
 
 def create_user(
     *,
-    username: str,
-    password_hash: str,
+    user_id: str,
+    username: str = '',
     display_name: str = '',
     email: str | None = None,
     role: str = 'user',
+    is_active: bool = True,
     db_path: Path | None = None,
 ) -> dict[str, Any]:
-    clean_user = str(username or '').strip().lower()
-    clean_display = str(display_name or '').strip()[:80] or clean_user
+    """Upsert a local mirror row for an Appwrite account."""
+    clean_id = _clean_user_id(user_id)
+    if not clean_id:
+        raise ValueError('user_id is required')
     clean_email = str(email).strip().lower() if email and str(email).strip() else None
+    clean_user = str(username or '').strip().lower() or (clean_email.split('@', 1)[0] if clean_email else clean_id)
+    clean_display = str(display_name or '').strip()[:80] or clean_user
     clean_role = 'admin' if role == 'admin' else 'user'
     now = utc_now_iso()
     with _WRITE_LOCK:
         conn = get_conn(db_path)
         conn.execute('BEGIN IMMEDIATE')
         try:
-            cur = conn.execute(
+            conn.execute(
                 """
-                INSERT INTO users (username, display_name, email, password_hash, role, is_active, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+                INSERT INTO users (id, username, display_name, email, role, is_active, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    username = excluded.username,
+                    display_name = excluded.display_name,
+                    email = excluded.email,
+                    role = excluded.role,
+                    is_active = excluded.is_active,
+                    updated_at = excluded.updated_at
                 """,
-                (clean_user, clean_display, clean_email, password_hash, clean_role, now, now),
+                (clean_id, clean_user, clean_display, clean_email, clean_role, 1 if is_active else 0, now, now),
             )
-            user_id = cur.lastrowid
-            row = conn.execute('SELECT * FROM users WHERE id = ?', (user_id,)).fetchone()
+            row = conn.execute('SELECT * FROM users WHERE id = ?', (clean_id,)).fetchone()
             conn.execute('COMMIT')
             return dict(row)
         except Exception:
@@ -284,9 +440,12 @@ def create_user(
             raise
 
 
-def get_user_by_id(user_id: int, db_path: Path | None = None) -> dict[str, Any] | None:
+def get_user_by_id(user_id: str, db_path: Path | None = None) -> dict[str, Any] | None:
+    clean_id = _clean_user_id(user_id)
+    if not clean_id:
+        return None
     conn = get_conn(db_path)
-    row = conn.execute('SELECT * FROM users WHERE id = ?', (int(user_id),)).fetchone()
+    row = conn.execute('SELECT * FROM users WHERE id = ?', (clean_id,)).fetchone()
     return _row_to_dict(row)
 
 
@@ -295,8 +454,54 @@ def get_user_by_username(username: str, db_path: Path | None = None) -> dict[str
     if not clean:
         return None
     conn = get_conn(db_path)
-    row = conn.execute('SELECT * FROM users WHERE username = ?', (clean,)).fetchone()
+    row = conn.execute('SELECT * FROM users WHERE username = ? OR email = ?', (clean, clean)).fetchone()
     return _row_to_dict(row)
+
+
+def get_user_by_email(email: str, db_path: Path | None = None) -> dict[str, Any] | None:
+    clean = str(email or '').strip().lower()
+    if not clean:
+        return None
+    conn = get_conn(db_path)
+    row = conn.execute('SELECT * FROM users WHERE email = ?', (clean,)).fetchone()
+    return _row_to_dict(row)
+
+
+def relink_legacy_user(appwrite_user_id: str, email: str, db_path: Path | None = None) -> int:
+    """Attach a legacy v1 user's history to the matching Appwrite account by email.
+
+    Returns the number of rows re-linked (0 when nothing to migrate).
+    """
+    clean_id = _clean_user_id(appwrite_user_id)
+    clean_email = str(email or '').strip().lower()
+    if not clean_id or not clean_email:
+        return 0
+    with _WRITE_LOCK:
+        conn = get_conn(db_path)
+        legacy = conn.execute('SELECT id FROM users WHERE id LIKE ? AND email = ?', ('legacy-%', clean_email)).fetchone()
+        if legacy is None:
+            return 0
+        old_id = str(legacy['id'])
+        now = utc_now_iso()
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            # Ensure the Appwrite ID exists before re-pointing foreign keys.
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO users (id, username, display_name, email, role, is_active, created_at, updated_at)
+                VALUES (?, '', '', NULL, 'user', 0, ?, ?)
+                """,
+                (clean_id, now, now),
+            )
+            for table, col in (('working_sessions', 'user_id'), ('token_usage_events', 'user_id'), ('audit_logs', 'actor_user_id')):
+                conn.execute(f'UPDATE {table} SET {col} = ? WHERE {col} = ?', (clean_id, old_id))
+            conn.execute('DELETE FROM auth_sessions WHERE user_id = ?', (old_id,))
+            conn.execute('DELETE FROM users WHERE id = ?', (old_id,))
+            conn.execute('COMMIT')
+            return 1
+        except Exception:
+            conn.execute('ROLLBACK')
+            raise
 
 
 def list_users(db_path: Path | None = None) -> list[dict[str, Any]]:
@@ -305,24 +510,23 @@ def list_users(db_path: Path | None = None) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
-def update_user_last_login(user_id: int, db_path: Path | None = None) -> None:
+def update_user_last_login(user_id: str, db_path: Path | None = None) -> None:
     now = utc_now_iso()
     with _WRITE_LOCK:
         conn = get_conn(db_path)
         conn.execute(
             'UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?',
-            (now, now, int(user_id)),
+            (now, now, _clean_user_id(user_id)),
         )
 
 
 def update_user(
-    user_id: int,
+    user_id: str,
     *,
     display_name: str | None = None,
     email: str | None = None,
     role: str | None = None,
     is_active: bool | None = None,
-    password_hash: str | None = None,
     db_path: Path | None = None,
 ) -> dict[str, Any] | None:
     fields: list[str] = []
@@ -342,20 +546,18 @@ def update_user(
     if is_active is not None:
         fields.append('is_active = ?')
         params.append(1 if is_active else 0)
-    if password_hash is not None:
-        fields.append('password_hash = ?')
-        params.append(password_hash)
+    clean_id = _clean_user_id(user_id)
     if not fields:
-        return get_user_by_id(user_id, db_path)
+        return get_user_by_id(clean_id, db_path)
     fields.append('updated_at = ?')
     params.append(utc_now_iso())
-    params.append(int(user_id))
+    params.append(clean_id)
     with _WRITE_LOCK:
         conn = get_conn(db_path)
         conn.execute('BEGIN IMMEDIATE')
         try:
             conn.execute(f"UPDATE users SET {', '.join(fields)} WHERE id = ?", params)
-            row = conn.execute('SELECT * FROM users WHERE id = ?', (int(user_id),)).fetchone()
+            row = conn.execute('SELECT * FROM users WHERE id = ?', (clean_id,)).fetchone()
             conn.execute('COMMIT')
             return _row_to_dict(row)
         except Exception:
@@ -364,14 +566,15 @@ def update_user(
 
 
 # ---------------------------------------------------------------------------
-# Auth sessions (login cookies — separate from CAD working_sessions)
+# Auth sessions (local HttpOnly cookies backed by Appwrite session secrets)
 # ---------------------------------------------------------------------------
 
 def create_auth_session(
     *,
-    user_id: int,
+    user_id: str,
     token_hash: str,
     expires_at: str,
+    appwrite_session_id: str = '',
     ip_address: str = '',
     user_agent: str = '',
     db_path: Path | None = None,
@@ -383,12 +586,15 @@ def create_auth_session(
         try:
             cur = conn.execute(
                 """
-                INSERT INTO auth_sessions (user_id, token_hash, created_at, expires_at, last_seen_at, ip_address, user_agent)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO auth_sessions (
+                    user_id, token_hash, appwrite_session_id, created_at, expires_at,
+                    last_seen_at, ip_address, user_agent
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    int(user_id),
+                    _clean_user_id(user_id),
                     str(token_hash),
+                    str(appwrite_session_id or '')[:128],
                     now,
                     str(expires_at),
                     now,
@@ -411,7 +617,7 @@ def get_auth_session_user(token_hash: str, db_path: Path | None = None) -> dict[
     conn = get_conn(db_path)
     row = conn.execute(
         """
-        SELECT u.*, s.id AS auth_session_id, s.expires_at, s.revoked_at
+        SELECT u.*, s.id AS auth_session_id, s.appwrite_session_id, s.expires_at, s.revoked_at
         FROM auth_sessions s
         JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND u.is_active = 1
@@ -441,13 +647,13 @@ def revoke_auth_session(token_hash: str, db_path: Path | None = None) -> None:
         )
 
 
-def revoke_user_auth_sessions(user_id: int, db_path: Path | None = None) -> None:
+def revoke_user_auth_sessions(user_id: str, db_path: Path | None = None) -> None:
     now = utc_now_iso()
     with _WRITE_LOCK:
         conn = get_conn(db_path)
         conn.execute(
             'UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL',
-            (now, int(user_id)),
+            (now, _clean_user_id(user_id)),
         )
 
 
@@ -458,7 +664,7 @@ def revoke_user_auth_sessions(user_id: int, db_path: Path | None = None) -> None
 def upsert_working_session(
     *,
     job_id: str,
-    user_id: int | None = None,
+    user_id: str | None = None,
     session_name: str | None = None,
     engine: str | None = None,
     kernel: str | None = None,
@@ -498,7 +704,7 @@ def upsert_working_session(
                 params: list[Any] = [now]
                 if user_id is not None and existing['user_id'] is None:
                     updates.append('user_id = ?')
-                    params.append(int(user_id))
+                    params.append(_clean_user_id(user_id))
                 if session_name is not None and str(session_name).strip():
                     updates.append('session_name = ?')
                     params.append(str(session_name).strip()[:80])
@@ -541,7 +747,7 @@ def get_working_session(job_id: str, db_path: Path | None = None) -> dict[str, A
 
 def list_working_sessions(
     *,
-    user_id: int | None = None,
+    user_id: str | None = None,
     include_deleted: bool = False,
     limit: int = 200,
     offset: int = 0,
@@ -551,7 +757,7 @@ def list_working_sessions(
     params: list[Any] = []
     if user_id is not None:
         clauses.append('user_id = ?')
-        params.append(int(user_id))
+        params.append(_clean_user_id(user_id))
     if not include_deleted:
         clauses.append('is_deleted = 0')
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ''
@@ -599,7 +805,7 @@ def record_token_usage(
     *,
     idempotency_key: str,
     job_id: str,
-    user_id: int | None = None,
+    user_id: str | None = None,
     session_name: str | None = None,
     engine: str = '',
     kernel: str = 'solidcraft',
@@ -658,7 +864,7 @@ def record_token_usage(
                 )
                 ws = conn.execute('SELECT * FROM working_sessions WHERE job_id = ?', (clean_job,)).fetchone()
             ws_id = int(ws['id'])
-            eff_user_id = int(user_id) if user_id is not None else ws['user_id']
+            eff_user_id = _clean_user_id(user_id) if user_id is not None else ws['user_id']
             eff_name = (str(session_name or '').strip() or str(ws['session_name'] or clean_job))[:80]
 
             cur = conn.execute(
@@ -779,7 +985,7 @@ def get_admin_usage_summary(
 
 def get_usage_events(
     *,
-    user_id: int | None = None,
+    user_id: str | None = None,
     job_id: str | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
@@ -822,7 +1028,7 @@ def get_usage_events(
 
 def _usage_event_where(
     *,
-    user_id: int | None = None,
+    user_id: str | None = None,
     job_id: str | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
@@ -835,7 +1041,7 @@ def _usage_event_where(
     params: list[Any] = []
     if user_id is not None:
         clauses.append('t.user_id = ?')
-        params.append(int(user_id))
+        params.append(_clean_user_id(user_id))
     if job_id:
         clauses.append('t.job_id = ?')
         params.append(str(job_id).strip())
@@ -862,7 +1068,7 @@ def _usage_event_where(
 
 def count_usage_events(
     *,
-    user_id: int | None = None,
+    user_id: str | None = None,
     job_id: str | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
@@ -894,7 +1100,7 @@ def _escape_like(raw: str) -> str:
 
 def list_active_auth_sessions(
     *,
-    user_id: int | None = None,
+    user_id: str | None = None,
     limit: int = 200,
     db_path: Path | None = None,
 ) -> list[dict[str, Any]]:
@@ -903,13 +1109,13 @@ def list_active_auth_sessions(
     params: list[Any] = [now]
     if user_id is not None:
         clauses.append('s.user_id = ?')
-        params.append(int(user_id))
+        params.append(_clean_user_id(user_id))
     lim = max(1, min(int(limit), 500))
     params.append(lim)
     conn = get_conn(db_path)
     rows = conn.execute(
         f"""
-        SELECT s.id, s.user_id, s.created_at, s.expires_at, s.last_seen_at,
+        SELECT s.id, s.user_id, s.appwrite_session_id, s.created_at, s.expires_at, s.last_seen_at,
                s.ip_address, s.user_agent,
                u.username, u.display_name, u.role, u.is_active
         FROM auth_sessions s
@@ -932,7 +1138,7 @@ def get_auth_session_by_id(session_id: int, db_path: Path | None = None) -> dict
     conn = get_conn(db_path)
     row = conn.execute(
         """
-        SELECT s.id, s.user_id, s.token_hash, s.created_at, s.expires_at, s.last_seen_at,
+        SELECT s.id, s.user_id, s.token_hash, s.appwrite_session_id, s.created_at, s.expires_at, s.last_seen_at,
                s.revoked_at, s.ip_address, s.user_agent,
                u.username, u.display_name, u.role
         FROM auth_sessions s
@@ -958,7 +1164,7 @@ def revoke_auth_session_by_id(session_id: int, db_path: Path | None = None) -> b
 def list_all_working_sessions(
     *,
     status: str | None = None,
-    user_id: int | None = None,
+    user_id: str | None = None,
     engine: str | None = None,
     kernel: str | None = None,
     model: str | None = None,
@@ -988,7 +1194,7 @@ def list_all_working_sessions(
         clauses.append('ws.is_deleted = 0')
     if user_id is not None:
         clauses.append('ws.user_id = ?')
-        params.append(int(user_id))
+        params.append(_clean_user_id(user_id))
     if engine:
         clauses.append('LOWER(ws.engine) = LOWER(?)')
         params.append(str(engine).strip())
@@ -1287,7 +1493,7 @@ def get_unified_activity_feed(*, limit: int = 80, db_path: Path | None = None) -
 
 def log_audit(
     *,
-    actor_user_id: int | None,
+    actor_user_id: str | None,
     action: str,
     target_type: str = '',
     target_id: str = '',
@@ -1312,7 +1518,7 @@ def log_audit(
 def _audit_where(
     *,
     action: str | None = None,
-    actor_user_id: int | None = None,
+    actor_user_id: str | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
     q: str | None = None,
@@ -1324,7 +1530,7 @@ def _audit_where(
         params.append(str(action).strip())
     if actor_user_id is not None:
         clauses.append('a.actor_user_id = ?')
-        params.append(int(actor_user_id))
+        params.append(_clean_user_id(actor_user_id))
     if date_from:
         clauses.append('a.created_at >= ?')
         params.append(str(date_from).strip())
@@ -1344,7 +1550,7 @@ def _audit_where(
 def list_audit_logs(
     *,
     action: str | None = None,
-    actor_user_id: int | None = None,
+    actor_user_id: str | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
     q: str | None = None,
@@ -1375,7 +1581,7 @@ def list_audit_logs(
 def count_audit_logs(
     *,
     action: str | None = None,
-    actor_user_id: int | None = None,
+    actor_user_id: str | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
     q: str | None = None,

@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import auth, builds, config, db, kernels, sessions
+from . import appwrite, auth, builds, config, db, kernels, sessions
 
 _STARTED_AT_ISO = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 _BUILD_ID_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
@@ -170,6 +170,11 @@ def _system_info_payload() -> dict[str, Any]:
             'jobs_size_bytes': jobs_bytes,
         },
         'auth': {
+            'provider': 'appwrite',
+            'configured': appwrite.configured(),
+            'endpoint': appwrite.endpoint(),
+            'project_id': appwrite.project_id(),
+            'admin_label': appwrite.admin_label(),
             'signup_enabled': True,
             'cookie_secure': os.environ.get('CAD_STUDIO_COOKIE_SECURE', '').strip().lower() in ('1', 'true', 'yes'),
             'session_ttl_h': os.environ.get('CAD_STUDIO_SESSION_TTL_H', '168').strip() or '168',
@@ -245,7 +250,7 @@ def dispatch(handler: Any, method: str, parsed: Any) -> bool:
             if not actor:
                 return True
             uid_raw = (qs.get('user_id', [''])[0] or '').strip()
-            uid = int(uid_raw) if uid_raw.isdigit() else None
+            uid = uid_raw or None
             limit = _parse_int((qs.get('limit', ['200'])[0] or ''), 200, minimum=1, maximum=500)
             rows = db.list_active_auth_sessions(user_id=uid, limit=limit)
             handler.send_json({
@@ -260,7 +265,7 @@ def dispatch(handler: Any, method: str, parsed: Any) -> bool:
                 return True
             date_from, date_to = _parse_date_range(qs)
             uid_raw = (qs.get('user_id', [''])[0] or '').strip()
-            uid = int(uid_raw) if uid_raw.isdigit() else None
+            uid = uid_raw or None
             include_deleted = (qs.get('include_deleted', ['1'])[0] or '1') not in ('0', 'false', 'no')
             limit = _parse_int((qs.get('limit', ['100'])[0] or ''), 100, minimum=1, maximum=500)
             offset = _parse_int((qs.get('offset', ['0'])[0] or ''), 0, minimum=0, maximum=100000)
@@ -295,7 +300,7 @@ def dispatch(handler: Any, method: str, parsed: Any) -> bool:
                 return True
             date_from, date_to = _parse_date_range(qs)
             uid_raw = (qs.get('user_id', [''])[0] or '').strip()
-            uid = int(uid_raw) if uid_raw.isdigit() else None
+            uid = uid_raw or None
             kwargs = {
                 'user_id': uid,
                 'job_id': (qs.get('job_id', [''])[0] or '').strip() or None,
@@ -318,7 +323,7 @@ def dispatch(handler: Any, method: str, parsed: Any) -> bool:
                 return True
             date_from, date_to = _parse_date_range(qs)
             actor_raw = (qs.get('actor_user_id', [''])[0] or '').strip()
-            actor_uid = int(actor_raw) if actor_raw.isdigit() else None
+            actor_uid = actor_raw or None
             kwargs = {
                 'action': (qs.get('action', [''])[0] or '').strip() or None,
                 'actor_user_id': actor_uid,
@@ -345,7 +350,7 @@ def dispatch(handler: Any, method: str, parsed: Any) -> bool:
                 return True
             date_from, date_to = _parse_date_range(qs)
             uid_raw = (qs.get('user_id', [''])[0] or '').strip()
-            uid = int(uid_raw) if uid_raw.isdigit() else None
+            uid = uid_raw or None
             rows = db.get_usage_events(
                 user_id=uid,
                 job_id=(qs.get('job_id', [''])[0] or '').strip() or None,
@@ -381,7 +386,7 @@ def dispatch(handler: Any, method: str, parsed: Any) -> bool:
                 return True
             date_from, date_to = _parse_date_range(qs)
             uid_raw = (qs.get('user_id', [''])[0] or '').strip()
-            uid = int(uid_raw) if uid_raw.isdigit() else None
+            uid = uid_raw or None
             include_deleted = (qs.get('include_deleted', ['1'])[0] or '1') not in ('0', 'false', 'no')
             rows, _ = db.list_all_working_sessions(
                 status=(qs.get('status', [''])[0] or '').strip() or None,
@@ -445,6 +450,11 @@ def dispatch(handler: Any, method: str, parsed: Any) -> bool:
             if not target:
                 handler.send_json({'ok': False, 'error': 'Login session not found'}, 404)
                 return True
+            if target.get('appwrite_session_id') and appwrite.admin_api_configured():
+                try:
+                    appwrite.delete_user_session(target['user_id'], target['appwrite_session_id'])
+                except appwrite.AppwriteError:
+                    pass
             revoked = db.revoke_auth_session_by_id(sid)
             db.log_audit(
                 actor_user_id=actor['id'],
@@ -456,16 +466,21 @@ def dispatch(handler: Any, method: str, parsed: Any) -> bool:
             handler.send_json({'ok': True, 'revoked': revoked, 'session_id': sid})
             return True
 
-        m_rev_all = re.fullmatch(r'/api/admin/users/(\d+)/revoke_sessions', path)
+        m_rev_all = re.fullmatch(r'/api/admin/users/([A-Za-z0-9._-]{1,64})/revoke_sessions', path)
         if m_rev_all:
             actor = _require_admin_actor(handler)
             if not actor:
                 return True
-            uid = int(m_rev_all.group(1))
+            uid = m_rev_all.group(1)
             target_user = db.get_user_by_id(uid)
             if not target_user:
                 handler.send_json({'ok': False, 'error': 'User not found'}, 404)
                 return True
+            if appwrite.admin_api_configured():
+                try:
+                    appwrite.delete_user_sessions(uid)
+                except appwrite.AppwriteError:
+                    pass
             db.revoke_user_auth_sessions(uid)
             db.log_audit(
                 actor_user_id=actor['id'],

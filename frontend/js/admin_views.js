@@ -363,19 +363,19 @@ async function submitUserModal(event) {
       await apiFetch(`/api/admin/users/${uid}/update`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ display_name: displayName, email }),
+        body: JSON.stringify({ display_name: displayName, ...(email ? { email } : {}) }),
       });
       showBanner('Updated user profile.');
     } else {
-      const username = (document.getElementById('umUsername')?.value || '').trim();
+      const loginEmail = (document.getElementById('umUsername')?.value || '').trim();
       const role = document.getElementById('umRole')?.value || 'user';
       const password = document.getElementById('umPassword')?.value || '';
       await apiFetch('/api/admin/users', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, display_name: displayName, email, role, password }),
+        body: JSON.stringify({ email: loginEmail, display_name: displayName, role, password }),
       });
-      showBanner(`Created account "${username}".`);
+      showBanner(`Created Appwrite account "${loginEmail}".`);
     }
     closeUserModal();
     loadUsersDirectory();

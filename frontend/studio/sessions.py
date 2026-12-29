@@ -289,7 +289,7 @@ def _create_session(name, engine='', jobs_root=None, backend='', user_id=None):
             from . import db as _db_mod
             _db_mod.upsert_working_session(
                 job_id=job_dir.name,
-                user_id=int(user_id),
+                user_id=str(user_id),
                 session_name=clean,
                 engine=engine_name,
                 kernel=kernel_name,
@@ -694,7 +694,7 @@ def _scan_sessions(limit=50, jobs_root=None, active_ids=None, user_id=None, is_a
             from . import db as _db_mod
             if jobs_root is None:
                 for row in _db_mod.list_working_sessions(
-                    user_id=None if is_admin else int(user_id),
+                    user_id=None if is_admin else str(user_id),
                     include_deleted=False,
                     limit=500,
                 ):
@@ -716,7 +716,7 @@ def _scan_sessions(limit=50, jobs_root=None, active_ids=None, user_id=None, is_a
             break
         ws_row = ws_by_job.get(job_dir.name)
         if user_id is not None and not is_admin:
-            if not ws_row or ws_row.get('user_id') != int(user_id):
+            if not ws_row or ws_row.get('user_id') != str(user_id):
                 continue
         try:
             item = _session_summary(job_dir, active_ids)

@@ -197,10 +197,10 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             date_from = (qs.get('from', [''])[0] or '').strip() or None
             date_to = (qs.get('to', [''])[0] or '').strip() or None
             self.send_json({'ok': True, 'users': db.get_admin_usage_summary(date_from=date_from, date_to=date_to)})
-        elif re.fullmatch(r'/api/admin/usage/users/\d+/sessions', path):
+        elif re.fullmatch(r'/api/admin/usage/users/[A-Za-z0-9._-]{1,64}/sessions', path):
             if not self._auth_admin():
                 return
-            uid = int(path.split('/')[5])
+            uid = path.split('/')[5]
             qs = urllib.parse.parse_qs(parsed.query)
             include_deleted = qs.get('include_deleted', ['1'])[0] not in ('0', 'false', 'no')
             target_user = db.get_user_by_id(uid)
@@ -443,11 +443,11 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 self.send_json({'ok': False, 'error': exc.message}, exc.status)
             except ValueError as exc:
                 self.send_json({'ok': False, 'error': str(exc)}, 400)
-        elif re.fullmatch(r'/api/admin/users/\d+/update', path):
+        elif re.fullmatch(r'/api/admin/users/[A-Za-z0-9._-]{1,64}/update', path):
             actor = self._auth_admin()
             if not actor:
                 return
-            uid = int(path.split('/')[4])
+            uid = path.split('/')[4]
             try:
                 data = self._read_json_body(max_bytes=16384)
                 self.send_json(auth.admin_update_user(actor, uid, data), 200)
