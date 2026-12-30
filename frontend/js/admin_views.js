@@ -8,7 +8,6 @@ import {
   fmtDate,
   fmtNum,
   rangeQueryString,
-  refreshActiveView,
   renderBars,
   showBanner,
   statusChipClass,

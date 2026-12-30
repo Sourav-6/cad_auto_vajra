@@ -1381,10 +1381,14 @@ class SolidWorksDocument:
         raw = None
         get3 = getattr(comp, "GetBodies3", None)
         if callable(get3):
+            out_info = None
             try:
                 import pythoncom
                 from win32com.client import VARIANT
                 out_info = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_VARIANT, None)
+            except Exception:
+                out_info = None
+            try:
                 raw = get3(SW_SOLID_BODY, out_info)
             except Exception:
                 raw = None
