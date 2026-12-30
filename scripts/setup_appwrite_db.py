@@ -100,14 +100,14 @@ SCHEMA: list[dict] = [
             ('string', 'model', {'size': 120, 'required': False, 'default': ''}),
             ('string', 'status', {'size': 40, 'required': True}),
             ('string', 'part_name', {'size': 200, 'required': False, 'default': ''}),
-            ('string', 'prompt_text', {'size': 16384, 'required': False, 'default': ''}),
-            ('string', 'drawings_json', {'size': 4096, 'required': False, 'default': '[]'}),
-            ('string', 'outputs_json', {'size': 8192, 'required': False, 'default': '[]'}),
-            ('string', 'metrics_json', {'size': 4096, 'required': False, 'default': '{}'}),
-            ('string', 'validation_summary', {'size': 4096, 'required': False, 'default': ''}),
-            ('string', 'findings_json', {'size': 16384, 'required': False, 'default': '[]'}),
-            ('string', 'clarification_text', {'size': 8192, 'required': False, 'default': ''}),
-            ('string', 'interactions_json', {'size': 32768, 'required': False, 'default': '[]'}),
+            ('text', 'prompt_text', {'size': 16384, 'required': False, 'default': ''}),
+            ('text', 'drawings_json', {'size': 4096, 'required': False, 'default': '[]'}),
+            ('text', 'outputs_json', {'size': 8192, 'required': False, 'default': '[]'}),
+            ('text', 'metrics_json', {'size': 4096, 'required': False, 'default': '{}'}),
+            ('text', 'validation_summary', {'size': 4096, 'required': False, 'default': ''}),
+            ('text', 'findings_json', {'size': 16384, 'required': False, 'default': '[]'}),
+            ('text', 'clarification_text', {'size': 8192, 'required': False, 'default': ''}),
+            ('text', 'interactions_json', {'size': 32768, 'required': False, 'default': '[]'}),
             ('integer', 'input_tokens', {'required': False, 'minimum': 0, 'default': 0}),
             ('integer', 'cached_tokens', {'required': False, 'minimum': 0, 'default': 0}),
             ('integer', 'output_tokens', {'required': False, 'minimum': 0, 'default': 0}),
@@ -175,6 +175,8 @@ def _create_attr(db_id: str, col_id: str, kind: str, key: str, kwargs: dict) -> 
     try:
         if kind == 'string':
             appwrite.create_string_attribute(col_id, key, kwargs['size'], required=kwargs.get('required', False), default=kwargs.get('default'), db_id=db_id)
+        elif kind == 'text':
+            appwrite.create_text_attribute(col_id, key, kwargs.get('size', 16384), required=kwargs.get('required', False), default=kwargs.get('default'), db_id=db_id)
         elif kind == 'integer':
             appwrite.create_integer_attribute(col_id, key, required=kwargs.get('required', False), minimum=kwargs.get('minimum'), maximum=kwargs.get('maximum'), default=kwargs.get('default'), db_id=db_id)
         elif kind == 'float':
@@ -192,7 +194,7 @@ def _wait_for_attributes(db_id: str, col_id: str, expected_keys: set[str], timeo
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         col = appwrite.get_collection(col_id, db_id=db_id)
-        attrs = col.get('attributes') or []
+        attrs = col.get('attributes') or col.get('columns') or []
         statuses = {str(a.get('key')): str(a.get('status') or '') for a in attrs}
         if expected_keys.issubset(statuses.keys()) and all(statuses[k] == 'available' for k in expected_keys):
             return

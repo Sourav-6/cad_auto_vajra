@@ -12,6 +12,7 @@ import http.cookies
 import json
 import os
 import ssl
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -29,6 +30,8 @@ DEFAULT_COLLECTIONS = {
 }
 APPWRITE_ID_RE = __import__('re').compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 _TIMEOUT_S = 15.0
+_DB_MODE_LOCK = threading.RLock()
+_DB_MODE_CACHE: dict[tuple[str, str, str], str] = {}
 
 
 class AppwriteError(Exception):
@@ -462,25 +465,88 @@ def q_cursor_after(document_id: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Databases REST helpers (server API key only — zero browser access)
+# Databases / TablesDB REST helpers (server API key only — zero browser access)
 # ---------------------------------------------------------------------------
 
-def _db_base(db_id: str | None = None) -> str:
+def reset_db_mode_cache() -> None:
+    with _DB_MODE_LOCK:
+        _DB_MODE_CACHE.clear()
+
+
+def _db_mode_setting() -> str:
+    raw = (os.environ.get('APPWRITE_DB_MODE') or 'auto').strip().lower()
+    if raw in ('tablesdb', 'tables', 'table'):
+        return 'tablesdb'
+    if raw in ('databases', 'database', 'collections', 'documents'):
+        return 'databases'
+    return 'auto'
+
+
+def db_is_tablesdb(db_id: str | None = None) -> bool:
+    """Return True when the target database uses Appwrite 2.x TablesDB endpoints."""
+    setting = _db_mode_setting()
+    if setting == 'tablesdb':
+        return True
+    if setting == 'databases':
+        return False
+    did = db_id or database_id()
+    cache_key = (endpoint(), project_id(), did)
+    with _DB_MODE_LOCK:
+        cached = _DB_MODE_CACHE.get(cache_key)
+    if cached:
+        return cached == 'tablesdb'
+    mode = 'databases'
+    try:
+        info = _request('GET', f'/databases/{urllib.parse.quote(did, safe="")}', use_key=True)
+        if str(info.get('type') or '').strip().lower() == 'tablesdb':
+            mode = 'tablesdb'
+    except AppwriteError as exc:
+        if exc.status == 404:
+            try:
+                _request('GET', f'/tablesdb/{urllib.parse.quote(did, safe="")}', use_key=True)
+                mode = 'tablesdb'
+            except AppwriteError:
+                return False
+        else:
+            # Don't cache transient auth/network errors.
+            raise
+    with _DB_MODE_LOCK:
+        _DB_MODE_CACHE[cache_key] = mode
+    return mode == 'tablesdb'
+
+
+def _db_base(db_id: str | None = None, *, tablesdb: bool | None = None) -> str:
     did = urllib.parse.quote(db_id or database_id(), safe='')
-    return f'/databases/{did}'
+    use_tables = db_is_tablesdb(db_id) if tablesdb is None else bool(tablesdb)
+    prefix = '/tablesdb' if use_tables else '/databases'
+    return f'{prefix}/{did}'
 
 
-def _col_base(col_id: str, db_id: str | None = None) -> str:
+def _col_base(col_id: str, db_id: str | None = None, *, tablesdb: bool | None = None) -> str:
     cid = urllib.parse.quote(col_id, safe='')
-    return f'{_db_base(db_id)}/collections/{cid}'
+    use_tables = db_is_tablesdb(db_id) if tablesdb is None else bool(tablesdb)
+    segment = 'tables' if use_tables else 'collections'
+    return f'{_db_base(db_id, tablesdb=use_tables)}/{segment}/{cid}'
 
 
 def create_database(db_id: str, name: str) -> dict[str, Any]:
+    use_tables = _db_mode_setting() == 'tablesdb'
+    if use_tables:
+        return _request('POST', '/tablesdb', payload={'databaseId': db_id, 'name': name, 'enabled': True}, use_key=True)
     return _request('POST', '/databases', payload={'databaseId': db_id, 'name': name, 'enabled': True}, use_key=True)
 
 
 def get_database(db_id: str | None = None) -> dict[str, Any]:
-    return _request('GET', _db_base(db_id), use_key=True)
+    did = urllib.parse.quote(db_id or database_id(), safe='')
+    if _db_mode_setting() == 'tablesdb':
+        return _request('GET', f'/tablesdb/{did}', use_key=True)
+    info = _request('GET', f'/databases/{did}', use_key=True)
+    if _db_mode_setting() == 'auto':
+        cache_key = (endpoint(), project_id(), db_id or database_id())
+        mode = 'tablesdb' if str(info.get('type') or '').strip().lower() == 'tablesdb' else 'databases'
+        with _DB_MODE_LOCK:
+            _DB_MODE_CACHE[cache_key] = mode
+    return info
 
 
 def create_collection(
@@ -492,9 +558,23 @@ def create_collection(
     db_id: str | None = None,
 ) -> dict[str, Any]:
     # Default permissions=[] enforces server-API-key-only access (no Role.any/Role.users).
+    use_tables = db_is_tablesdb(db_id)
+    if use_tables:
+        return _request(
+            'POST',
+            f'{_db_base(db_id, tablesdb=True)}/tables',
+            payload={
+                'tableId': col_id,
+                'name': name,
+                'permissions': list(permissions or []),
+                'rowSecurity': bool(document_security),
+                'enabled': True,
+            },
+            use_key=True,
+        )
     return _request(
         'POST',
-        f'{_db_base(db_id)}/collections',
+        f'{_db_base(db_id, tablesdb=False)}/collections',
         payload={
             'collectionId': col_id,
             'name': name,
@@ -507,12 +587,21 @@ def create_collection(
 
 
 def get_collection(col_id: str, *, db_id: str | None = None) -> dict[str, Any]:
-    return _request('GET', _col_base(col_id, db_id), use_key=True)
+    use_tables = db_is_tablesdb(db_id)
+    return _request('GET', _col_base(col_id, db_id, tablesdb=use_tables), use_key=True)
 
 
 def list_collections(*, db_id: str | None = None) -> list[dict[str, Any]]:
-    data = _request('GET', f'{_db_base(db_id)}/collections', use_key=True)
-    return list(data.get('collections') or [])
+    use_tables = db_is_tablesdb(db_id)
+    segment = 'tables' if use_tables else 'collections'
+    data = _request('GET', f'{_db_base(db_id, tablesdb=use_tables)}/{segment}', use_key=True)
+    return list(data.get(segment) or data.get('tables') or data.get('collections') or [])
+
+
+def _attr_path(col_id: str, kind: str, db_id: str | None = None) -> str:
+    use_tables = db_is_tablesdb(db_id)
+    segment = 'columns' if use_tables else 'attributes'
+    return f'{_col_base(col_id, db_id, tablesdb=use_tables)}/{segment}/{kind}'
 
 
 def create_string_attribute(
@@ -527,7 +616,25 @@ def create_string_attribute(
     payload: dict[str, Any] = {'key': key, 'size': int(size), 'required': bool(required), 'array': False}
     if not required and default is not None:
         payload['default'] = default
-    return _request('POST', f'{_col_base(col_id, db_id)}/attributes/string', payload=payload, use_key=True)
+    return _request('POST', _attr_path(col_id, 'string', db_id), payload=payload, use_key=True)
+
+
+def create_text_attribute(
+    col_id: str,
+    key: str,
+    size: int = 16384,
+    *,
+    required: bool = False,
+    default: str | None = None,
+    db_id: str | None = None,
+) -> dict[str, Any]:
+    """Create an off-row text column on TablesDB (or string attribute on legacy Databases)."""
+    if db_is_tablesdb(db_id):
+        payload: dict[str, Any] = {'key': key, 'required': bool(required), 'array': False}
+        if not required and default is not None:
+            payload['default'] = default
+        return _request('POST', _attr_path(col_id, 'text', db_id), payload=payload, use_key=True)
+    return create_string_attribute(col_id, key, size, required=required, default=default, db_id=db_id)
 
 
 def create_integer_attribute(
@@ -547,7 +654,7 @@ def create_integer_attribute(
         payload['max'] = int(maximum)
     if not required and default is not None:
         payload['default'] = int(default)
-    return _request('POST', f'{_col_base(col_id, db_id)}/attributes/integer', payload=payload, use_key=True)
+    return _request('POST', _attr_path(col_id, 'integer', db_id), payload=payload, use_key=True)
 
 
 def create_float_attribute(
@@ -561,7 +668,7 @@ def create_float_attribute(
     payload: dict[str, Any] = {'key': key, 'required': bool(required), 'array': False}
     if not required and default is not None:
         payload['default'] = float(default)
-    return _request('POST', f'{_col_base(col_id, db_id)}/attributes/float', payload=payload, use_key=True)
+    return _request('POST', _attr_path(col_id, 'float', db_id), payload=payload, use_key=True)
 
 
 def create_boolean_attribute(
@@ -575,7 +682,7 @@ def create_boolean_attribute(
     payload: dict[str, Any] = {'key': key, 'required': bool(required), 'array': False}
     if not required and default is not None:
         payload['default'] = bool(default)
-    return _request('POST', f'{_col_base(col_id, db_id)}/attributes/boolean', payload=payload, use_key=True)
+    return _request('POST', _attr_path(col_id, 'boolean', db_id), payload=payload, use_key=True)
 
 
 def create_index(
@@ -587,10 +694,12 @@ def create_index(
     orders: list[str] | None = None,
     db_id: str | None = None,
 ) -> dict[str, Any]:
-    payload: dict[str, Any] = {'key': key, 'type': index_type, 'attributes': list(attributes)}
+    use_tables = db_is_tablesdb(db_id)
+    field_key = 'columns' if use_tables else 'attributes'
+    payload: dict[str, Any] = {'key': key, 'type': index_type, field_key: list(attributes)}
     if orders:
         payload['orders'] = list(orders)
-    return _request('POST', f'{_col_base(col_id, db_id)}/indexes', payload=payload, use_key=True)
+    return _request('POST', f'{_col_base(col_id, db_id, tablesdb=use_tables)}/indexes', payload=payload, use_key=True)
 
 
 def create_document(
@@ -601,17 +710,27 @@ def create_document(
     permissions: list[str] | None = None,
     db_id: str | None = None,
 ) -> dict[str, Any]:
-    payload: dict[str, Any] = {
+    use_tables = db_is_tablesdb(db_id)
+    if use_tables:
+        payload: dict[str, Any] = {
+            'rowId': document_id or unique_id(),
+            'data': dict(data),
+            'permissions': list(permissions or []),
+        }
+        return _request('POST', f'{_col_base(col_id, db_id, tablesdb=True)}/rows', payload=payload, use_key=True)
+    payload = {
         'documentId': document_id or unique_id(),
         'data': dict(data),
         'permissions': list(permissions or []),
     }
-    return _request('POST', f'{_col_base(col_id, db_id)}/documents', payload=payload, use_key=True)
+    return _request('POST', f'{_col_base(col_id, db_id, tablesdb=False)}/documents', payload=payload, use_key=True)
 
 
 def get_document(col_id: str, document_id: str, *, db_id: str | None = None) -> dict[str, Any]:
+    use_tables = db_is_tablesdb(db_id)
+    segment = 'rows' if use_tables else 'documents'
     did = urllib.parse.quote(str(document_id), safe='')
-    return _request('GET', f'{_col_base(col_id, db_id)}/documents/{did}', use_key=True)
+    return _request('GET', f'{_col_base(col_id, db_id, tablesdb=use_tables)}/{segment}/{did}', use_key=True)
 
 
 def update_document(
@@ -622,16 +741,20 @@ def update_document(
     permissions: list[str] | None = None,
     db_id: str | None = None,
 ) -> dict[str, Any]:
+    use_tables = db_is_tablesdb(db_id)
+    segment = 'rows' if use_tables else 'documents'
     did = urllib.parse.quote(str(document_id), safe='')
     payload: dict[str, Any] = {'data': dict(data)}
     if permissions is not None:
         payload['permissions'] = list(permissions)
-    return _request('PATCH', f'{_col_base(col_id, db_id)}/documents/{did}', payload=payload, use_key=True)
+    return _request('PATCH', f'{_col_base(col_id, db_id, tablesdb=use_tables)}/{segment}/{did}', payload=payload, use_key=True)
 
 
 def delete_document(col_id: str, document_id: str, *, db_id: str | None = None) -> dict[str, Any]:
+    use_tables = db_is_tablesdb(db_id)
+    segment = 'rows' if use_tables else 'documents'
     did = urllib.parse.quote(str(document_id), safe='')
-    return _request('DELETE', f'{_col_base(col_id, db_id)}/documents/{did}', use_key=True)
+    return _request('DELETE', f'{_col_base(col_id, db_id, tablesdb=use_tables)}/{segment}/{did}', use_key=True)
 
 
 def list_documents(
@@ -640,10 +763,15 @@ def list_documents(
     queries: list[str] | None = None,
     db_id: str | None = None,
 ) -> dict[str, Any]:
+    use_tables = db_is_tablesdb(db_id)
+    segment = 'rows' if use_tables else 'documents'
     q_params: dict[str, Any] = {}
     if queries:
         q_params['queries[]'] = list(queries)
-    return _request('GET', f'{_col_base(col_id, db_id)}/documents', use_key=True, query=q_params or None)
+    resp = _request('GET', f'{_col_base(col_id, db_id, tablesdb=use_tables)}/{segment}', use_key=True, query=q_params or None)
+    if use_tables and isinstance(resp, dict) and 'documents' not in resp and 'rows' in resp:
+        resp = {**resp, 'documents': list(resp.get('rows') or [])}
+    return resp
 
 
 def list_all_documents(
@@ -653,7 +781,7 @@ def list_all_documents(
     max_docs: int = 5000,
     db_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Fetch documents across pages via cursorAfter (respects Appwrite 100/page limit)."""
+    """Fetch documents/rows across pages via cursorAfter (respects Appwrite 100/page limit)."""
     base_queries = list(queries or [])
     out: list[dict[str, Any]] = []
     cursor = ''
@@ -663,7 +791,7 @@ def list_all_documents(
         if cursor:
             page_queries.append(q_cursor_after(cursor))
         resp = list_documents(col_id, queries=page_queries, db_id=db_id)
-        docs = list(resp.get('documents') or [])
+        docs = list(resp.get('documents') or resp.get('rows') or [])
         out.extend(docs)
         if len(docs) < page_limit:
             break
