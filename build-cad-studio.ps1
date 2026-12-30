@@ -43,7 +43,8 @@ if ($CleanOnly) { Write-Host "Clean complete."; exit 0 }
 if (-not $SkipInstall) {
     Write-Host "==> Installing build/runtime deps"
     & $Python -m pip install --upgrade pip
-    & $Python -m pip install --upgrade pyinstaller pymupdf pywin32
+    & $Python -m pip install --upgrade -r (Join-Path $root "requirements.txt")
+    & $Python -m pip install --upgrade pyinstaller pywin32
 }
 
 # Sanity check
@@ -78,6 +79,7 @@ $pyiArgs = @(
     "--collect-submodules", "studio",
     "--hidden-import", "pdf_cad",
     "--hidden-import", "cad_synthesizer",
+    "--hidden-import", "blueprint_analyzer",
     "--hidden-import", "codex_acp_bridge",
     "--hidden-import", "api_agent_bridge",
     "--hidden-import", "studio.admin_api",

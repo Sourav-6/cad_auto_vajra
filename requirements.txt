@@ -1,0 +1,6 @@
+# Core runtime dependencies for blueprint analysis and evidence extraction.
+# Install with: python -m pip install -r requirements.txt
+numpy>=1.26
+opencv-python-headless>=4.8,<5
+PyMuPDF>=1.24,<2
+Pillow>=10.0
