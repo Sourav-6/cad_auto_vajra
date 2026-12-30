@@ -13,7 +13,7 @@ import {
   showBanner,
   statusChipClass,
   updateSidebarBadges,
-} from './admin.js?v=20261228d';
+} from './admin.js?v=20261230a';
 
 const _vs = {
   users: [],
@@ -23,6 +23,9 @@ const _vs = {
   allSessionsStatus: 'all',
   allSessionsOffset: 0,
   allSessionsTotal: 0,
+  wrStatus: 'all',
+  wrOffset: 0,
+  wrTotal: 0,
   tokensOffset: 0,
   tokensTotal: 0,
   auditOffset: 0,
@@ -84,15 +87,17 @@ export async function openSessionDrawer(jobId) {
     const data = await apiFetch(`/api/admin/usage/sessions/${encodeURIComponent(jobId)}/detail`);
     const ws = data.session || {};
     const owner = data.user;
-    const disk = data.disk_details;
+    const disk = data.disk_details || data.saved_details;
+    const isSavedOnly = !data.disk_details && Boolean(data.saved_details);
     const runs = data.runs || [];
 
-    if (titleEl) titleEl.textContent = ws.session_name || jobId;
+    if (titleEl) titleEl.textContent = ws.session_name || (disk && disk.part_name) || jobId;
     if (subEl) {
       const bits = [jobId];
       if (owner) bits.push(`Owner: ${owner.display_name || owner.username}`);
       bits.push(`Updated ${fmtDate(ws.updated_at)}`);
-      if (ws.is_deleted) bits.push('Soft-deleted (history retained)');
+      if (ws.is_deleted) bits.push('Soft-deleted (history retained in Appwrite)');
+      else if (isSavedOnly) bits.push('Loaded from Appwrite work record');
       subEl.textContent = bits.join(' · ');
     }
 
@@ -106,6 +111,9 @@ export async function openSessionDrawer(jobId) {
     bodyEl.appendChild(statsRow);
 
     if (disk) {
+      if (isSavedOnly) {
+        bodyEl.appendChild(el('div', { className: 'adm-chip is-warn' }, 'Local CAD files are absent on this PC (deleted or built on another machine); showing permanent Appwrite work record.'));
+      }
       const cadRow = el('div', { className: 'adm-token-split' });
       cadRow.appendChild(el('span', { className: 'adm-chip' }, `Part: ${disk.part_name || '—'}`));
       cadRow.appendChild(el('span', { className: 'adm-chip' }, `Volume: ${disk.volume_mm3 != null ? fmtNum(disk.volume_mm3) + ' mm³' : '—'}`));
@@ -122,17 +130,26 @@ export async function openSessionDrawer(jobId) {
         bodyEl.appendChild(el('strong', { className: 'adm-muted' }, 'REVIEW / FAILURE SUMMARY'));
         bodyEl.appendChild(el('pre', { className: 'adm-prompt-box' }, disk.failure_reason || disk.review_summary));
       }
-
-      const links = el('div', { className: 'adm-table-actions' });
-      for (const out of (disk.outputs || [])) {
-        const href = safeInternalUrl(out.url);
-        if (href) links.appendChild(el('a', { href, target: '_blank', rel: 'noopener', className: 'btn btn-sm' }, `Download ${out.name}`));
+      if (disk.clarification_text) {
+        bodyEl.appendChild(el('strong', { className: 'adm-muted' }, 'CLARIFICATION'));
+        bodyEl.appendChild(el('pre', { className: 'adm-prompt-box' }, disk.clarification_text));
       }
-      const pdfUrl = safeInternalUrl(disk.analytics_pdf_url);
-      if (pdfUrl) links.appendChild(el('a', { href: pdfUrl, target: '_blank', rel: 'noopener', className: 'btn btn-sm' }, 'Analytics PDF'));
-      if (links.childNodes.length) bodyEl.appendChild(links);
+
+      if (!isSavedOnly) {
+        const links = el('div', { className: 'adm-table-actions' });
+        for (const out of (disk.outputs || [])) {
+          const href = safeInternalUrl(out.url);
+          if (href) links.appendChild(el('a', { href, target: '_blank', rel: 'noopener', className: 'btn btn-sm' }, `Download ${out.name}`));
+        }
+        const pdfUrl = safeInternalUrl(disk.analytics_pdf_url);
+        if (pdfUrl) links.appendChild(el('a', { href: pdfUrl, target: '_blank', rel: 'noopener', className: 'btn btn-sm' }, 'Analytics PDF'));
+        if (links.childNodes.length) bodyEl.appendChild(links);
+      } else if ((disk.outputs || []).length) {
+        const names = disk.outputs.map((o) => (typeof o === 'object' ? `${o.name} (${fmtBytes(o.size)})` : String(o))).join(', ');
+        bodyEl.appendChild(el('div', { className: 'adm-muted' }, `Recorded artifacts: ${names}`));
+      }
     } else {
-      bodyEl.appendChild(el('div', { className: 'adm-chip is-warn' }, 'CAD files were removed from disk; SQLite token ledger is preserved below.'));
+      bodyEl.appendChild(el('div', { className: 'adm-chip is-warn' }, 'No local CAD files or saved work record found for this session.'));
     }
 
     bodyEl.appendChild(el('strong', { className: 'adm-muted' }, `METERED RUNS (${runs.length})`));
@@ -282,7 +299,11 @@ export async function loadLiveMonitor() {
                 : `Revoke active login session for ${s.username}?`;
               if (!window.confirm(msg)) return;
               try {
-                await apiFetch(`/api/admin/auth_sessions/${s.id}/revoke`, { method: 'POST' });
+                await apiFetch(`/api/admin/auth_sessions/${encodeURIComponent(s.id)}/revoke`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ user_id: s.user_id }),
+                });
                 showBanner(`Revoked login session #${s.id}.`);
                 if (isCurrent) window.location.assign('/');
                 else loadLiveMonitor();
@@ -567,12 +588,39 @@ async function selectUser(userId) {
   }
 
   try {
-    const [sessData, auditData] = await Promise.all([
-      apiFetch(`/api/admin/usage/users/${userId}/sessions?include_deleted=1`),
-      apiFetch(`/api/admin/audit?actor_user_id=${userId}&limit=25`),
+    const [sessData, wrData, auditData] = await Promise.all([
+      apiFetch(`/api/admin/usage/users/${encodeURIComponent(userId)}/sessions?include_deleted=1`),
+      apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/work-records?limit=25`),
+      apiFetch(`/api/admin/audit?actor_user_id=${encodeURIComponent(userId)}&limit=25`),
     ]);
     _vs.selectedUserSessions = sessData.sessions || [];
     renderSelectedUserSessions();
+    const wrBody = document.getElementById('usrWorkRecordsBody');
+    if (wrBody) {
+      wrBody.replaceChildren();
+      const recs = wrData.records || [];
+      if (!recs.length) {
+        const tr = el('tr');
+        tr.appendChild(el('td', { colspan: '6', className: 'adm-empty-cell' }, 'No work records saved yet.'));
+        wrBody.appendChild(tr);
+      } else {
+        for (const r of recs) {
+          const tr = el('tr');
+          const titleTd = el('td');
+          titleTd.appendChild(el('strong', {}, r.session_name || r.job_id));
+          if (r.part_name) titleTd.appendChild(el('div', { className: 'adm-cell-sub' }, r.part_name));
+          tr.append(
+            el('td', {}, fmtDate(r.created_at)),
+            el('td', {}, r.event_type || 'build'),
+            titleTd,
+            el('td', {}, el('span', { className: statusChipClass(r.status) }, (r.status || '—').replace('_', ' '))),
+            el('td', { className: 'num adm-tok-total' }, fmtNum(r.total_tokens)),
+            el('td', {}, el('button', { type: 'button', className: 'btn btn-sm', onclick: () => openWorkRecordDrawer(r.id) }, 'View')),
+          );
+          wrBody.appendChild(tr);
+        }
+      }
+    }
     const auditBox = document.getElementById('usrAuditList');
     if (auditBox) {
       auditBox.replaceChildren();
@@ -660,7 +708,7 @@ export async function loadSessionsView() {
               type: 'button',
               className: 'btn btn-sm',
               onclick: async () => {
-                if (!window.confirm(`Archive / delete session "${s.session_name || s.job_id}"? Token history will remain in SQLite.`)) return;
+                if (!window.confirm(`Archive / delete session "${s.session_name || s.job_id}"? Admin work history will remain in Appwrite.`)) return;
                 try {
                   await apiFetch(`/api/admin/sessions/${encodeURIComponent(s.job_id)}/delete`, { method: 'POST' });
                   showBanner(`Archived session ${s.job_id}.`);
@@ -767,13 +815,15 @@ export async function loadAuditAndSystem() {
       const d = sysData.database || {};
       const st = sysData.storage || {};
       const a = sysData.auth || {};
+      const colSummary = Object.entries(d.collections || {}).map(([k, v]) => `${k}:${v}`).join(' · ');
       const cards = [
         ['Server Endpoint', `${s.host || '127.0.0.1'}:${s.port || '8080'}`],
         ['Runtime', `Python ${s.python_version || '—'} · ${s.platform || '—'}`],
         ['Server Started', fmtDate(s.started_at)],
-        ['SQLite Database', `${fmtBytes(d.size_bytes)} (WAL: ${fmtBytes(d.wal_bytes)}) · v${d.schema_version || 1}`],
-        ['Jobs Folder Storage', `${fmtNum(st.job_folder_count)} folders · ${fmtBytes(st.jobs_size_bytes)}`],
-        ['Auth Config', `Self-signup: ${a.signup_enabled ? 'On' : 'Off'} · TTL: ${a.session_ttl_h || 168}h`],
+        ['Appwrite Database', `${d.database_id || 'unconfigured'} (${d.healthy ? 'healthy' : 'check setup'})`],
+        ['Collections', colSummary || 'not configured'],
+        ['Local Jobs Storage', `${fmtNum(st.job_folder_count)} folders · ${fmtBytes(st.jobs_size_bytes)}`],
+        ['Auth Provider', `${a.provider || 'appwrite'} · TTL: ${a.session_ttl_h || 168}h`],
       ];
       sysBox.replaceChildren();
       for (const [label, val] of cards) {
@@ -871,4 +921,167 @@ export function initAdminViews() {
   document.getElementById('auditSearch')?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { _vs.auditOffset = 0; loadAuditAndSystem(); }
   });
+
+  document.querySelectorAll('#wrStatusPills .adm-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      _vs.wrStatus = btn.dataset.status || 'all';
+      _vs.wrOffset = 0;
+      document.querySelectorAll('#wrStatusPills .adm-pill').forEach((b) => b.classList.toggle('is-active', b === btn));
+      loadWorkRecordsView();
+    });
+  });
+  let wrTimer = null;
+  document.getElementById('wrSearch')?.addEventListener('input', () => {
+    clearTimeout(wrTimer);
+    wrTimer = setTimeout(() => { _vs.wrOffset = 0; loadWorkRecordsView(); }, 220);
+  });
+  document.getElementById('wrTypeFilter')?.addEventListener('change', () => { _vs.wrOffset = 0; loadWorkRecordsView(); });
+  document.getElementById('wrEngineFilter')?.addEventListener('change', () => { _vs.wrOffset = 0; loadWorkRecordsView(); });
+  document.getElementById('btnExportWorkRecordsCsv')?.addEventListener('click', () => {
+    window.location.assign(`/api/admin/export/work-records.csv?${workRecordsFilterQuery()}`);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// View 4b: Work Records (Permanent Admin-Only History)
+// ---------------------------------------------------------------------------
+
+function workRecordsFilterQuery(extra = {}) {
+  return rangeQueryString({
+    status: _vs.wrStatus,
+    q: (document.getElementById('wrSearch')?.value || '').trim(),
+    event_type: document.getElementById('wrTypeFilter')?.value || '',
+    engine: document.getElementById('wrEngineFilter')?.value || '',
+    ...extra,
+  });
+}
+
+export async function openWorkRecordDrawer(recordId) {
+  const backdrop = document.getElementById('sessionDrawerBackdrop');
+  const titleEl = document.getElementById('drawerTitle');
+  const subEl = document.getElementById('drawerSubtitle');
+  const bodyEl = document.getElementById('drawerBody');
+  if (!backdrop || !bodyEl) return;
+  backdrop.hidden = false;
+  if (titleEl) titleEl.textContent = 'Work Record';
+  if (subEl) subEl.textContent = 'Loading from Appwrite...';
+  bodyEl.replaceChildren(el('div', { className: 'adm-empty-state' }, 'Loading...'));
+  try {
+    const data = await apiFetch(`/api/admin/work-records/${encodeURIComponent(recordId)}`);
+    const r = data.record || {};
+    const m = r.metrics || {};
+    if (titleEl) titleEl.textContent = r.session_name || r.part_name || r.job_id;
+    if (subEl) subEl.textContent = `${r.display_name || r.username || 'user'} · ${r.event_type} · ${fmtDate(r.created_at)} · ${r.job_id}`;
+    bodyEl.replaceChildren();
+    const topChips = el('div', { className: 'adm-token-split' });
+    topChips.append(
+      el('span', { className: statusChipClass(r.status) }, (r.status || '—').replace('_', ' ')),
+      el('span', { className: 'adm-chip' }, `Part: ${r.part_name || '—'}`),
+      el('span', { className: 'adm-chip' }, `Engine: ${r.engine || '—'} / ${r.kernel || 'solidcraft'}`),
+      el('span', { className: 'adm-chip' }, `Model: ${r.model || '—'}`),
+      el('span', { className: 'adm-chip' }, `Duration: ${r.duration_s != null ? Number(r.duration_s).toFixed(1) + 's' : '—'}`),
+      el('span', { className: 'adm-chip' }, `Tokens: ${fmtNum(r.total_tokens)}`),
+    );
+    bodyEl.appendChild(topChips);
+
+    const metChips = el('div', { className: 'adm-token-split' });
+    metChips.append(
+      el('span', { className: 'adm-chip' }, `Volume: ${m.volume_mm3 != null ? fmtNum(m.volume_mm3) + ' mm³' : '—'}`),
+      el('span', { className: 'adm-chip' }, `Target: ${m.target_volume_mm3 != null ? fmtNum(m.target_volume_mm3) + ' mm³' : '—'}`),
+      el('span', { className: 'adm-chip' }, `Bodies: ${m.body_count ?? '—'}`),
+      el('span', { className: 'adm-chip' }, `Closed: ${m.closed == null ? '—' : String(m.closed)}`),
+      el('span', { className: 'adm-chip' }, `Features: ${m.features ?? '—'}`),
+    );
+    bodyEl.appendChild(metChips);
+
+    if (r.prompt_text) {
+      bodyEl.appendChild(el('strong', { className: 'adm-muted' }, 'PROMPT / SPEC'));
+      bodyEl.appendChild(el('pre', { className: 'adm-prompt-box' }, r.prompt_text));
+    }
+    if (r.validation_summary) {
+      bodyEl.appendChild(el('strong', { className: 'adm-muted' }, 'VALIDATION / REVIEW SUMMARY'));
+      bodyEl.appendChild(el('pre', { className: 'adm-prompt-box' }, r.validation_summary));
+    }
+    if (r.clarification_text) {
+      bodyEl.appendChild(el('strong', { className: 'adm-muted' }, 'CLARIFICATION'));
+      bodyEl.appendChild(el('pre', { className: 'adm-prompt-box' }, r.clarification_text));
+    }
+    const drawNames = (r.drawings || []).map((d) => (typeof d === 'object' ? `${d.name} (${fmtBytes(d.size)})` : String(d))).join(', ');
+    if (drawNames) bodyEl.appendChild(el('div', { className: 'adm-muted' }, `Input drawings: ${drawNames}`));
+    const outNames = (r.outputs || []).map((o) => (typeof o === 'object' ? `${o.name} (${fmtBytes(o.size)})` : String(o))).join(', ');
+    if (outNames) bodyEl.appendChild(el('div', { className: 'adm-muted' }, `Outputs: ${outNames}`));
+    if (data.has_local_files && (r.outputs || []).length) {
+      const links = el('div', { className: 'adm-table-actions' });
+      for (const o of (r.outputs || [])) {
+        const href = typeof o === 'object' ? safeInternalUrl(o.url) : '';
+        if (href) links.appendChild(el('a', { href, target: '_blank', rel: 'noopener', className: 'btn btn-sm' }, `Download ${o.name}`));
+      }
+      if (links.childNodes.length) bodyEl.appendChild(links);
+    }
+
+    if ((r.findings || []).length) {
+      bodyEl.appendChild(el('strong', { className: 'adm-muted' }, `FINDINGS (${r.findings.length})`));
+      const fBox = el('pre', { className: 'adm-prompt-box' }, r.findings.map((f) => (typeof f === 'object' ? `${f.item}: ${f.issue}` : String(f))).join('\n'));
+      bodyEl.appendChild(fBox);
+    }
+
+    if ((r.interactions || []).length) {
+      bodyEl.appendChild(el('strong', { className: 'adm-muted' }, `TIMELINE SNAPSHOT (${r.interactions.length})`));
+      const feed = el('div', { className: 'adm-feed adm-feed-compact' });
+      for (const ev of r.interactions.slice().reverse()) {
+        const row = el('div', { className: 'adm-feed-item' });
+        const b = el('div', { className: 'adm-feed-body' });
+        b.appendChild(el('strong', {}, ev.title || ev.kind || 'event'));
+        b.appendChild(el('span', {}, `${fmtDate(ev.ts)}${ev.summary ? ' · ' + String(ev.summary).slice(0, 140) : ''}`));
+        row.appendChild(b);
+        feed.appendChild(row);
+      }
+      bodyEl.appendChild(feed);
+    }
+  } catch (err) {
+    bodyEl.replaceChildren(el('div', { className: 'adm-form-err' }, err.message || 'Could not load work record.'));
+  }
+}
+
+export async function loadWorkRecordsView() {
+  try {
+    const limit = 50;
+    const data = await apiFetch(`/api/admin/work-records?${workRecordsFilterQuery({ limit, offset: _vs.wrOffset })}`);
+    const records = data.records || [];
+    _vs.wrTotal = Number(data.total || 0);
+    const tbody = document.getElementById('wrBody');
+    if (tbody) {
+      tbody.replaceChildren();
+      if (!records.length) {
+        const tr = el('tr');
+        tr.appendChild(el('td', { colspan: '9', className: 'adm-empty-cell' }, 'No work records match these filters.'));
+        tbody.appendChild(tr);
+      } else {
+        for (const r of records) {
+          const tr = el('tr');
+          const sessTd = el('td');
+          sessTd.appendChild(el('strong', {}, r.session_name || r.job_id));
+          sessTd.appendChild(el('div', { className: 'adm-cell-sub' }, r.job_id));
+          tr.append(
+            el('td', {}, fmtDate(r.created_at)),
+            el('td', {}, r.display_name || r.username || 'unassigned'),
+            sessTd,
+            el('td', {}, r.part_name || '—'),
+            el('td', {}, r.event_type || 'build'),
+            el('td', {}, `${r.engine || '—'} / ${r.kernel || 'solidcraft'}`),
+            el('td', {}, el('span', { className: statusChipClass(r.status) }, (r.status || '—').replace('_', ' '))),
+            el('td', { className: 'num adm-tok-total' }, fmtNum(r.total_tokens)),
+            el('td', {}, el('button', { type: 'button', className: 'btn btn-sm', onclick: () => openWorkRecordDrawer(r.id) }, 'View')),
+          );
+          tbody.appendChild(tr);
+        }
+      }
+    }
+    renderPager(document.getElementById('wrPager'), _vs.wrOffset, limit, _vs.wrTotal, (next) => {
+      _vs.wrOffset = next;
+      loadWorkRecordsView();
+    });
+  } catch (err) {
+    showBanner(err.message || 'Failed to load work records.', true);
+  }
 }
