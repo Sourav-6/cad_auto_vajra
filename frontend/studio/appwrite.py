@@ -19,6 +19,7 @@ from typing import Any
 
 DEFAULT_ENDPOINT = 'https://cloud.appwrite.io/v1'
 DEFAULT_ADMIN_LABEL = 'admin'
+DEFAULT_USER_AGENT = 'SolidFlow-CAD-Studio/1.0'
 APPWRITE_ID_RE = __import__('re').compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 _TIMEOUT_S = 15.0
 
@@ -153,6 +154,7 @@ def _request(
     headers = {
         'X-Appwrite-Project': project_id(),
         'Accept': 'application/json',
+        'User-Agent': DEFAULT_USER_AGENT,
     }
     data = None
     if payload is not None:
@@ -181,7 +183,7 @@ def _request(
             body = json.loads(raw) if raw.strip().startswith('{') else {}
         except ValueError:
             body = {}
-        message = str(body.get('message') or raw.strip()[:200] or 'Appwrite request failed.')
+        message = str(body.get('message') or body.get('detail') or body.get('title') or raw.strip()[:200] or 'Appwrite request failed.')
         raise AppwriteError(err.code, message, int(body.get('code') or 0), str(body.get('type') or '')) from err
     except urllib.error.URLError as err:
         if isinstance(err.reason, ssl.SSLCertVerificationError):

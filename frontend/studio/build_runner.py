@@ -551,8 +551,8 @@ def run_stream_build(
     requested_session_dir = sessions._resolve_session_dir(session_id) if session_id else None
     if session_id and requested_session_dir is None:
         emit('log', {'text': f'[SESSION] Unknown session {session_id}; creating a new one.', 'level': 'warning'})
-    elif requested_session_dir is not None and requested_session_dir.name in builds._active_job_ids():
-        builds._stop_active_builds_for_job(requested_session_dir.name)
+    elif requested_session_dir is not None and requested_session_dir.name in builds._active_job_ids(exclude_build_id=build_id):
+        builds._stop_active_builds_for_job(requested_session_dir.name, exclude_build_id=build_id)
         emit('log', {'text': '[SESSION] Replaced lingering build in this session folder; starting build.', 'level': 'muted'})
 
     combo_error = kernels._kernel_combination_error(kernel, engine)
