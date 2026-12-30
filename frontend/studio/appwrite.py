@@ -20,6 +20,13 @@ from typing import Any
 DEFAULT_ENDPOINT = 'https://cloud.appwrite.io/v1'
 DEFAULT_ADMIN_LABEL = 'admin'
 DEFAULT_USER_AGENT = 'SolidFlow-CAD-Studio/1.0'
+DEFAULT_DATABASE_ID = 'cad_studio'
+DEFAULT_COLLECTIONS = {
+    'working_sessions': 'working_sessions',
+    'token_usage_events': 'token_usage_events',
+    'work_records': 'work_records',
+    'audit_logs': 'audit_logs',
+}
 APPWRITE_ID_RE = __import__('re').compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 _TIMEOUT_S = 15.0
 
@@ -57,6 +64,20 @@ def configured() -> bool:
 
 def admin_api_configured() -> bool:
     return configured() and bool(api_key())
+
+
+def database_id() -> str:
+    return (os.environ.get('APPWRITE_DATABASE_ID') or DEFAULT_DATABASE_ID).strip() or DEFAULT_DATABASE_ID
+
+
+def db_configured() -> bool:
+    return admin_api_configured() and bool((os.environ.get('APPWRITE_DATABASE_ID') or '').strip())
+
+
+def collection_id(name: str) -> str:
+    default = DEFAULT_COLLECTIONS.get(name, name)
+    env_key = f'APPWRITE_COLLECTION_{name.upper()}'
+    return (os.environ.get(env_key) or default).strip() or default
 
 
 def ca_bundle() -> str:
@@ -150,7 +171,7 @@ def _request(
         raise AppwriteError(503, 'Appwrite Auth is not configured. Set APPWRITE_PROJECT_ID.')
     url = f'{endpoint()}{path}'
     if query:
-        url += '?' + urllib.parse.urlencode(query)
+        url += '?' + urllib.parse.urlencode(query, doseq=True)
     headers = {
         'X-Appwrite-Project': project_id(),
         'Accept': 'application/json',
@@ -396,3 +417,258 @@ def username_of(appwrite_user: dict[str, Any]) -> str:
 def display_name_of(appwrite_user: dict[str, Any]) -> str:
     name = str(appwrite_user.get('name') or '').strip()
     return name[:80] or username_of(appwrite_user)
+
+
+# ---------------------------------------------------------------------------
+# Query builders (Appwrite 1.5+ / 2.x JSON query format)
+# ---------------------------------------------------------------------------
+
+def q_equal(attribute: str, values: Any) -> str:
+    vals = list(values) if isinstance(values, (list, tuple)) else [values]
+    return json.dumps({'method': 'equal', 'attribute': attribute, 'values': vals})
+
+
+def q_not_equal(attribute: str, values: Any) -> str:
+    vals = list(values) if isinstance(values, (list, tuple)) else [values]
+    return json.dumps({'method': 'notEqual', 'attribute': attribute, 'values': vals})
+
+
+def q_gte(attribute: str, value: Any) -> str:
+    return json.dumps({'method': 'greaterThanEqual', 'attribute': attribute, 'values': [value]})
+
+
+def q_lte(attribute: str, value: Any) -> str:
+    return json.dumps({'method': 'lessThanEqual', 'attribute': attribute, 'values': [value]})
+
+
+def q_order_desc(attribute: str) -> str:
+    return json.dumps({'method': 'orderDesc', 'attribute': attribute})
+
+
+def q_order_asc(attribute: str) -> str:
+    return json.dumps({'method': 'orderAsc', 'attribute': attribute})
+
+
+def q_limit(limit: int) -> str:
+    return json.dumps({'method': 'limit', 'values': [max(1, min(int(limit), 100))]})
+
+
+def q_offset(offset: int) -> str:
+    return json.dumps({'method': 'offset', 'values': [max(0, int(offset))]})
+
+
+def q_cursor_after(document_id: str) -> str:
+    return json.dumps({'method': 'cursorAfter', 'values': [str(document_id)]})
+
+
+# ---------------------------------------------------------------------------
+# Databases REST helpers (server API key only — zero browser access)
+# ---------------------------------------------------------------------------
+
+def _db_base(db_id: str | None = None) -> str:
+    did = urllib.parse.quote(db_id or database_id(), safe='')
+    return f'/databases/{did}'
+
+
+def _col_base(col_id: str, db_id: str | None = None) -> str:
+    cid = urllib.parse.quote(col_id, safe='')
+    return f'{_db_base(db_id)}/collections/{cid}'
+
+
+def create_database(db_id: str, name: str) -> dict[str, Any]:
+    return _request('POST', '/databases', payload={'databaseId': db_id, 'name': name, 'enabled': True}, use_key=True)
+
+
+def get_database(db_id: str | None = None) -> dict[str, Any]:
+    return _request('GET', _db_base(db_id), use_key=True)
+
+
+def create_collection(
+    col_id: str,
+    name: str,
+    *,
+    permissions: list[str] | None = None,
+    document_security: bool = False,
+    db_id: str | None = None,
+) -> dict[str, Any]:
+    # Default permissions=[] enforces server-API-key-only access (no Role.any/Role.users).
+    return _request(
+        'POST',
+        f'{_db_base(db_id)}/collections',
+        payload={
+            'collectionId': col_id,
+            'name': name,
+            'permissions': list(permissions or []),
+            'documentSecurity': bool(document_security),
+            'enabled': True,
+        },
+        use_key=True,
+    )
+
+
+def get_collection(col_id: str, *, db_id: str | None = None) -> dict[str, Any]:
+    return _request('GET', _col_base(col_id, db_id), use_key=True)
+
+
+def list_collections(*, db_id: str | None = None) -> list[dict[str, Any]]:
+    data = _request('GET', f'{_db_base(db_id)}/collections', use_key=True)
+    return list(data.get('collections') or [])
+
+
+def create_string_attribute(
+    col_id: str,
+    key: str,
+    size: int,
+    *,
+    required: bool = False,
+    default: str | None = None,
+    db_id: str | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {'key': key, 'size': int(size), 'required': bool(required), 'array': False}
+    if not required and default is not None:
+        payload['default'] = default
+    return _request('POST', f'{_col_base(col_id, db_id)}/attributes/string', payload=payload, use_key=True)
+
+
+def create_integer_attribute(
+    col_id: str,
+    key: str,
+    *,
+    required: bool = False,
+    minimum: int | None = None,
+    maximum: int | None = None,
+    default: int | None = None,
+    db_id: str | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {'key': key, 'required': bool(required), 'array': False}
+    if minimum is not None:
+        payload['min'] = int(minimum)
+    if maximum is not None:
+        payload['max'] = int(maximum)
+    if not required and default is not None:
+        payload['default'] = int(default)
+    return _request('POST', f'{_col_base(col_id, db_id)}/attributes/integer', payload=payload, use_key=True)
+
+
+def create_float_attribute(
+    col_id: str,
+    key: str,
+    *,
+    required: bool = False,
+    default: float | None = None,
+    db_id: str | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {'key': key, 'required': bool(required), 'array': False}
+    if not required and default is not None:
+        payload['default'] = float(default)
+    return _request('POST', f'{_col_base(col_id, db_id)}/attributes/float', payload=payload, use_key=True)
+
+
+def create_boolean_attribute(
+    col_id: str,
+    key: str,
+    *,
+    required: bool = False,
+    default: bool | None = None,
+    db_id: str | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {'key': key, 'required': bool(required), 'array': False}
+    if not required and default is not None:
+        payload['default'] = bool(default)
+    return _request('POST', f'{_col_base(col_id, db_id)}/attributes/boolean', payload=payload, use_key=True)
+
+
+def create_index(
+    col_id: str,
+    key: str,
+    index_type: str,
+    attributes: list[str],
+    *,
+    orders: list[str] | None = None,
+    db_id: str | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {'key': key, 'type': index_type, 'attributes': list(attributes)}
+    if orders:
+        payload['orders'] = list(orders)
+    return _request('POST', f'{_col_base(col_id, db_id)}/indexes', payload=payload, use_key=True)
+
+
+def create_document(
+    col_id: str,
+    data: dict[str, Any],
+    *,
+    document_id: str | None = None,
+    permissions: list[str] | None = None,
+    db_id: str | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        'documentId': document_id or unique_id(),
+        'data': dict(data),
+        'permissions': list(permissions or []),
+    }
+    return _request('POST', f'{_col_base(col_id, db_id)}/documents', payload=payload, use_key=True)
+
+
+def get_document(col_id: str, document_id: str, *, db_id: str | None = None) -> dict[str, Any]:
+    did = urllib.parse.quote(str(document_id), safe='')
+    return _request('GET', f'{_col_base(col_id, db_id)}/documents/{did}', use_key=True)
+
+
+def update_document(
+    col_id: str,
+    document_id: str,
+    data: dict[str, Any],
+    *,
+    permissions: list[str] | None = None,
+    db_id: str | None = None,
+) -> dict[str, Any]:
+    did = urllib.parse.quote(str(document_id), safe='')
+    payload: dict[str, Any] = {'data': dict(data)}
+    if permissions is not None:
+        payload['permissions'] = list(permissions)
+    return _request('PATCH', f'{_col_base(col_id, db_id)}/documents/{did}', payload=payload, use_key=True)
+
+
+def delete_document(col_id: str, document_id: str, *, db_id: str | None = None) -> dict[str, Any]:
+    did = urllib.parse.quote(str(document_id), safe='')
+    return _request('DELETE', f'{_col_base(col_id, db_id)}/documents/{did}', use_key=True)
+
+
+def list_documents(
+    col_id: str,
+    *,
+    queries: list[str] | None = None,
+    db_id: str | None = None,
+) -> dict[str, Any]:
+    q_params: dict[str, Any] = {}
+    if queries:
+        q_params['queries[]'] = list(queries)
+    return _request('GET', f'{_col_base(col_id, db_id)}/documents', use_key=True, query=q_params or None)
+
+
+def list_all_documents(
+    col_id: str,
+    *,
+    queries: list[str] | None = None,
+    max_docs: int = 5000,
+    db_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Fetch documents across pages via cursorAfter (respects Appwrite 100/page limit)."""
+    base_queries = list(queries or [])
+    out: list[dict[str, Any]] = []
+    cursor = ''
+    while len(out) < max_docs:
+        page_limit = min(100, max_docs - len(out))
+        page_queries = list(base_queries) + [q_limit(page_limit)]
+        if cursor:
+            page_queries.append(q_cursor_after(cursor))
+        resp = list_documents(col_id, queries=page_queries, db_id=db_id)
+        docs = list(resp.get('documents') or [])
+        out.extend(docs)
+        if len(docs) < page_limit:
+            break
+        next_cursor = str(docs[-1].get('$id') or '') if docs else ''
+        if not next_cursor or next_cursor == cursor:
+            break
+        cursor = next_cursor
+    return out
