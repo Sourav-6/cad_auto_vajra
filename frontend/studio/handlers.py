@@ -222,13 +222,15 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 self.send_json({'ok': False, 'error': 'Invalid session id'}, 400)
                 return
             ws = db.get_working_session(job_id)
+            work_records = db.list_work_records(job_id=job_id, limit=50)
             job_dir = sessions._resolve_session_dir(job_id)
-            if ws is None and job_dir is None:
+            if ws is None and job_dir is None and not work_records:
                 self.send_json({'ok': False, 'error': 'Session not found'}, 404)
                 return
             owner = db.get_user_by_id(ws['user_id']) if (ws and ws.get('user_id') is not None) else None
             runs = db.get_usage_events(job_id=job_id, limit=200)
             disk_details = None
+            saved_details = None
             if job_dir is not None:
                 summary = sessions._session_summary(job_dir)
                 events, ver_logs, _meas_logs, _syn = history.load_effective_interactions(job_dir)
@@ -248,12 +250,35 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     'interactions': events[-50:],
                     'verification_count': len(ver_logs or []),
                 }
+            if work_records:
+                latest = work_records[0]
+                m = latest.get('metrics') or {}
+                saved_details = {
+                    'source': 'appwrite_work_records',
+                    'record_id': latest.get('id'),
+                    'prompt': latest.get('prompt_text') or '',
+                    'part_name': latest.get('part_name') or '',
+                    'volume_mm3': m.get('volume_mm3'),
+                    'body_count': m.get('body_count'),
+                    'closed': m.get('closed'),
+                    'features': m.get('features'),
+                    'model': latest.get('model') or '',
+                    'drawings': [d.get('name') if isinstance(d, dict) else str(d) for d in (latest.get('drawings') or [])],
+                    'outputs': latest.get('outputs') or [],
+                    'failure_reason': '',
+                    'review_summary': latest.get('validation_summary') or '',
+                    'clarification_text': latest.get('clarification_text') or '',
+                    'findings': latest.get('findings') or [],
+                    'interactions': latest.get('interactions') or [],
+                }
             self.send_json({
                 'ok': True,
                 'session': ws,
                 'user': db.public_user_dict(owner, role=auth.appwrite_role_for_user_id(owner['id']) if owner else 'user'),
                 'runs': runs,
+                'work_records': work_records,
                 'disk_details': disk_details,
+                'saved_details': saved_details,
             })
         elif path == '/api/admin/users':
             if not self._auth_admin():

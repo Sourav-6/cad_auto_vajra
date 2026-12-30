@@ -340,6 +340,105 @@ def _dispatch_inner(handler: Any, method: str, parsed: Any) -> bool:
             handler.send_json(_system_info_payload())
             return True
 
+        if path == '/api/admin/work-records':
+            if not _require_admin_actor(handler):
+                return True
+            date_from, date_to = _parse_date_range(qs)
+            kwargs = {
+                'user_id': (qs.get('user_id', [''])[0] or '').strip() or None,
+                'job_id': (qs.get('job_id', [''])[0] or '').strip() or None,
+                'status': (qs.get('status', [''])[0] or '').strip() or None,
+                'engine': (qs.get('engine', [''])[0] or '').strip() or None,
+                'kernel': (qs.get('kernel', [''])[0] or '').strip() or None,
+                'event_type': (qs.get('event_type', [''])[0] or '').strip() or None,
+                'q': (qs.get('q', [''])[0] or '').strip() or None,
+                'date_from': date_from,
+                'date_to': date_to,
+            }
+            limit = _parse_int((qs.get('limit', ['50'])[0] or ''), 50, minimum=1, maximum=500)
+            offset = _parse_int((qs.get('offset', ['0'])[0] or ''), 0, minimum=0, maximum=100000)
+            records = db.list_work_records(limit=limit, offset=offset, **kwargs)
+            total = db.count_work_records(**kwargs)
+            handler.send_json({'ok': True, 'records': records, 'total': total, 'limit': limit, 'offset': offset})
+            return True
+
+        m_wr = re.fullmatch(r'/api/admin/work-records/([A-Za-z0-9._-]{1,64})', path)
+        if m_wr:
+            if not _require_admin_actor(handler):
+                return True
+            rid = m_wr.group(1)
+            rec = db.get_work_record_by_id(rid)
+            if not rec:
+                handler.send_json({'ok': False, 'error': 'Work record not found'}, 404)
+                return True
+            has_local = sessions._resolve_session_dir(rec['job_id']) is not None
+            handler.send_json({'ok': True, 'record': rec, 'has_local_files': has_local})
+            return True
+
+        m_uwr = re.fullmatch(r'/api/admin/users/([A-Za-z0-9._-]{1,64})/work-records', path)
+        if m_uwr:
+            if not _require_admin_actor(handler):
+                return True
+            uid = m_uwr.group(1)
+            target_user = db.get_user_by_id(uid)
+            if not target_user:
+                handler.send_json({'ok': False, 'error': 'User not found'}, 404)
+                return True
+            limit = _parse_int((qs.get('limit', ['50'])[0] or ''), 50, minimum=1, maximum=500)
+            offset = _parse_int((qs.get('offset', ['0'])[0] or ''), 0, minimum=0, maximum=100000)
+            records = db.list_work_records(user_id=uid, limit=limit, offset=offset)
+            total = db.count_work_records(user_id=uid)
+            handler.send_json({'ok': True, 'user': target_user, 'records': records, 'total': total})
+            return True
+
+        if path == '/api/admin/export/work-records.csv':
+            actor = _require_admin_actor(handler)
+            if not actor:
+                return True
+            date_from, date_to = _parse_date_range(qs)
+            records = db.list_work_records(
+                user_id=(qs.get('user_id', [''])[0] or '').strip() or None,
+                job_id=(qs.get('job_id', [''])[0] or '').strip() or None,
+                status=(qs.get('status', [''])[0] or '').strip() or None,
+                engine=(qs.get('engine', [''])[0] or '').strip() or None,
+                kernel=(qs.get('kernel', [''])[0] or '').strip() or None,
+                event_type=(qs.get('event_type', [''])[0] or '').strip() or None,
+                q=(qs.get('q', [''])[0] or '').strip() or None,
+                date_from=date_from,
+                date_to=date_to,
+                limit=5000,
+                offset=0,
+            )
+            csv_bytes = _build_csv_bytes(
+                [
+                    'timestamp', 'record_id', 'username', 'display_name', 'session_name', 'job_id',
+                    'event_type', 'engine', 'kernel', 'model', 'status', 'part_name',
+                    'drawings', 'outputs', 'volume_mm3', 'body_count', 'closed',
+                    'validation_summary', 'clarification_text', 'prompt_text',
+                    'duration_s', 'input_tokens', 'cached_tokens', 'output_tokens', 'reasoning_tokens', 'total_tokens',
+                ],
+                [
+                    [
+                        r.get('created_at'), r.get('id'), r.get('username'), r.get('display_name'),
+                        r.get('session_name'), r.get('job_id'), r.get('event_type'),
+                        r.get('engine'), r.get('kernel'), r.get('model'), r.get('status'), r.get('part_name'),
+                        ', '.join(str(d.get('name') if isinstance(d, dict) else d) for d in (r.get('drawings') or [])),
+                        ', '.join(str(o.get('name') if isinstance(o, dict) else o) for o in (r.get('outputs') or [])),
+                        (r.get('metrics') or {}).get('volume_mm3'),
+                        (r.get('metrics') or {}).get('body_count'),
+                        (r.get('metrics') or {}).get('closed'),
+                        r.get('validation_summary'), r.get('clarification_text'), r.get('prompt_text'),
+                        r.get('duration_s'),
+                        r.get('input_tokens'), r.get('cached_tokens'), r.get('output_tokens'),
+                        r.get('reasoning_tokens'), r.get('total_tokens'),
+                    ]
+                    for r in records
+                ],
+            )
+            db.log_audit(actor_user_id=actor['id'], actor_username=actor['username'], action='admin_csv_exported', target_type='export', target_id='work-records.csv', detail={'rows': len(records)})
+            _send_csv(handler, 'cad_studio_work_records.csv', csv_bytes)
+            return True
+
         if path == '/api/admin/export/usage.csv':
             actor = _require_admin_actor(handler)
             if not actor:
