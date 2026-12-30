@@ -1,5 +1,7 @@
 """Per-session clarification interaction history and measurement analytics."""
 
+from __future__ import annotations
+
 import json
 import math
 import os
