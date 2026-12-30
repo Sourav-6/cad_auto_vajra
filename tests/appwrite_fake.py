@@ -20,6 +20,9 @@ class FakeAppwriteState:
         self.lock = threading.RLock()
         self.users: dict[str, dict[str, Any]] = {}
         self.sessions: dict[str, dict[str, Any]] = {}
+        self.databases: dict[str, dict[str, Any]] = {}
+        self.collections: dict[tuple[str, str], dict[str, Any]] = {}
+        self.documents: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
         self.counter = 0
 
     def next_id(self, prefix: str) -> str:
@@ -148,11 +151,204 @@ class _FakeHandler(BaseHTTPRequestHandler):
             }
             self._send(201, self.state.sessions[secret])
 
+    def _apply_doc_queries(self, docs: list[dict[str, Any]], raw_queries: list[str]) -> list[dict[str, Any]]:
+        out = list(docs)
+        limit = 25
+        offset = 0
+        cursor_after = ''
+        for rq in raw_queries:
+            try:
+                q = json.loads(rq)
+            except (ValueError, TypeError):
+                continue
+            method = q.get('method')
+            attr = q.get('attribute') or ''
+            vals = q.get('values') or []
+            if method == 'equal' and attr:
+                out = [d for d in out if d.get(attr) in vals]
+            elif method == 'notEqual' and attr:
+                out = [d for d in out if d.get(attr) not in vals]
+            elif method == 'greaterThanEqual' and attr and vals:
+                out = [d for d in out if d.get(attr) is not None and d.get(attr) >= vals[0]]
+            elif method == 'lessThanEqual' and attr and vals:
+                out = [d for d in out if d.get(attr) is not None and d.get(attr) <= vals[0]]
+            elif method == 'orderDesc' and attr:
+                out.sort(key=lambda d: str(d.get(attr) or ''), reverse=True)
+            elif method == 'orderAsc' and attr:
+                out.sort(key=lambda d: str(d.get(attr) or ''))
+            elif method == 'limit' and vals:
+                limit = min(int(vals[0]), 100)
+            elif method == 'offset' and vals:
+                offset = max(0, int(vals[0]))
+            elif method == 'cursorAfter' and vals:
+                cursor_after = str(vals[0])
+        if cursor_after:
+            idx = next((i for i, d in enumerate(out) if d.get('$id') == cursor_after), None)
+            if idx is not None:
+                out = out[idx + 1:]
+        return out[offset:offset + limit]
+
+    def _handle_db_get(self, parts: list[str], qs: dict[str, list[str]]) -> None:
+        if not self._check_key():
+            return
+        with self.state.lock:
+            if len(parts) == 3:
+                db = self.state.databases.get(parts[2])
+                if not db:
+                    self._error(404, 'Database not found', 404, 'database_not_found')
+                    return
+                self._send(200, db)
+                return
+            db_id = parts[2]
+            if len(parts) == 4 and parts[3] == 'collections':
+                cols = [c for (did, _), c in self.state.collections.items() if did == db_id]
+                self._send(200, {'total': len(cols), 'collections': cols})
+                return
+            if len(parts) >= 5 and parts[3] == 'collections':
+                col_id = parts[4]
+                col = self.state.collections.get((db_id, col_id))
+                if not col:
+                    self._error(404, 'Collection not found', 404, 'collection_not_found')
+                    return
+                if len(parts) == 5:
+                    self._send(200, col)
+                    return
+                docs_map = self.state.documents.setdefault((db_id, col_id), {})
+                if len(parts) == 6 and parts[5] == 'documents':
+                    raw_q = qs.get('queries[]', [])
+                    all_docs = list(docs_map.values())
+                    page = self._apply_doc_queries(all_docs, raw_q)
+                    self._send(200, {'total': len(all_docs), 'documents': page})
+                    return
+                if len(parts) == 7 and parts[5] == 'documents':
+                    doc = docs_map.get(parts[6])
+                    if not doc:
+                        self._error(404, 'Document not found', 404, 'document_not_found')
+                        return
+                    self._send(200, doc)
+                    return
+        self._error(404, 'Not found', 404, 'general')
+
+    def _handle_db_post(self, parts: list[str], body: dict[str, Any]) -> None:
+        if not self._check_key():
+            return
+        now = _iso(datetime.now(timezone.utc))
+        with self.state.lock:
+            if parts == ['v1', 'databases']:
+                did = str(body.get('databaseId') or self.state.next_id('db'))
+                if did in self.state.databases:
+                    self._error(409, 'Database exists', 409, 'database_already_exists')
+                    return
+                rec = {'$id': did, 'name': body.get('name') or did, 'enabled': True, '$createdAt': now}
+                self.state.databases[did] = rec
+                self._send(201, rec)
+                return
+            if len(parts) == 4 and parts[3] == 'collections':
+                db_id = parts[2]
+                if db_id not in self.state.databases:
+                    self._error(404, 'Database not found', 404, 'database_not_found')
+                    return
+                cid = str(body.get('collectionId') or self.state.next_id('col'))
+                if (db_id, cid) in self.state.collections:
+                    self._error(409, 'Collection exists', 409, 'collection_already_exists')
+                    return
+                rec = {
+                    '$id': cid,
+                    'databaseId': db_id,
+                    'name': body.get('name') or cid,
+                    '$permissions': list(body.get('permissions') or []),
+                    'documentSecurity': bool(body.get('documentSecurity', False)),
+                    'attributes': [],
+                    'indexes': [],
+                }
+                self.state.collections[(db_id, cid)] = rec
+                self.state.documents[(db_id, cid)] = {}
+                self._send(201, rec)
+                return
+            if len(parts) >= 6 and parts[3] == 'collections':
+                db_id, col_id = parts[2], parts[4]
+                col = self.state.collections.get((db_id, col_id))
+                if not col:
+                    self._error(404, 'Collection not found', 404, 'collection_not_found')
+                    return
+                if parts[5] == 'attributes':
+                    key = str(body.get('key') or '')
+                    if any(a.get('key') == key for a in col['attributes']):
+                        self._error(409, 'Attribute exists', 409, 'attribute_already_exists')
+                        return
+                    col['attributes'].append({'key': key, 'status': 'available', **body})
+                    self._send(202, {'key': key, 'status': 'available'})
+                    return
+                if parts[5] == 'indexes':
+                    key = str(body.get('key') or '')
+                    if any(i.get('key') == key for i in col['indexes']):
+                        self._error(409, 'Index exists', 409, 'index_already_exists')
+                        return
+                    col['indexes'].append({'key': key, 'status': 'available', **body})
+                    self._send(202, {'key': key, 'status': 'available'})
+                    return
+                if parts[5] == 'documents':
+                    docs_map = self.state.documents.setdefault((db_id, col_id), {})
+                    doc_id = str(body.get('documentId') or '').strip()
+                    if not doc_id or doc_id == 'unique()':
+                        doc_id = self.state.next_id('doc')
+                    if doc_id in docs_map:
+                        self._error(409, 'Document already exists', 409, 'document_already_exists')
+                        return
+                    doc = {
+                        '$id': doc_id,
+                        '$collectionId': col_id,
+                        '$databaseId': db_id,
+                        '$createdAt': now,
+                        '$updatedAt': now,
+                        '$permissions': list(body.get('permissions') or []),
+                        **dict(body.get('data') or {}),
+                    }
+                    docs_map[doc_id] = doc
+                    self._send(201, doc)
+                    return
+        self._error(404, 'Not found', 404, 'general')
+
+    def _handle_db_patch(self, parts: list[str], body: dict[str, Any]) -> None:
+        if not self._check_key():
+            return
+        with self.state.lock:
+            if len(parts) == 7 and parts[3] == 'collections' and parts[5] == 'documents':
+                db_id, col_id, doc_id = parts[2], parts[4], parts[6]
+                docs_map = self.state.documents.get((db_id, col_id)) or {}
+                doc = docs_map.get(doc_id)
+                if not doc:
+                    self._error(404, 'Document not found', 404, 'document_not_found')
+                    return
+                doc.update(dict(body.get('data') or {}))
+                doc['$updatedAt'] = _iso(datetime.now(timezone.utc))
+                self._send(200, doc)
+                return
+        self._error(404, 'Not found', 404, 'general')
+
+    def _handle_db_delete(self, parts: list[str]) -> None:
+        if not self._check_key():
+            return
+        with self.state.lock:
+            if len(parts) == 7 and parts[3] == 'collections' and parts[5] == 'documents':
+                db_id, col_id, doc_id = parts[2], parts[4], parts[6]
+                docs_map = self.state.documents.get((db_id, col_id)) or {}
+                if doc_id not in docs_map:
+                    self._error(404, 'Document not found', 404, 'document_not_found')
+                    return
+                docs_map.pop(doc_id, None)
+                self._send(204, {})
+                return
+        self._error(404, 'Not found', 404, 'general')
+
     def do_GET(self) -> None:
         if not self._check_project():
             return
         parsed = urlparse(self.path)
         parts = [unquote(p) for p in parsed.path.strip('/').split('/') if p]
+        if len(parts) >= 3 and parts[:2] == ['v1', 'databases']:
+            self._handle_db_get(parts, parse_qs(parsed.query))
+            return
         # /v1/account
         if parts == ['v1', 'account']:
             user = self._session_user()
@@ -204,6 +400,9 @@ class _FakeHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         parts = [unquote(p) for p in parsed.path.strip('/').split('/') if p]
         body = self._body()
+        if len(parts) >= 2 and parts[:2] == ['v1', 'databases']:
+            self._handle_db_post(parts, body)
+            return
         if parts == ['v1', 'account']:
             self._create_user(body)
             return
@@ -240,6 +439,9 @@ class _FakeHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         parts = [unquote(p) for p in parsed.path.strip('/').split('/') if p]
         body = self._body()
+        if len(parts) >= 3 and parts[:2] == ['v1', 'databases']:
+            self._handle_db_patch(parts, body)
+            return
         if len(parts) == 3 and parts[:2] == ['v1', 'users']:
             with self.state.lock:
                 user = self.state.users.get(parts[2])
@@ -276,6 +478,9 @@ class _FakeHandler(BaseHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
         parts = [unquote(p) for p in parsed.path.strip('/').split('/') if p]
+        if len(parts) >= 3 and parts[:2] == ['v1', 'databases']:
+            self._handle_db_delete(parts)
+            return
         if parts == ['v1', 'account', 'sessions']:
             user = self._session_user()
             if user:

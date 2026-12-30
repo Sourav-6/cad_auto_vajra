@@ -29,19 +29,29 @@ The older text and image builder remains available through **Watch Agent Build**
 
 For external AI agent integrations, see the opt-in authenticated `/api/v1/agent/*` gateway documented in [docs/AGENT_API.md](docs/AGENT_API.md). `.env` files in the repo root (or `frontend/.env`) are auto-loaded on startup without overriding shell environment variables.
 
-## Appwrite Auth & Admin Token Dashboard (SQLite usage store)
+## Appwrite Auth & Databases (Admin-Only Work Records)
 
-Authentication is delegated to **Appwrite Auth** (`frontend/studio/appwrite.py`, stdlib REST client). Appwrite owns email/password accounts, session secrets, and role labels; the local Python server keeps an `HttpOnly; SameSite=Lax` cookie holding the Appwrite session secret and mirrors Appwrite accounts by `$id` in SQLite (`output/data/cad_studio.db`, overridable via `CAD_STUDIO_DB_PATH`) for working-session ownership, token accounting, and audit history. No passwords or password hashes are stored locally.
+Both authentication and persistent storage run directly on **Appwrite** (`frontend/studio/appwrite.py` + `frontend/studio/appwrite_db.py`, pure stdlib REST — no SQLite database or SDK dependency). Appwrite owns email/password accounts, sessions, admin role labels (`APPWRITE_ADMIN_LABEL`, default `admin`), and four server/admin-only collections:
 
-Configure `.env` with `APPWRITE_ENDPOINT`, `APPWRITE_PROJECT_ID`, and `APPWRITE_API_KEY` (server key used for admin setup and user management). The admin role is granted via the `APPWRITE_ADMIN_LABEL` label (default `admin`) on the Appwrite user.
+- `working_sessions` — per-user CAD session state & token rollups (soft-deletable).
+- `token_usage_events` — append-only, idempotent metered run ledger.
+- `work_records` — permanent admin-only snapshot of every user build, resume, clarification, and approval (prompt, drawings, artifact metadata, CAD metrics, validation summary/findings, clarification text, last ~30 timeline events, tokens, duration).
+- `audit_logs` — login/logout/admin action trail.
 
-If sign-in reports `TLS certificate verification failed` / `CERTIFICATE_VERIFY_FAILED`, the host's certificate chain is not trusted by the local OS CA store. Install the issuing CA in the system trust store, or set `APPWRITE_CA_FILE` to a PEM bundle containing that CA (system roots remain trusted). `APPWRITE_TLS_INSECURE=1` disables verification and is only for local troubleshooting.
+Configure `.env` with `APPWRITE_ENDPOINT`, `APPWRITE_PROJECT_ID`, `APPWRITE_API_KEY`, and `APPWRITE_DATABASE_ID` (never commit `.env`), then bootstrap the schema once:
 
-- **First-time admin setup:** Open the studio and create the first admin on the setup screen (or set `CAD_STUDIO_ADMIN_EMAIL` + `CAD_STUDIO_ADMIN_PASSWORD`, or run `python -m frontend.studio.auth_cli create-admin <email>`).
-- **User signup & sign-in:** Email/password accounts are created and verified by Appwrite from the Sign Up / Sign In tabs. Self-signup can never assign the admin label.
-- **Legacy migration:** On startup, existing v1 SQLite databases are upgraded to schema v2 (Appwrite string IDs). Previous local accounts are preserved as inactive `legacy-<id>` rows with their token history; signing in to Appwrite with the same email re-links that history to the Appwrite user automatically.
-- **Session & token tracking:** Each user's working sessions (`session_name`, engine, kernel, model, status) and consumed tokens (`input`, `cached`, `output`, `reasoning`, `total`) are recorded in `working_sessions` and the append-only `token_usage_events` ledger. Deleting a CAD session soft-deletes it in SQLite so token history stays intact.
-- **Admin Dashboard:** Admins can click **Admin** in the header to inspect per-user token totals, drill into every user's working sessions, manage Appwrite roles/accounts, revoke Appwrite sessions, and view audit logs.
+```powershell
+python scripts/setup_appwrite_db.py
+```
+
+Required Appwrite API key scopes: `users.read`, `users.write`, `sessions.write`, `databases.read`, `databases.write`, `collections.read`, `collections.write`, `attributes.read`, `attributes.write`, `indexes.read`, `indexes.write`, `documents.read`, `documents.write`.
+
+All collections are created with empty client permissions (server API key only — no `Role.any()` or `Role.users()`). Every `/api/admin/*` and `/api/admin/work-records*` endpoint strictly enforces `require_admin` (`401` anonymous / `403` non-admin, even for a user requesting their own records). Deleting a CAD session folder leaves its Appwrite `working_sessions` rollup, `token_usage_events`, and `work_records` intact.
+
+If sign-in reports `TLS certificate verification failed` / `CERTIFICATE_VERIFY_FAILED`, install the issuing CA in the system trust store or set `APPWRITE_CA_FILE` to a PEM bundle containing that CA (system roots remain trusted). `APPWRITE_TLS_INSECURE=1` disables verification and is only for local troubleshooting.
+
+- **First-time admin setup:** Open the studio and create the first admin on the setup screen (or set `CAD_STUDIO_ADMIN_EMAIL` + `CAD_STUDIO_ADMIN_PASSWORD`, or add the `admin` label in Appwrite Console).
+- **Admin Console (`/admin`):** Overview KPIs/charts, Live Monitor (force-stop running builds & revoke Appwrite login sessions), Users & Activity master-detail inspector, All Sessions, **Work Records** (permanent archive + CSV export), Token Analytics, and Audit & System info.
 
 ## Build sessions
 

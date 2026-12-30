@@ -1383,13 +1383,15 @@ def record_user_clarification(payload: dict, user: dict | None = None) -> tuple[
         try:
             from . import appwrite_db as _db_mod
             snap = _snapshot_job_work_files(target)
+            cp = sessions._read_json_file(target / 'checkpoint.json') or {}
+            ev = sessions._read_json_file(target / 'evidence.json') or {}
             _db_mod.record_work_detail(
                 idempotency_key=f"clarify_{event.get('id') or uuid.uuid4().hex[:12]}:{target.name}",
                 job_id=target.name,
                 user_id=user['id'] if user else None,
                 username=(user or {}).get('username', ''),
                 display_name=(user or {}).get('display_name', ''),
-                session_name=sessions._session_name(target) or target.name,
+                session_name=sessions._session_title(target, cp, ev, meta) or target.name,
                 event_type='clarify',
                 engine=str(req.get('engine') or meta.get('engine') or '').strip(),
                 kernel=str(meta.get('backend') or 'solidcraft').strip(),
