@@ -237,6 +237,8 @@ def run_direct_build(req, user=None):
             kernel=kernel,
             prompt=prompt,
             user_id=user['id'] if user else None,
+            username=(user or {}).get('username', ''),
+            display_name=(user or {}).get('display_name', ''),
             session_name=session_name,
         )
         if engine == 'api' and config.api_agent_bridge:
@@ -539,6 +541,8 @@ def run_stream_build(
         prompt=prompt,
         resumed=bool(resume_job),
         user_id=user['id'] if user else None,
+        username=(user or {}).get('username', ''),
+        display_name=(user or {}).get('display_name', ''),
         run_id=build_id,
         session_name=session_name,
     )

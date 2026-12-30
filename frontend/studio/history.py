@@ -1281,7 +1281,66 @@ def session_history_payload(job_id: str) -> tuple[int, dict]:
     }
 
 
-def record_user_clarification(payload: dict) -> tuple[int, dict]:
+def _snapshot_job_work_files(job_dir: Path) -> dict:
+    """Collect compact, durable metadata of inputs, outputs, validation findings, and timeline."""
+    drawings = []
+    inputs_dir = Path(job_dir) / 'inputs'
+    if inputs_dir.is_dir():
+        for fp in sorted(inputs_dir.iterdir()):
+            if fp.is_file():
+                try:
+                    drawings.append({'name': fp.name, 'size': fp.stat().st_size})
+                except OSError:
+                    drawings.append({'name': fp.name, 'size': 0})
+    if not drawings:
+        summary = sessions._session_summary(job_dir)
+        for name in (summary.get('drawings') or []):
+            drawings.append({'name': str(name), 'size': 0})
+
+    outputs = []
+    for item in (sessions._session_outputs(job_dir) or []):
+        name = str(item.get('name') or '')
+        if not name:
+            continue
+        outputs.append({
+            'name': name,
+            'ext': Path(name).suffix.lower(),
+            'size': int(item.get('size') or 0),
+            'url': str(item.get('url') or ''),
+        })
+
+    val = sessions._read_json_file(Path(job_dir) / 'validation.json') or {}
+    findings = []
+    for f in (val.get('findings') or [])[:40]:
+        if str(f).strip():
+            findings.append(_clean_text(str(f), 400))
+    for ri in (val.get('review_items') or [])[:20]:
+        if isinstance(ri, dict):
+            findings.append({
+                'item': _clean_text(str(ri.get('item') or ''), 160),
+                'issue': _clean_text(str(ri.get('issue') or ''), 320),
+                'evidence': _clean_text(str(ri.get('evidence') or ''), 240),
+            })
+
+    compact_events = []
+    for ev in load_interactions(job_dir)[-30:]:
+        compact_events.append({
+            'ts': str(ev.get('ts') or ''),
+            'kind': str(ev.get('kind') or ''),
+            'status': str(ev.get('status') or ''),
+            'title': _clean_text(str(ev.get('title') or ''), 160),
+            'summary': _clean_text(str(ev.get('summary') or ''), 240),
+        })
+
+    return {
+        'drawings': drawings,
+        'outputs': outputs,
+        'findings': findings,
+        'interactions': compact_events,
+    }
+
+
+def record_user_clarification(payload: dict, user: dict | None = None) -> tuple[int, dict]:
     """Persist user clarification answers, chat messages, table edits, or dismissals into the job folder."""
     req = payload if isinstance(payload, dict) else {}
     job_id = str(req.get('job_id') or '').strip()
@@ -1320,6 +1379,32 @@ def record_user_clarification(payload: dict) -> tuple[int, dict]:
     events, ver_logs, meas_logs, synthetic = load_effective_interactions(target)
     ident_meas = extract_identified_measurements(target, ver_logs=ver_logs, meas_logs=meas_logs)
     meta = sessions._read_json_file(target / 'session.json') or {}
+    if action in ('submitted', 'chat'):
+        try:
+            from . import appwrite_db as _db_mod
+            snap = _snapshot_job_work_files(target)
+            _db_mod.record_work_detail(
+                idempotency_key=f"clarify_{event.get('id') or uuid.uuid4().hex[:12]}:{target.name}",
+                job_id=target.name,
+                user_id=user['id'] if user else None,
+                username=(user or {}).get('username', ''),
+                display_name=(user or {}).get('display_name', ''),
+                session_name=sessions._session_name(target) or target.name,
+                event_type='clarify',
+                engine=str(req.get('engine') or meta.get('engine') or '').strip(),
+                kernel=str(meta.get('backend') or 'solidcraft').strip(),
+                model=str(req.get('model') or '').strip(),
+                status='needs_input' if action == 'submitted' else 'info',
+                prompt_text=_clean_text(meta.get('prompt') or '', 4000),
+                drawings=snap['drawings'],
+                outputs=snap['outputs'],
+                validation_summary=_clean_text(summary, 2000),
+                findings=snap['findings'],
+                clarification_text=_clean_text(response_text, 4000),
+                interactions=snap['interactions'],
+            )
+        except Exception:
+            pass
     return 200, {
         'ok': True,
         'job_id': target.name,
@@ -1337,13 +1422,15 @@ def record_user_clarification(payload: dict) -> tuple[int, dict]:
 class BuildHistoryTracker:
     """Tracks one build attempt cleanly and writes lifecycle/measurement/checkpoint events per job."""
 
-    def __init__(self, *, engine='', model='', kernel='', prompt='', resumed=False, user_id=None, run_id='', session_name=''):
+    def __init__(self, *, engine='', model='', kernel='', prompt='', resumed=False, user_id=None, username='', display_name='', run_id='', session_name=''):
         self.engine = str(engine or '').strip().lower()
         self.model = str(model or '').strip()
         self.kernel = str(kernel or '').strip().lower()
         self.prompt = str(prompt or '').strip()
         self.resumed = bool(resumed)
         self.user_id = str(user_id).strip() if user_id is not None else None
+        self.username = str(username or '').strip()[:80]
+        self.display_name = str(display_name or '').strip()[:100]
         self.run_id = str(run_id or '').strip() or f'run_{uuid.uuid4().hex[:12]}'
         self.session_name = str(session_name or '').strip()[:80]
         self.started_at = time.time()
@@ -1610,18 +1697,57 @@ class BuildHistoryTracker:
         )
         try:
             from . import appwrite_db as _db_mod
+            sess_name = self._effective_session_name(self.job_dir)
+            eff_model = (usage or {}).get('model') or self.model
+            ev_type = 'resume' if self.resumed else 'build'
             _db_mod.record_token_usage(
                 idempotency_key=f'{self.run_id}:{self.job_dir.name}',
                 job_id=self.job_dir.name,
                 user_id=self.user_id,
-                session_name=self._effective_session_name(self.job_dir),
+                username=self.username,
+                display_name=self.display_name,
+                session_name=sess_name,
                 engine=self.engine,
                 kernel=self.kernel,
-                model=(usage or {}).get('model') or self.model,
-                event_type='resume' if self.resumed else 'build',
+                model=eff_model,
+                event_type=ev_type,
                 usage=usage,
                 duration_s=elapsed,
                 status=end_status,
+            )
+            snap = _snapshot_job_work_files(self.job_dir)
+            meta = sessions._read_json_file(self.job_dir / 'session.json') or {}
+            review_fields = sessions._complete_review_fields(data) if (needs_input or review_required) else {}
+            val_sum = str(
+                review_fields.get('review_summary')
+                or validation.get('review_summary')
+                or data.get('error')
+                or data.get('summary')
+                or ('Verification passed' if ok else '')
+            ).strip()
+            _db_mod.record_work_detail(
+                idempotency_key=f'{self.run_id}:{self.job_dir.name}',
+                job_id=self.job_dir.name,
+                user_id=self.user_id,
+                username=self.username,
+                display_name=self.display_name,
+                session_name=sess_name,
+                event_type=ev_type,
+                engine=self.engine,
+                kernel=self.kernel,
+                model=eff_model,
+                status=end_status,
+                part_name=str(data.get('part_name') or meta.get('part_name') or '').strip(),
+                prompt_text=self.prompt or str(meta.get('prompt') or ''),
+                drawings=snap['drawings'],
+                outputs=snap['outputs'],
+                metrics=metrics_snap,
+                validation_summary=val_sum,
+                findings=snap['findings'],
+                clarification_text=str(review_fields.get('clarification') or ''),
+                interactions=snap['interactions'],
+                usage=usage,
+                duration_s=elapsed,
             )
         except Exception:
             pass

@@ -853,7 +853,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             job_id = str(data.get('job_id') or '').strip()
             if user and job_id and not self._check_job_access(user, job_id):
                 return
-            status_code, payload = sessions.approve_session(job_id)
+            status_code, payload = sessions.approve_session(job_id, user=user)
             self.send_json(payload, status=status_code)
         except Exception as exc:
             self.send_json({'ok': False, 'error': str(exc)}, status=500)
@@ -891,7 +891,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             jid = str(data.get('job_id') or '').strip()
             if user and jid and not self._check_job_access(user, jid):
                 return
-            status_code, payload = history.record_user_clarification(data)
+            status_code, payload = history.record_user_clarification(data, user=user)
             self.send_json(payload, status=status_code)
         except Exception as exc:
             self.send_json({'ok': False, 'error': str(exc)}, status=500)
