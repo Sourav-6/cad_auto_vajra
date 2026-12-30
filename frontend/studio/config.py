@@ -68,7 +68,6 @@ def _resolve_dirs():
 ROOT_DIR, WORKSPACE_DIR, SCRIPTS_DIR = _resolve_dirs()
 OUTPUT_DIR = WORKSPACE_DIR / 'output'
 JOBS_DIR = OUTPUT_DIR / 'jobs'
-DB_PATH = OUTPUT_DIR / 'data' / 'cad_studio.db'
 UPLOADS_DIR = ROOT_DIR / 'uploads'
 
 SESSION_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
@@ -76,10 +75,6 @@ SESSION_FILE_EXTS = ('.sc', '.sldprt', '.sldasm', '.step', '.stp', '.json', '.pn
 
 for _dotenv_candidate in (WORKSPACE_DIR / '.env', ROOT_DIR / '.env'):
     _load_dotenv_file(_dotenv_candidate)
-
-_env_db_path = os.environ.get('CAD_STUDIO_DB_PATH', '').strip()
-if _env_db_path:
-    DB_PATH = Path(_env_db_path).expanduser().resolve()
 
 KERNEL_SOLIDCRAFT = 'solidcraft'
 KERNEL_SOLIDWORKS = 'solidworks'

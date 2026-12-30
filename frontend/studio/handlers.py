@@ -15,7 +15,7 @@ from http.server import HTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 from socketserver import ThreadingMixIn
 
-from . import admin_api, agent_api, analytics_pdf, auth, build_runner, builds, config, db, history, kernels, preview, sessions
+from . import admin_api, agent_api, analytics_pdf, appwrite_db as db, auth, build_runner, builds, config, history, kernels, preview, sessions
 
 
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
@@ -1051,7 +1051,6 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
 
 
 def main():
-    db.init_db()
     auth.bootstrap_env_admin()
     raw_port = os.environ.get('CAD_STUDIO_PORT', '').strip()
     try:
@@ -1074,5 +1073,4 @@ def main():
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nStopping studio...")
-        db.close_all_connections()
         httpd.server_close()

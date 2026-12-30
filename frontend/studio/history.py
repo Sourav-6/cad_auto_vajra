@@ -1385,7 +1385,7 @@ class BuildHistoryTracker:
                 status='running',
             )
             try:
-                from . import db as _db_mod
+                from . import appwrite_db as _db_mod
                 _db_mod.upsert_working_session(
                     job_id=resolved.name,
                     user_id=self.user_id,
@@ -1609,7 +1609,7 @@ class BuildHistoryTracker:
             duration_s=elapsed,
         )
         try:
-            from . import db as _db_mod
+            from . import appwrite_db as _db_mod
             _db_mod.record_token_usage(
                 idempotency_key=f'{self.run_id}:{self.job_dir.name}',
                 job_id=self.job_dir.name,

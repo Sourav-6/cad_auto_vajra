@@ -286,7 +286,7 @@ def _create_session(name, engine='', jobs_root=None, backend='', user_id=None):
     )
     if user_id is not None:
         try:
-            from . import db as _db_mod
+            from . import appwrite_db as _db_mod
             _db_mod.upsert_working_session(
                 job_id=job_dir.name,
                 user_id=str(user_id),
@@ -679,7 +679,7 @@ def _scan_sessions(limit=50, jobs_root=None, active_ids=None, user_id=None, is_a
     """Return build sessions newest first, one per output/jobs/<job_id> folder.
 
     When user_id is provided and is_admin is False, returns only active sessions
-    owned by that user in SQLite (leaving legacy pre-auth folders admin-only).
+    owned by that user in Appwrite Databases (leaving legacy folders admin-only).
     """
     root = Path(jobs_root) if jobs_root is not None else _jobs_dir()
     if active_ids is None:
@@ -691,7 +691,7 @@ def _scan_sessions(limit=50, jobs_root=None, active_ids=None, user_id=None, is_a
     ws_by_job = {}
     if user_id is not None or is_admin:
         try:
-            from . import db as _db_mod
+            from . import appwrite_db as _db_mod
             if jobs_root is None:
                 for row in _db_mod.list_working_sessions(
                     user_id=None if is_admin else str(user_id),
@@ -761,7 +761,7 @@ def _delete_session(job_id, jobs_root=None):
         return {'ok': False, 'error': str(exc)}
     if jobs_root is None:
         try:
-            from . import db as _db_mod
+            from . import appwrite_db as _db_mod
             _db_mod.soft_delete_working_session(job_id)
         except Exception:
             pass
@@ -821,7 +821,7 @@ def approve_session(job_id):
     )
     summary['interaction_count'] = len(_history_mod.load_interactions(target))
     try:
-        from . import db as _db_mod
+        from . import appwrite_db as _db_mod
         if _db_mod.get_working_session(job_id):
             _db_mod.upsert_working_session(job_id=job_id, status='completed')
     except Exception:

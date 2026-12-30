@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import appwrite, auth, builds, config, db, kernels, sessions
+from . import appwrite, appwrite_db as db, auth, builds, config, kernels, sessions
 
 _STARTED_AT_ISO = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 _BUILD_ID_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
@@ -120,13 +120,6 @@ def _backend_health_snapshot() -> dict[str, Any]:
 
 
 def _system_info_payload() -> dict[str, Any]:
-    db_path = db.get_db_path()
-    wal_path = Path(str(db_path) + '-wal')
-    shm_path = Path(str(db_path) + '-shm')
-    db_bytes = db_path.stat().st_size if db_path.is_file() else 0
-    wal_bytes = wal_path.stat().st_size if wal_path.is_file() else 0
-    shm_bytes = shm_path.stat().st_size if shm_path.is_file() else 0
-
     jobs_dir = sessions._jobs_dir()
     job_count = 0
     jobs_bytes = 0
@@ -157,13 +150,7 @@ def _system_info_payload() -> dict[str, Any]:
             'platform': f'{platform.system()} {platform.release()}',
             'executable_name': Path(sys.executable).name,
         },
-        'database': {
-            'path': str(db_path),
-            'schema_version': db.SCHEMA_VERSION,
-            'size_bytes': db_bytes,
-            'wal_bytes': wal_bytes,
-            'shm_bytes': shm_bytes,
-        },
+        'database': db.database_status(),
         'storage': {
             'jobs_dir': str(jobs_dir),
             'job_folder_count': job_count,
@@ -195,7 +182,15 @@ def dispatch(handler: Any, method: str, parsed: Any) -> bool:
     path = parsed.path
     if not path.startswith('/api/admin/'):
         return False
+    try:
+        return _dispatch_inner(handler, method, parsed)
+    except appwrite.AppwriteError as exc:
+        handler.send_json({'ok': False, 'error': exc.message}, exc.status if 400 <= exc.status < 600 else 503)
+        return True
 
+
+def _dispatch_inner(handler: Any, method: str, parsed: Any) -> bool:
+    path = parsed.path
     qs = urllib.parse.parse_qs(parsed.query)
 
     if method == 'GET':
@@ -441,30 +436,32 @@ def dispatch(handler: Any, method: str, parsed: Any) -> bool:
             handler.send_json({'ok': True, 'build_id': build_id, 'stopped': stopped})
             return True
 
-        m_rev = re.fullmatch(r'/api/admin/auth_sessions/(\d+)/revoke', path)
+        m_rev = re.fullmatch(r'/api/admin/auth_sessions/([A-Za-z0-9._-]{1,64})/revoke', path)
         if m_rev:
             actor = _require_admin_actor(handler)
             if not actor:
                 return True
-            sid = int(m_rev.group(1))
-            target = db.get_auth_session_by_id(sid)
-            if not target:
+            sid = m_rev.group(1)
+            body = {}
+            try:
+                body = handler._read_json_body(max_bytes=4096)
+            except Exception:
+                body = {}
+            hint_uid = str(body.get('user_id') or '').strip() or None
+            revoked, target = db.revoke_auth_session_by_id(sid, user_id=hint_uid)
+            if not revoked:
                 handler.send_json({'ok': False, 'error': 'Login session not found'}, 404)
                 return True
-            if target.get('appwrite_session_id') and appwrite.admin_api_configured():
-                try:
-                    appwrite.delete_user_session(target['user_id'], target['appwrite_session_id'])
-                except appwrite.AppwriteError:
-                    pass
-            revoked = db.revoke_auth_session_by_id(sid)
+            auth._cache_clear()
             db.log_audit(
                 actor_user_id=actor['id'],
+                actor_username=actor['username'],
                 action='admin_session_revoked',
                 target_type='auth_session',
-                target_id=str(sid),
-                detail={'user_id': target.get('user_id'), 'username': target.get('username')},
+                target_id=sid,
+                detail={'user_id': (target or {}).get('id'), 'username': (target or {}).get('username')},
             )
-            handler.send_json({'ok': True, 'revoked': revoked, 'session_id': sid})
+            handler.send_json({'ok': True, 'revoked': True, 'session_id': sid})
             return True
 
         m_rev_all = re.fullmatch(r'/api/admin/users/([A-Za-z0-9._-]{1,64})/revoke_sessions', path)
@@ -477,14 +474,11 @@ def dispatch(handler: Any, method: str, parsed: Any) -> bool:
             if not target_user:
                 handler.send_json({'ok': False, 'error': 'User not found'}, 404)
                 return True
-            if appwrite.admin_api_configured():
-                try:
-                    appwrite.delete_user_sessions(uid)
-                except appwrite.AppwriteError:
-                    pass
             db.revoke_user_auth_sessions(uid)
+            auth._cache_clear()
             db.log_audit(
                 actor_user_id=actor['id'],
+                actor_username=actor['username'],
                 action='admin_user_sessions_revoked',
                 target_type='user',
                 target_id=str(uid),
