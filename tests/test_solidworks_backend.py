@@ -1,4 +1,4 @@
-﻿"""Tests for the CAD-kernel (backend) selection plumbing.
+"""Tests for the CAD-kernel (backend) selection plumbing.
 
 SolidCraft remains the default and must keep working unchanged; SolidWorks is an
 optional kernel selected per request/session. These tests cover the boundary
@@ -128,8 +128,8 @@ class SolidWorksStatusTests(unittest.TestCase):
         manifest = server.get_solidworks_status(refresh=True)['capabilities']
         self.assertTrue(manifest['available'], manifest)
         self.assertEqual(manifest['kernel'], 'solidworks')
-        self.assertEqual(manifest['manifest_version'], 20)
-        self.assertGreaterEqual(manifest['command_count'], 18)
+        self.assertEqual(manifest['manifest_version'], 22)
+        self.assertGreaterEqual(manifest['command_count'], 90)
         self.assertRegex(manifest['fingerprint'], r'^[0-9a-f]{16}$')
         self.assertIn('cheap', manifest['tiers'])
 

@@ -69,13 +69,18 @@ def get_solidcraft_args(host='127.0.0.1', port=27878):
     finally:
         s.close()
 
+    allow_any = os.environ.get('CAD_STUDIO_ALLOW_ANY_PATH', '').strip() == '1'
     if is_live:
         args = [cli_path, 'mcp', '--connect', f'{host}:{port}']
         if token:
             args.extend(['--token', token])
-        args.append('--allow-any-path')
+        if allow_any:
+            args.append('--allow-any-path')
         return args, True, f"SolidCraft Desktop Window ({host}:{port})"
-    return [cli_path, 'mcp', '--headless', '--allow-any-path'], False, "SolidCraft Engine (Headless MCP)"
+    args = [cli_path, 'mcp', '--headless']
+    if allow_any:
+        args.append('--allow-any-path')
+    return args, False, "SolidCraft Engine (Headless MCP)"
 
 
 def _solidworks_exe_path():
@@ -246,10 +251,11 @@ def get_backend_args(kernel=None, host='127.0.0.1', port=27878):
     return sw_fn()
 
 
-def native_model_path(base_dir, slug, kernel=None):
-    """Native model path for a kernel: ``.sldprt`` on SolidWorks, ``.sc`` otherwise."""
+def native_model_path(base_dir, slug, kernel=None, document_type=None):
+    """Native model path for a kernel: ``.sldasm``/``.sldprt`` on SolidWorks, ``.sc`` otherwise."""
     if normalize_kernel(kernel) == KERNEL_SOLIDWORKS:
-        return Path(base_dir) / f"{slug}.sldprt"
+        suffix = '.sldasm' if str(document_type or '').strip().lower() == 'assembly' else '.sldprt'
+        return Path(base_dir) / f"{slug}{suffix}"
     return Path(base_dir) / f"{slug}.sc"
 
 

@@ -186,7 +186,10 @@ def _build_body_measurement_rows(meas_logs: list[dict]) -> list[tuple[str, str, 
             for b in bodies[:3]:
                 bb = b.get('bbox') if isinstance(b, dict) else None
                 if isinstance(bb, list) and len(bb) == 3:
-                    bbox_parts.append(f"{b.get('name') or 'Body'}: {'x'.join(f'{float(x):g}' for x in bb)} mm")
+                    try:
+                        bbox_parts.append(f"{b.get('name') or 'Body'}: {'x'.join(f'{float(x):g}' for x in bb)} mm")
+                    except (TypeError, ValueError):
+                        pass
             desc = (
                 f'Recorded solid measurement snapshot with bounding boxes: {"; ".join(bbox_parts)}.'
                 if bbox_parts
@@ -512,47 +515,46 @@ def build_measurement_analytics_pdf(job_id: str) -> tuple[int, bytes | dict, str
         writer.end_page()
     writer.close()
 
-    pdf_doc = fitz.open('pdf', bio.getvalue())
-    total_pages = len(pdf_doc)
-    for idx, page in enumerate(pdf_doc, start=1):
-        w = page.rect.width
-        h = page.rect.height
-        if idx > 1:
+    with fitz.open('pdf', bio.getvalue()) as pdf_doc:
+        total_pages = len(pdf_doc)
+        for idx, page in enumerate(pdf_doc, start=1):
+            w = page.rect.width
+            h = page.rect.height
+            if idx > 1:
+                page.insert_text(
+                    fitz.Point(30, 20),
+                    f'{title} - Measurement Analytics (Continued)',
+                    fontname='helv',
+                    fontsize=7.5,
+                    color=(0.25, 0.25, 0.25),
+                )
+                page.draw_line(
+                    fitz.Point(30, 24),
+                    fitz.Point(w - 30, 24),
+                    color=(0.6, 0.6, 0.6),
+                    width=0.4,
+                )
+            page.draw_line(
+                fitz.Point(30, h - 26),
+                fitz.Point(w - 30, h - 26),
+                color=(0.45, 0.45, 0.45),
+                width=0.5,
+            )
             page.insert_text(
-                fitz.Point(30, 20),
-                f'{title} - Measurement Analytics (Continued)',
+                fitz.Point(30, h - 14),
+                f'SolidFlow CAD - Measurement Analytics Report ({target.name})',
                 fontname='helv',
                 fontsize=7.5,
-                color=(0.25, 0.25, 0.25),
+                color=(0.2, 0.2, 0.2),
             )
-            page.draw_line(
-                fitz.Point(30, 24),
-                fitz.Point(w - 30, 24),
-                color=(0.6, 0.6, 0.6),
-                width=0.4,
+            page.insert_text(
+                fitz.Point(w - 78, h - 14),
+                f'Page {idx} of {total_pages}',
+                fontname='helv',
+                fontsize=7.5,
+                color=(0.2, 0.2, 0.2),
             )
-        page.draw_line(
-            fitz.Point(30, h - 26),
-            fitz.Point(w - 30, h - 26),
-            color=(0.45, 0.45, 0.45),
-            width=0.5,
-        )
-        page.insert_text(
-            fitz.Point(30, h - 14),
-            f'SolidFlow CAD - Measurement Analytics Report ({target.name})',
-            fontname='helv',
-            fontsize=7.5,
-            color=(0.2, 0.2, 0.2),
-        )
-        page.insert_text(
-            fitz.Point(w - 78, h - 14),
-            f'Page {idx} of {total_pages}',
-            fontname='helv',
-            fontsize=7.5,
-            color=(0.2, 0.2, 0.2),
-        )
 
-    out_bytes = pdf_doc.tobytes(garbage=3, deflate=True)
-    pdf_doc.close()
+        out_bytes = pdf_doc.tobytes(garbage=3, deflate=True)
     filename = _safe_filename(title, target.name)
     return 200, out_bytes, filename

@@ -1,6 +1,7 @@
 """Per-session clarification interaction history and measurement analytics."""
 
 import json
+import math
 import os
 import threading
 import time
@@ -41,7 +42,21 @@ def _write_store(job_dir: Path, payload: dict) -> None:
     path = Path(job_dir) / INTERACTIONS_FILENAME
     tmp = path.with_suffix('.tmp')
     tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding='utf-8')
-    os.replace(str(tmp), str(path))
+    try:
+        for attempt in range(8):
+            try:
+                os.replace(str(tmp), str(path))
+                return
+            except PermissionError:
+                if attempt == 7:
+                    raise
+                time.sleep(0.015 * (attempt + 1))
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _float_or_none(val):
@@ -49,9 +64,17 @@ def _float_or_none(val):
         return None
     try:
         num = float(val)
-        return num if num == num else None
+        return num if math.isfinite(num) else None
     except (TypeError, ValueError):
         return None
+
+
+def _first_float(*values):
+    for value in values:
+        num = _float_or_none(value)
+        if num is not None:
+            return num
+    return None
 
 
 def _int_or_none(val):
@@ -441,7 +464,7 @@ def extract_measurement_logs(job_dir: str | Path, events: list[dict] | None = No
     val = sessions._read_json_file(target / 'validation.json') or {}
     meta = sessions._read_json_file(target / 'session.json') or {}
     if not records:
-        v = _float_or_none(val.get('volume_mm3')) or _float_or_none(meta.get('volume_mm3'))
+        v = _first_float(val.get('volume_mm3'), meta.get('volume_mm3'))
         if v is not None:
             _add_record(
                 source='validation.json' if val.get('volume_mm3') is not None else 'session.json',
@@ -650,12 +673,13 @@ def extract_identified_measurements(
         rows.append(row)
 
     # 1. Target vs Measured Total Volume summary row
-    target_vol = (
-        _extract_expected_volume_from_validation(validation)
-        or _float_or_none(meta.get('target_volume_mm3'))
-        or _float_or_none(evidence.get('target_volume_mm3') or evidence.get('target_vol'))
+    target_vol = _first_float(
+        _extract_expected_volume_from_validation(validation),
+        meta.get('target_volume_mm3'),
+        evidence.get('target_volume_mm3'),
+        evidence.get('target_vol'),
     )
-    measured_vol = _float_or_none(validation.get('volume_mm3')) or _float_or_none(meta.get('volume_mm3'))
+    measured_vol = _first_float(validation.get('volume_mm3'), meta.get('volume_mm3'))
     if measured_vol is None and meas_logs:
         measured_vol = meas_logs[-1].get('volume_mm3')
     if target_vol is not None or measured_vol is not None:
@@ -991,7 +1015,7 @@ def _synthesize_legacy_events(
             'metrics': {
                 k: v
                 for k, v in (
-                    ('volume_mm3', _float_or_none(val.get('volume_mm3')) or _float_or_none(meta.get('volume_mm3'))),
+                    ('volume_mm3', _first_float(val.get('volume_mm3'), meta.get('volume_mm3'))),
                     ('closed', val.get('closed')),
                     ('body_count', _int_or_none(val.get('body_count'))),
                     ('features', _int_or_none(meta.get('features'))),
@@ -1050,11 +1074,12 @@ def compute_session_analytics(
     meta = sessions._read_json_file(target / 'session.json') or {}
     measurement_file = sessions._read_json_file(target / 'measurement.json') or {}
 
-    target_vol = (
-        _extract_expected_volume_from_validation(validation)
-        or _float_or_none(meta.get('target_volume_mm3'))
-        or _float_or_none(evidence.get('target_volume_mm3') or evidence.get('target_vol'))
-        or _float_or_none(measurement_file.get('expected_volume_mm3') if isinstance(measurement_file, dict) else None)
+    target_vol = _first_float(
+        _extract_expected_volume_from_validation(validation),
+        meta.get('target_volume_mm3'),
+        evidence.get('target_volume_mm3'),
+        evidence.get('target_vol'),
+        measurement_file.get('expected_volume_mm3') if isinstance(measurement_file, dict) else None,
     )
     if target_vol is None:
         for ev in reversed(events):
@@ -1135,7 +1160,7 @@ def compute_session_analytics(
 
     artifacts = validation.get('artifacts') if isinstance(validation.get('artifacts'), dict) else {}
     outputs = sessions._session_outputs(target) if target.is_dir() else []
-    sc_exists = bool((artifacts.get('sc') or {}).get('exists')) or any(o.get('kind') in ('sc', 'sldprt') for o in outputs)
+    sc_exists = bool((artifacts.get('sc') or {}).get('exists')) or any(o.get('kind') in ('sc', 'sldprt', 'sldasm') for o in outputs)
     step_exists = bool((artifacts.get('step') or {}).get('exists')) or any(o.get('kind') in ('step', 'stp') for o in outputs)
 
     closed = validation.get('closed')
@@ -1256,7 +1281,66 @@ def session_history_payload(job_id: str) -> tuple[int, dict]:
     }
 
 
-def record_user_clarification(payload: dict) -> tuple[int, dict]:
+def _snapshot_job_work_files(job_dir: Path) -> dict:
+    """Collect compact, durable metadata of inputs, outputs, validation findings, and timeline."""
+    drawings = []
+    inputs_dir = Path(job_dir) / 'inputs'
+    if inputs_dir.is_dir():
+        for fp in sorted(inputs_dir.iterdir()):
+            if fp.is_file():
+                try:
+                    drawings.append({'name': fp.name, 'size': fp.stat().st_size})
+                except OSError:
+                    drawings.append({'name': fp.name, 'size': 0})
+    if not drawings:
+        summary = sessions._session_summary(job_dir)
+        for name in (summary.get('drawings') or []):
+            drawings.append({'name': str(name), 'size': 0})
+
+    outputs = []
+    for item in (sessions._session_outputs(job_dir) or []):
+        name = str(item.get('name') or '')
+        if not name:
+            continue
+        outputs.append({
+            'name': name,
+            'ext': Path(name).suffix.lower(),
+            'size': int(item.get('size') or 0),
+            'url': str(item.get('url') or ''),
+        })
+
+    val = sessions._read_json_file(Path(job_dir) / 'validation.json') or {}
+    findings = []
+    for f in (val.get('findings') or [])[:40]:
+        if str(f).strip():
+            findings.append(_clean_text(str(f), 400))
+    for ri in (val.get('review_items') or [])[:20]:
+        if isinstance(ri, dict):
+            findings.append({
+                'item': _clean_text(str(ri.get('item') or ''), 160),
+                'issue': _clean_text(str(ri.get('issue') or ''), 320),
+                'evidence': _clean_text(str(ri.get('evidence') or ''), 240),
+            })
+
+    compact_events = []
+    for ev in load_interactions(job_dir)[-30:]:
+        compact_events.append({
+            'ts': str(ev.get('ts') or ''),
+            'kind': str(ev.get('kind') or ''),
+            'status': str(ev.get('status') or ''),
+            'title': _clean_text(str(ev.get('title') or ''), 160),
+            'summary': _clean_text(str(ev.get('summary') or ''), 240),
+        })
+
+    return {
+        'drawings': drawings,
+        'outputs': outputs,
+        'findings': findings,
+        'interactions': compact_events,
+    }
+
+
+def record_user_clarification(payload: dict, user: dict | None = None) -> tuple[int, dict]:
     """Persist user clarification answers, chat messages, table edits, or dismissals into the job folder."""
     req = payload if isinstance(payload, dict) else {}
     job_id = str(req.get('job_id') or '').strip()
@@ -1295,6 +1379,34 @@ def record_user_clarification(payload: dict) -> tuple[int, dict]:
     events, ver_logs, meas_logs, synthetic = load_effective_interactions(target)
     ident_meas = extract_identified_measurements(target, ver_logs=ver_logs, meas_logs=meas_logs)
     meta = sessions._read_json_file(target / 'session.json') or {}
+    if action in ('submitted', 'chat'):
+        try:
+            from . import appwrite_db as _db_mod
+            snap = _snapshot_job_work_files(target)
+            cp = sessions._read_json_file(target / 'checkpoint.json') or {}
+            ev = sessions._read_json_file(target / 'evidence.json') or {}
+            _db_mod.record_work_detail(
+                idempotency_key=f"clarify_{event.get('id') or uuid.uuid4().hex[:12]}:{target.name}",
+                job_id=target.name,
+                user_id=user['id'] if user else None,
+                username=(user or {}).get('username', ''),
+                display_name=(user or {}).get('display_name', ''),
+                session_name=sessions._session_title(target, cp, ev, meta) or target.name,
+                event_type='clarify',
+                engine=str(req.get('engine') or meta.get('engine') or '').strip(),
+                kernel=str(meta.get('backend') or 'solidcraft').strip(),
+                model=str(req.get('model') or '').strip(),
+                status='needs_input' if action == 'submitted' else 'info',
+                prompt_text=_clean_text(meta.get('prompt') or '', 4000),
+                drawings=snap['drawings'],
+                outputs=snap['outputs'],
+                validation_summary=_clean_text(summary, 2000),
+                findings=snap['findings'],
+                clarification_text=_clean_text(response_text, 4000),
+                interactions=snap['interactions'],
+            )
+        except Exception:
+            pass
     return 200, {
         'ok': True,
         'job_id': target.name,
@@ -1312,12 +1424,17 @@ def record_user_clarification(payload: dict) -> tuple[int, dict]:
 class BuildHistoryTracker:
     """Tracks one build attempt cleanly and writes lifecycle/measurement/checkpoint events per job."""
 
-    def __init__(self, *, engine='', model='', kernel='', prompt='', resumed=False):
+    def __init__(self, *, engine='', model='', kernel='', prompt='', resumed=False, user_id=None, username='', display_name='', run_id='', session_name=''):
         self.engine = str(engine or '').strip().lower()
         self.model = str(model or '').strip()
         self.kernel = str(kernel or '').strip().lower()
         self.prompt = str(prompt or '').strip()
         self.resumed = bool(resumed)
+        self.user_id = str(user_id).strip() if user_id is not None else None
+        self.username = str(username or '').strip()[:80]
+        self.display_name = str(display_name or '').strip()[:100]
+        self.run_id = str(run_id or '').strip() or f'run_{uuid.uuid4().hex[:12]}'
+        self.session_name = str(session_name or '').strip()[:80]
         self.started_at = time.time()
         self.job_dir: Path | None = None
         self.started_logged = False
@@ -1329,6 +1446,14 @@ class BuildHistoryTracker:
         self._seen_stages: set[tuple] = set()
         self._last_cp_sig = None
         self._last_val_sig = None
+
+    def _effective_session_name(self, job_dir: Path) -> str:
+        if self.session_name:
+            return self.session_name
+        meta = sessions._read_json_file(job_dir / 'session.json') or {}
+        cp = sessions._read_json_file(job_dir / 'checkpoint.json') or {}
+        ev = sessions._read_json_file(job_dir / 'evidence.json') or {}
+        return sessions._session_title(job_dir, cp, ev, meta)[:80]
 
     def set_job_dir(self, job_dir: str | Path | None) -> None:
         if job_dir is None:
@@ -1348,6 +1473,19 @@ class BuildHistoryTracker:
                 summary=self.prompt[:2000] if self.prompt else '',
                 status='running',
             )
+            try:
+                from . import appwrite_db as _db_mod
+                _db_mod.upsert_working_session(
+                    job_id=resolved.name,
+                    user_id=self.user_id,
+                    session_name=self._effective_session_name(resolved),
+                    engine=self.engine,
+                    kernel=self.kernel,
+                    last_model=self.model,
+                    status='running',
+                )
+            except Exception:
+                pass
 
     def observe_event(self, event_type: str, data: dict) -> None:
         if not isinstance(data, dict):
@@ -1539,10 +1677,14 @@ class BuildHistoryTracker:
             end_kind = 'build_completed'
             end_status = 'completed'
             end_title = f"Completed {data.get('part_name') or 'model'}"
+        elif review_required:
+            end_kind = 'build_review_required'
+            end_status = 'review_required'
+            end_title = str(data.get('error') or data.get('summary') or 'Review required')
         else:
             end_kind = 'build_failed'
-            end_status = 'review_required' if review_required else 'failed'
-            end_title = str(data.get('error') or data.get('summary') or ('Review required' if review_required else 'Build failed'))
+            end_status = 'failed'
+            end_title = str(data.get('error') or data.get('summary') or 'Build failed')
 
         append_interaction(
             self.job_dir,
@@ -1555,3 +1697,59 @@ class BuildHistoryTracker:
             usage=usage,
             duration_s=elapsed,
         )
+        try:
+            from . import appwrite_db as _db_mod
+            sess_name = self._effective_session_name(self.job_dir)
+            eff_model = (usage or {}).get('model') or self.model
+            ev_type = 'resume' if self.resumed else 'build'
+            _db_mod.record_token_usage(
+                idempotency_key=f'{self.run_id}:{self.job_dir.name}',
+                job_id=self.job_dir.name,
+                user_id=self.user_id,
+                username=self.username,
+                display_name=self.display_name,
+                session_name=sess_name,
+                engine=self.engine,
+                kernel=self.kernel,
+                model=eff_model,
+                event_type=ev_type,
+                usage=usage,
+                duration_s=elapsed,
+                status=end_status,
+            )
+            snap = _snapshot_job_work_files(self.job_dir)
+            meta = sessions._read_json_file(self.job_dir / 'session.json') or {}
+            review_fields = sessions._complete_review_fields(data) if (needs_input or review_required) else {}
+            val_sum = str(
+                review_fields.get('review_summary')
+                or validation.get('review_summary')
+                or data.get('error')
+                or data.get('summary')
+                or ('Verification passed' if ok else '')
+            ).strip()
+            _db_mod.record_work_detail(
+                idempotency_key=f'{self.run_id}:{self.job_dir.name}',
+                job_id=self.job_dir.name,
+                user_id=self.user_id,
+                username=self.username,
+                display_name=self.display_name,
+                session_name=sess_name,
+                event_type=ev_type,
+                engine=self.engine,
+                kernel=self.kernel,
+                model=eff_model,
+                status=end_status,
+                part_name=str(data.get('part_name') or meta.get('part_name') or '').strip(),
+                prompt_text=self.prompt or str(meta.get('prompt') or ''),
+                drawings=snap['drawings'],
+                outputs=snap['outputs'],
+                metrics=metrics_snap,
+                validation_summary=val_sum,
+                findings=snap['findings'],
+                clarification_text=str(review_fields.get('clarification') or ''),
+                interactions=snap['interactions'],
+                usage=usage,
+                duration_s=elapsed,
+            )
+        except Exception:
+            pass

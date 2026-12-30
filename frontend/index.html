@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="./css/buttons.css?v=20261219f">
   <link rel="stylesheet" href="./css/layout.css?v=20261219f">
   <link rel="stylesheet" href="./css/viewport.css?v=20261219f">
-  <link rel="stylesheet" href="./css/components.css?v=20261219f">
+  <link rel="stylesheet" href="./css/components.css?v=20261228d">
   <link rel="stylesheet" href="./css/history_rail.css?v=20261219f">
 </head>
 <body>
@@ -101,6 +101,15 @@
           </svg>
           <span id="sfxToggleLabel">SFX</span>
         </button>
+        <div class="user-pill-wrap" id="authUserWrap" hidden>
+          <span class="user-pill-badge" id="authUserBadge"></span>
+          <a href="/admin" class="btn btn-sm btn-magnetic" id="btnAdminPanel" hidden title="Open Dedicated Admin Console">
+            Admin Console
+          </a>
+          <button type="button" class="btn btn-sm btn-ghost" onclick="logoutUser()" title="Sign out">
+            Sign out
+          </button>
+        </div>
         <button type="button" class="btn btn-sm theme-toggle-btn btn-magnetic" id="themeToggleBtn" onclick="toggleTheme()" title="Switch to Dark Mode" aria-pressed="false" aria-label="Toggle color theme">
           <svg id="themeIconSun" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:none;">
             <circle cx="12" cy="12" r="4"/>
@@ -1011,6 +1020,38 @@
 
   <div class="toast-deck" id="toastDeck" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="./js/main.js?v=20261219f"></script>
+  <div class="auth-overlay" id="authOverlay" hidden>
+    <div class="auth-card" role="dialog" aria-modal="true" aria-labelledby="authCardTitle">
+      <div class="auth-head">
+        <h2 id="authCardTitle">Sign In</h2>
+        <p id="authCardSubtitle">Sign in to access SolidFlow CAD Studio</p>
+      </div>
+      <div class="auth-setup-banner" id="authSetupBanner" hidden>
+        No admin account exists yet. Create the first admin account to unlock user management and token analytics.
+      </div>
+      <div class="auth-tabs" id="authModeTabs">
+        <button type="button" class="auth-tab is-active" id="authTabLogin" onclick="setAuthMode('login')">Sign In</button>
+        <button type="button" class="auth-tab" id="authTabRegister" onclick="setAuthMode('register')">Sign Up</button>
+      </div>
+      <div class="auth-error" id="authErrorBox" hidden></div>
+      <form id="authForm" onsubmit="submitAuthForm(event)">
+        <label class="auth-field">
+          <span>Email</span>
+          <input type="email" id="authEmail" autocomplete="email" maxlength="160" required placeholder="you@example.com" />
+        </label>
+        <label class="auth-field" id="authDisplayNameWrap" hidden>
+          <span>Display Name</span>
+          <input type="text" id="authDisplayName" maxlength="80" placeholder="Optional full name" />
+        </label>
+        <label class="auth-field">
+          <span>Password</span>
+          <input type="password" id="authPassword" autocomplete="current-password" minlength="8" maxlength="256" required placeholder="Minimum 8 characters" />
+        </label>
+        <button type="submit" class="btn btn-primary auth-submit" id="authSubmitBtn">Sign In</button>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="./js/main.js?v=20261228d"></script>
 </body>
 </html>

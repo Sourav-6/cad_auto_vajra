@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import urllib.parse
 import uuid
 from pathlib import Path
@@ -164,15 +165,17 @@ def analyze_drawing(query=""):
         if recent_files:
             filename = recent_files[0].name
 
-    target = uploads_dir / filename
+    if Path(filename).suffix.lower() not in ('.pdf', '.png', '.jpg', '.jpeg', '.dxf'):
+        return {'ok': False, 'error': 'Unsupported drawing file type'}
+    target = (uploads_dir / filename).resolve()
+    if not target.is_relative_to(uploads_dir.resolve()):
+        return {'ok': False, 'error': 'Invalid filename'}
     if not target.exists() and job_dir is not None:
         resolved = sessions._resolve_drawing_path(filename, job_dir=job_dir)
         if resolved is not None:
             target = resolved
     if not target.exists():
-        target = workspace_dir / filename
-    if not target.exists():
-        return {'ok': False, 'error': f'File not found: {filename}'}
+        return {'ok': False, 'error': f'File not found: {Path(filename).name}'}
 
     try:
         import blueprint_analyzer
@@ -310,8 +313,11 @@ def render_preview_3d_png(query=""):
                     },
                 }),
             ]) + '\n'
+            cli_args = [cli_exe, 'mcp', '--headless']
+            if os.environ.get('CAD_STUDIO_ALLOW_ANY_PATH', '').strip() == '1':
+                cli_args.append('--allow-any-path')
             res = subprocess.run(
-                [cli_exe, 'mcp', '--headless', '--allow-any-path'],
+                cli_args,
                 input=payload,
                 capture_output=True,
                 text=True,

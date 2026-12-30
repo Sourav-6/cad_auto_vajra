@@ -4,6 +4,8 @@ import os
 import socket
 import subprocess
 import threading
+import time
+from datetime import datetime, timezone
 
 ACTIVE_BUILDS_LOCK = threading.Lock()
 ACTIVE_BUILDS = {}
@@ -35,10 +37,25 @@ def _kill_proc_tree(proc):
             pass
 
 
-def _register_build(build_id):
+def _register_build(build_id, metadata=None):
     cancel_event = threading.Event()
+    meta = metadata if isinstance(metadata, dict) else {}
+    now_iso = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     with ACTIVE_BUILDS_LOCK:
-        ACTIVE_BUILDS[build_id] = {'cancel_event': cancel_event, 'proc': None, 'job_id': None}
+        ACTIVE_BUILDS[build_id] = {
+            'cancel_event': cancel_event,
+            'proc': None,
+            'job_id': meta.get('job_id') or None,
+            'user_id': meta.get('user_id'),
+            'username': str(meta.get('username') or '')[:80],
+            'display_name': str(meta.get('display_name') or '')[:80],
+            'session_name': str(meta.get('session_name') or '')[:80],
+            'engine': str(meta.get('engine') or '')[:40],
+            'kernel': str(meta.get('kernel') or 'solidcraft')[:40],
+            'model': str(meta.get('model') or '')[:120],
+            'started_at': now_iso,
+            'started_mono': time.monotonic(),
+        }
     return cancel_event
 
 
@@ -52,12 +69,52 @@ def _set_build_job(build_id, job_id):
             entry['job_id'] = job_id
 
 
-def _active_job_ids():
+def _update_build_meta(build_id, **kwargs):
+    """Update serializable metadata attached to an active build entry."""
+    if not build_id:
+        return
+    allowed = ('job_id', 'session_name', 'engine', 'kernel', 'model', 'username', 'display_name', 'user_id')
+    with ACTIVE_BUILDS_LOCK:
+        entry = ACTIVE_BUILDS.get(build_id)
+        if entry is None:
+            return
+        for k, v in kwargs.items():
+            if k in allowed and v is not None:
+                entry[k] = v
+
+
+def _list_active_builds():
+    """Return a JSON-safe snapshot of currently active builds."""
+    now_mono = time.monotonic()
+    items = []
+    with ACTIVE_BUILDS_LOCK:
+        for bid, entry in ACTIVE_BUILDS.items():
+            if entry['cancel_event'].is_set():
+                continue
+            items.append({
+                'build_id': bid,
+                'job_id': entry.get('job_id') or '',
+                'user_id': entry.get('user_id'),
+                'username': entry.get('username') or '',
+                'display_name': entry.get('display_name') or entry.get('username') or '',
+                'session_name': entry.get('session_name') or entry.get('job_id') or '',
+                'engine': entry.get('engine') or '',
+                'kernel': entry.get('kernel') or 'solidcraft',
+                'model': entry.get('model') or '',
+                'started_at': entry.get('started_at') or '',
+                'elapsed_s': round(max(0.0, now_mono - float(entry.get('started_mono') or now_mono)), 1),
+                'has_process': entry.get('proc') is not None,
+            })
+    items.sort(key=lambda r: r.get('started_at') or '', reverse=True)
+    return items
+
+
+def _active_job_ids(exclude_build_id=None):
     with ACTIVE_BUILDS_LOCK:
         return frozenset(
             entry.get('job_id')
-            for entry in ACTIVE_BUILDS.values()
-            if entry.get('job_id') and not entry['cancel_event'].is_set()
+            for bid, entry in ACTIVE_BUILDS.items()
+            if bid != exclude_build_id and entry.get('job_id') and not entry['cancel_event'].is_set()
         )
 
 
@@ -92,14 +149,16 @@ def _stop_active_build(build_id=None):
     return stopped
 
 
-def _stop_active_builds_for_job(job_id):
+def _stop_active_builds_for_job(job_id, exclude_build_id=None):
     """Cancel and detach any active build registered to a single job folder without blocking."""
     if not job_id:
         return 0
     procs_to_kill = []
     stopped = 0
     with ACTIVE_BUILDS_LOCK:
-        for entry in ACTIVE_BUILDS.values():
+        for bid, entry in ACTIVE_BUILDS.items():
+            if bid == exclude_build_id:
+                continue
             if entry.get('job_id') == job_id:
                 entry['job_id'] = None
                 entry['cancel_event'].set()

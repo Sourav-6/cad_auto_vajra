@@ -12,7 +12,7 @@ def _load_dotenv_file(path):
         env_path = Path(path)
         if not env_path.is_file():
             return False
-        for raw in env_path.read_text(encoding='utf-8').splitlines():
+        for raw in env_path.read_text(encoding='utf-8-sig').splitlines():
             line = raw.strip()
             if not line or line.startswith('#') or '=' not in line:
                 continue
@@ -23,8 +23,15 @@ def _load_dotenv_file(path):
             if not name:
                 continue
             value = value.strip()
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
-                value = value[1:-1]
+            if value[:1] in ('"', "'"):
+                quote = value[0]
+                end = value.find(quote, 1)
+                tail = value[end + 1:].strip() if end != -1 else ''
+                if end != -1 and (not tail or tail.startswith('#')):
+                    value = value[1:end]
+            else:
+                # Unquoted inline comments (whitespace + '#') are documentation, not part of the value.
+                value = re.sub(r'\s+#.*$', '', value).strip()
             if name not in os.environ:
                 os.environ[name] = value
         return True
@@ -32,15 +39,42 @@ def _load_dotenv_file(path):
         return False
 
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
-WORKSPACE_DIR = ROOT_DIR.parent
+def _resolve_dirs():
+    """Resolve app directories for both source checkout and PyInstaller bundle.
+
+    In a frozen onedir build, PyInstaller derives a bundled module's ``__file__``
+    from its module name (e.g. ``_internal/studio/config.pyc``), so relying on
+    ``Path(__file__).parent.parent`` lands in ``_internal`` instead of the
+    ``_internal/frontend`` directory where index.html/css/js are bundled.
+    """
+    source_root = Path(__file__).resolve().parent.parent
+    if getattr(sys, 'frozen', False):
+        meipass = Path(getattr(sys, '_MEIPASS', ''))
+        frontend = meipass / 'frontend'
+        root_dir = frontend if (frontend / 'index.html').is_file() else (
+            meipass if (meipass / 'index.html').is_file() else source_root
+        )
+        workspace_dir = Path(sys.executable).resolve().parent
+        scripts_dir = meipass / 'scripts'
+        if not scripts_dir.is_dir():
+            scripts_dir = workspace_dir / 'scripts'
+    else:
+        root_dir = source_root
+        workspace_dir = root_dir.parent
+        scripts_dir = workspace_dir / 'scripts'
+    return root_dir, workspace_dir, scripts_dir
+
+
+ROOT_DIR, WORKSPACE_DIR, SCRIPTS_DIR = _resolve_dirs()
 OUTPUT_DIR = WORKSPACE_DIR / 'output'
 JOBS_DIR = OUTPUT_DIR / 'jobs'
-SCRIPTS_DIR = WORKSPACE_DIR / 'scripts'
 UPLOADS_DIR = ROOT_DIR / 'uploads'
 
 SESSION_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
-SESSION_FILE_EXTS = ('.sc', '.sldprt', '.step', '.stp', '.json', '.png', '.stl', '.3mf', '.obj')
+SESSION_FILE_EXTS = ('.sc', '.sldprt', '.sldasm', '.step', '.stp', '.json', '.png', '.stl', '.3mf', '.obj')
+
+for _dotenv_candidate in (WORKSPACE_DIR / '.env', ROOT_DIR / '.env'):
+    _load_dotenv_file(_dotenv_candidate)
 
 KERNEL_SOLIDCRAFT = 'solidcraft'
 KERNEL_SOLIDWORKS = 'solidworks'
@@ -48,9 +82,6 @@ KERNELS = (KERNEL_SOLIDCRAFT, KERNEL_SOLIDWORKS)
 DEFAULT_KERNEL = str(os.environ.get('CAD_BACKEND') or KERNEL_SOLIDCRAFT).strip().lower()
 if DEFAULT_KERNEL not in KERNELS:
     DEFAULT_KERNEL = KERNEL_SOLIDCRAFT
-
-for _dotenv_candidate in (WORKSPACE_DIR / '.env', ROOT_DIR / '.env'):
-    _load_dotenv_file(_dotenv_candidate)
 
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))

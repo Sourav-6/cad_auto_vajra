@@ -15,15 +15,31 @@ export function logValidation(data) {
 export function setExports(stepUrl, scUrl) {
   const stepBtn = document.getElementById('btnDownloadStep');
   const scBtn = document.getElementById('btnDownloadSc');
-  if (stepBtn && stepUrl) {
-    stepBtn.href = stepUrl;
-    stepBtn.setAttribute('download', stepUrl.split('/').pop());
-    stepBtn.classList.remove('is-disabled');
+  if (stepBtn) {
+    if (stepUrl) {
+      stepBtn.href = stepUrl;
+      stepBtn.setAttribute('download', stepUrl.split('/').pop());
+      stepBtn.classList.remove('is-disabled');
+      stepBtn.removeAttribute('aria-disabled');
+    } else {
+      stepBtn.removeAttribute('href');
+      stepBtn.removeAttribute('download');
+      stepBtn.classList.add('is-disabled');
+      stepBtn.setAttribute('aria-disabled', 'true');
+    }
   }
-  if (scBtn && scUrl) {
-    scBtn.href = scUrl;
-    scBtn.setAttribute('download', scUrl.split('/').pop());
-    scBtn.classList.remove('is-disabled');
+  if (scBtn) {
+    if (scUrl) {
+      scBtn.href = scUrl;
+      scBtn.setAttribute('download', scUrl.split('/').pop());
+      scBtn.classList.remove('is-disabled');
+      scBtn.removeAttribute('aria-disabled');
+    } else {
+      scBtn.removeAttribute('href');
+      scBtn.removeAttribute('download');
+      scBtn.classList.add('is-disabled');
+      scBtn.setAttribute('aria-disabled', 'true');
+    }
   }
 }
 
