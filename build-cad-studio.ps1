@@ -4,7 +4,8 @@
 param(
     [switch]$CleanOnly,
     [switch]$SkipInstall,
-    [string]$Python = "python"
+    [string]$Python = "python",
+    [string]$Version = "1.0.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -106,14 +107,16 @@ $pyiArgs = @(
 & $Python @pyiArgs
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed ($LASTEXITCODE)" }
 
-# Ship config template and custom icon next to the EXE
+# Ship config template, version file, and custom icon next to the EXE
 $outDir = Join-Path $dist $name
 Copy-Item -LiteralPath (Join-Path $root ".env.example") -Destination (Join-Path $outDir ".env.example") -Force
+Set-Content -LiteralPath (Join-Path $outDir "version.txt") -Value ($Version.Trim()) -Encoding ASCII -NoNewline
 if (Test-Path -LiteralPath $iconPath -PathType Leaf) {
     Copy-Item -LiteralPath $iconPath -Destination (Join-Path $outDir "cad-studio.ico") -Force
 }
 
-# Smart launcher: detects if already running, opens Chrome/Edge --app window, warns on missing .env
+# Smart launcher: auto-updates from CAD_STUDIO_UPDATE_DIR (optional), detects if already
+# running, opens Chrome/Edge --app window, warns on missing .env.
 $launcher = @'
 $ErrorActionPreference = "Stop"
 $here = $PSScriptRoot
@@ -121,6 +124,79 @@ $env:CAD_STUDIO_HOST = if ($env:CAD_STUDIO_HOST) { $env:CAD_STUDIO_HOST } else {
 $env:CAD_STUDIO_PORT = if ($env:CAD_STUDIO_PORT) { $env:CAD_STUDIO_PORT } else { "8080" }
 $url = "http://$($env:CAD_STUDIO_HOST):$($env:CAD_STUDIO_PORT)"
 $healthUrl = "$url/healthz"
+
+function Read-DotEnvValue([string]$Path, [string]$Key) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return "" }
+    try {
+        foreach ($raw in [System.IO.File]::ReadAllLines($Path)) {
+            $line = $raw.Trim()
+            if (-not $line -or $line.StartsWith("#") -or -not $line.Contains("=")) { continue }
+            $idx = $line.IndexOf("=")
+            $k = $line.Substring(0, $idx).Trim()
+            if ($k -ine $Key) { continue }
+            $val = $line.Substring($idx + 1).Trim()
+            if ($val.Length -ge 2 -and ($val[0] -eq '"' -or $val[0] -eq "'")) {
+                $q = $val[0]
+                $end = $val.IndexOf($q, 1)
+                if ($end -gt 0) { $val = $val.Substring(1, $end - 1) }
+            } else {
+                $val = ($val -replace "\s+#.*$", "").Trim()
+            }
+            return $val
+        }
+    } catch {}
+    return ""
+}
+
+function Invoke-SharedFolderUpdate([string]$InstallDir) {
+    $updateDir = if ($env:CAD_STUDIO_UPDATE_DIR) { $env:CAD_STUDIO_UPDATE_DIR.Trim() } else { Read-DotEnvValue (Join-Path $InstallDir ".env") "CAD_STUDIO_UPDATE_DIR" }
+    if (-not $updateDir) { return }
+
+    # Quick timeout probe so offline/WFH PCs do not wait on unreachable network shares.
+    $probeJob = Start-Job -ArgumentList $updateDir -ScriptBlock {
+        param($Dir)
+        $verFile = Join-Path $Dir "version.txt"
+        $exeFile = Join-Path $Dir "CadStudio.exe"
+        if ((Test-Path -LiteralPath $verFile -PathType Leaf) -and (Test-Path -LiteralPath $exeFile -PathType Leaf)) {
+            return ([System.IO.File]::ReadAllText($verFile)).Trim()
+        }
+        return ""
+    }
+    $finished = Wait-Job -Job $probeJob -Timeout 4
+    if (-not $finished) {
+        Stop-Job -Job $probeJob -ErrorAction SilentlyContinue
+        Remove-Job -Job $probeJob -Force -ErrorAction SilentlyContinue
+        Write-Host "[UPDATE] Shared folder unreachable right now; starting current version."
+        return
+    }
+    $remoteVer = ""
+    try { $remoteVer = [string](Receive-Job -Job $probeJob -ErrorAction SilentlyContinue) } catch {}
+    Remove-Job -Job $probeJob -Force -ErrorAction SilentlyContinue
+    $remoteVer = $remoteVer.Trim()
+    if (-not $remoteVer) { return }
+
+    $localVerPath = Join-Path $InstallDir "version.txt"
+    $localVer = if (Test-Path -LiteralPath $localVerPath -PathType Leaf) { ([System.IO.File]::ReadAllText($localVerPath)).Trim() } else { "0.0.0" }
+    if ($remoteVer -eq $localVer) { return }
+
+    Write-Host "[UPDATE] Updating CAD Studio: $localVer -> $remoteVer ..."
+    Write-Host "[UPDATE] Keeping your .env and output/ folder safe."
+    $rcArgs = @(
+        $updateDir, $InstallDir,
+        "/MIR",
+        "/XF", ".env", ".env.local", "version.txt",
+        "/XD", "output", "uploads", ".git",
+        "/R:2", "/W:1", "/NFL", "/NDL", "/NJH", "/NJS", "/NP"
+    )
+    & robocopy @rcArgs | Out-Null
+    $rc = $LASTEXITCODE
+    if ($rc -lt 8) {
+        [System.IO.File]::WriteAllText($localVerPath, $remoteVer)
+        Write-Host "[UPDATE] Updated CAD Studio to v$remoteVer!"
+    } else {
+        Write-Warning "[UPDATE] Update copy failed (robocopy exit $rc). Starting current version v$localVer."
+    }
+}
 
 function Open-CadStudioWindow([string]$OpenUrl) {
     $candidates = @(
@@ -156,6 +232,9 @@ if (Test-CadStudioAlive $healthUrl) {
     Open-CadStudioWindow $url
     exit 0
 }
+
+# Check optional shared folder for updates before launching CadStudio.exe.
+Invoke-SharedFolderUpdate $here
 
 if (-not (Test-Path -LiteralPath (Join-Path $here ".env") -PathType Leaf)) {
     Write-Warning "No .env file found in $here. Copy .env from IT (or rename .env.example to .env) before signing in."

@@ -40,7 +40,8 @@ What it creates:
 - `dist\CadStudio\CadStudio.exe` (standalone app with custom CAD Studio icon — designers do **not** need Python!)
 - `dist\CadStudio\cad-studio.ico` (custom multi-size Violet Velvet & Python Green icon)
 - `dist\CadStudio\Setup-Designer-PC.ps1` (1-click setup: installs **Node.js LTS + `codex-acp@2.13.0`** if missing, checks SolidWorks / SolidCraft backup / `.env`, creates the Desktop shortcut)
-- `dist\CadStudio\Start-CadStudio.ps1` (smart launcher: detects if already running, opens Chrome/Edge `--app` window, warns if `.env` is missing)
+- `dist\CadStudio\Start-CadStudio.ps1` (smart launcher: auto-updates from `CAD_STUDIO_UPDATE_DIR` if set, detects if already running, opens Chrome/Edge `--app` window, warns if `.env` is missing)
+- `dist\CadStudio\version.txt` (current app version, written via `-Version "1.0.1"`)
 - `dist\CadStudio\Create-Desktop-Shortcut.ps1` (creates the **CAD Studio** icon on each designer's Desktop)
 - `dist\CadStudio\.env.example` (blank config template — **no real secrets**)
 
@@ -99,7 +100,7 @@ Zip the `dist\CadStudio` folder (for example, `CadStudio-v1.0.0-internal.zip`) a
 4. Wait for the **green ✅ `CI Checks`** result.
 5. Click **Merge** into `main`.
 
-### B. Ship an update to the 8 designers (~30 seconds per PC)
+### B. Ship an update to all 8 designers (Automatic!)
 1. Bookmark the new working version with a tag:
    ```powershell
    git checkout main
@@ -107,18 +108,22 @@ Zip the `dist\CadStudio` folder (for example, `CadStudio-v1.0.0-internal.zip`) a
    git tag -a v1.0.1 -m "Short summary of what improved"
    git push origin v1.0.1
    ```
-2. Rebuild `dist\CadStudio` with `build-cad-studio.ps1` and zip it as `CadStudio-v1.0.1.zip`.
-3. Each designer:
-   1. Stops CAD Studio (`Ctrl+C` in the console window).
-   2. **Keeps** their `C:\CadStudio\.env` file and `C:\CadStudio\output\` folder untouched!
-   3. Replaces the rest of the files in `C:\CadStudio\` from the new zip.
-   4. Starts `Start-CadStudio.ps1` again.
+2. Rebuild `dist\CadStudio` with the new version number:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\build-cad-studio.ps1 -Version "1.0.1"
+   ```
+3. **If using an office shared folder (`CAD_STUDIO_UPDATE_DIR` in each designer's `.env`):**
+   - Copy the contents of `dist\CadStudio\` into your shared folder (e.g., `\\SERVER\CadStudioRelease\`) — **never put `.env` there!**
+   - **Designers do NOT extract anything!** Next time they double-click **`CAD Studio`** on their Desktop, `Start-CadStudio.ps1` checks `version.txt`, automatically updates their app files (strictly keeping their `.env` and `output\` folder intact!), and launches `v1.0.1`.
+   - If the shared folder is offline (e.g., WFH), it skips the check within 4 seconds and opens their current version cleanly.
+4. **If NOT using a shared folder:** Zip `dist\CadStudio` as `CadStudio-v1.0.1.zip` and ask designers to stop CAD Studio, keep `.env` and `output\`, replace the other files, and relaunch.
 
 ---
 
 ## 5. How to Roll Back a Bad Update (If Something Breaks)
 
-- **On a designer's PC:** Just unzip the previous working zip (e.g. `CadStudio-v1.0.0-internal.zip`) back over the app files, keeping `.env` and `output/`.
+- **With auto-updater (`CAD_STUDIO_UPDATE_DIR`):** Copy the previous working build (with its lower `version.txt`, e.g., `1.0.0`) back into the shared folder — next time designers double-click **`CAD Studio`**, it automatically rolls back!
+- **Without shared folder:** Unzip the previous working zip (e.g. `CadStudio-v1.0.0-internal.zip`) back over the app files, keeping `.env` and `output/`.
 - **In Git:** Jump back to your last known good bookmark tag anytime:
   ```powershell
   git checkout v1.0.0-internal
