@@ -765,8 +765,11 @@ def build_with_codex_acp(
     workspace_dir = Path(workspace_dir or ROOT_DIR).resolve()
     if not solidcraft_args:
         if is_solidworks:
-            adapter = Path(__file__).resolve().parent.parent / "solidworks" / "solidworks_mcp_server.py"
-            solidcraft_args = [sys.executable, str(adapter), "--stdio"]
+            if getattr(sys, "frozen", False):
+                solidcraft_args = [sys.executable, "--solidworks-mcp", "--stdio"]
+            else:
+                adapter = Path(__file__).resolve().parent.parent / "solidworks" / "solidworks_mcp_server.py"
+                solidcraft_args = [sys.executable, str(adapter), "--stdio"]
         else:
             override = (os.environ.get("SOLIDCRAFT_CLI") or "").strip()
             if override:

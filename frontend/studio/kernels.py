@@ -235,10 +235,14 @@ def get_solidworks_args(*_args, **_kwargs):
     status = status_fn()
     if not status.get('available'):
         raise BackendUnavailable(f"SolidWorks backend unavailable: {status.get('reason') or 'not ready'}")
-    scripts_dir = Path(config.server_attr('SCRIPTS_DIR', config.SCRIPTS_DIR))
-    adapter = scripts_dir / 'solidworks' / 'solidworks_mcp_server.py'
+    if getattr(sys, 'frozen', False):
+        cmd = [sys.executable, '--solidworks-mcp', '--stdio']
+    else:
+        scripts_dir = Path(config.server_attr('SCRIPTS_DIR', config.SCRIPTS_DIR))
+        adapter = scripts_dir / 'solidworks' / 'solidworks_mcp_server.py'
+        cmd = [sys.executable, str(adapter), '--stdio']
     return (
-        [sys.executable, str(adapter), '--stdio'],
+        cmd,
         bool(status.get('running')),
         f"SolidWorks COM Adapter ({status.get('version') or 'detected'})",
     )

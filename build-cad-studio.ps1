@@ -93,6 +93,7 @@ $pyiArgs = @(
     "--hidden-import", "studio.auth",
     "--hidden-import", "drawing_evidence",
     "--hidden-import", "model_validation",
+    "--hidden-import", "solidworks_mcp_server",
     "--hidden-import", "solidworks_commands",
     "--hidden-import", "solidworks_api",
     "--hidden-import", "win32com",

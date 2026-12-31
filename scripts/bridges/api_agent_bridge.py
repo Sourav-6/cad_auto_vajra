@@ -1087,11 +1087,14 @@ def build_with_api(
     solidcraft_args = list(solidcraft_args or [])
     if not solidcraft_args:
         if backend_name == "solidworks":
-            solidcraft_args = [
-                sys.executable,
-                str(SCRIPTS_DIR / "solidworks" / "solidworks_mcp_server.py"),
-                "--stdio",
-            ]
+            if getattr(sys, "frozen", False):
+                solidcraft_args = [sys.executable, "--solidworks-mcp", "--stdio"]
+            else:
+                solidcraft_args = [
+                    sys.executable,
+                    str(SCRIPTS_DIR / "solidworks" / "solidworks_mcp_server.py"),
+                    "--stdio",
+                ]
         else:
             override = (os.environ.get("SOLIDCRAFT_CLI") or "").strip()
             if override:
