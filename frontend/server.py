@@ -125,4 +125,7 @@ __all__ = [
 
 
 if __name__ == '__main__':
+    if len(sys.argv) >= 2 and sys.argv[1] == '--solidworks-mcp':
+        import solidworks_mcp_server
+        raise SystemExit(solidworks_mcp_server._main(sys.argv[2:]))
     main()

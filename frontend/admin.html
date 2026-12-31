@@ -19,7 +19,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./css/tokens.css?v=20261228d">
   <link rel="stylesheet" href="./css/buttons.css?v=20261228d">
-  <link rel="stylesheet" href="./css/admin.css?v=20261228d">
+  <link rel="stylesheet" href="./css/admin.css?v=20261230a">
 </head>
 <body class="admin-body">
   <div class="adm-shell">
@@ -70,6 +70,12 @@
           </svg>
           <span>All Sessions</span>
           <span class="adm-nav-badge is-warn" id="admReviewBadge" hidden>0</span>
+        </button>
+        <button type="button" class="adm-nav-item" data-view="work-records">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>
+          </svg>
+          <span>Work Records</span>
         </button>
         <button type="button" class="adm-nav-item" data-view="tokens">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -246,7 +252,7 @@
             <div class="adm-card-head">
               <div>
                 <h2>Active Login Sessions</h2>
-                <p class="adm-muted">Currently valid browser authentication sessions stored in SQLite</p>
+                <p class="adm-muted">Currently valid browser authentication sessions in Appwrite Auth</p>
               </div>
               <span class="adm-chip" id="liveLoginCountChip">0 active</span>
             </div>
@@ -331,6 +337,18 @@
                 </div>
 
                 <div class="adm-subhead" style="margin-top:16px;">
+                  <h3>Saved Work Records (Admin-Only)</h3>
+                </div>
+                <div class="adm-table-wrap">
+                  <table class="adm-table">
+                    <thead>
+                      <tr><th>Time</th><th>Type</th><th>Session / Part</th><th>Status</th><th class="num">Tokens</th><th></th></tr>
+                    </thead>
+                    <tbody id="usrWorkRecordsBody"></tbody>
+                  </table>
+                </div>
+
+                <div class="adm-subhead" style="margin-top:16px;">
                   <h3>Recent Account Events</h3>
                 </div>
                 <div class="adm-feed adm-feed-compact" id="usrAuditList"></div>
@@ -379,6 +397,49 @@
               </table>
             </div>
             <div class="adm-pager" id="allSessPager"></div>
+          </div>
+        </section>
+
+        <!-- View 4b: Work Records (Admin-Only Permanent History) -->
+        <section class="adm-view" id="view-work-records" hidden>
+          <div class="adm-toolbar">
+            <div class="adm-filter-pills" id="wrStatusPills">
+              <button type="button" class="adm-pill is-active" data-status="all">All</button>
+              <button type="button" class="adm-pill" data-status="completed">Completed</button>
+              <button type="button" class="adm-pill" data-status="approved">Approved</button>
+              <button type="button" class="adm-pill" data-status="review_required">Review</button>
+              <button type="button" class="adm-pill" data-status="failed">Failed</button>
+              <button type="button" class="adm-pill" data-status="stopped">Stopped</button>
+            </div>
+            <input type="search" id="wrSearch" class="adm-input" placeholder="Search user, part, prompt, session...">
+            <select id="wrTypeFilter" class="adm-input" aria-label="Filter event type">
+              <option value="">All Types</option>
+              <option value="build">build</option>
+              <option value="resume">resume</option>
+              <option value="clarify">clarify</option>
+              <option value="approve">approve</option>
+            </select>
+            <select id="wrEngineFilter" class="adm-input" aria-label="Filter engine">
+              <option value="">All Engines</option>
+              <option value="blueprint">Blueprint</option>
+              <option value="codex">Codex</option>
+              <option value="api">API</option>
+            </select>
+            <button type="button" class="btn btn-sm adm-ml-auto" id="btnExportWorkRecordsCsv">Export CSV</button>
+          </div>
+          <div class="adm-card">
+            <div class="adm-table-wrap">
+              <table class="adm-table">
+                <thead>
+                  <tr>
+                    <th>Time</th><th>User</th><th>Work / Session</th><th>Part</th><th>Type</th>
+                    <th>Engine / Kernel</th><th>Status</th><th class="num">Tokens</th><th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="wrBody"></tbody>
+              </table>
+            </div>
+            <div class="adm-pager" id="wrPager"></div>
           </div>
         </section>
 
@@ -489,8 +550,8 @@
       <form id="userModalForm" class="adm-form">
         <input type="hidden" id="umUserId">
         <label class="adm-field" id="umUsernameWrap">
-          <span>Username</span>
-          <input type="text" id="umUsername" class="adm-input" minlength="3" maxlength="40" placeholder="Enter username">
+          <span>Login Email (Appwrite)</span>
+          <input type="email" id="umUsername" class="adm-input" maxlength="160" placeholder="user@example.com">
         </label>
         <label class="adm-field">
           <span>Display Name</span>
@@ -520,6 +581,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/admin.js?v=20261228d"></script>
+  <script type="module" src="./js/admin.js?v=20261230a"></script>
 </body>
 </html>

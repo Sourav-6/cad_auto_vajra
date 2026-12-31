@@ -1,0 +1,11 @@
+# Core cross-platform runtime dependencies for SolidFlow CAD Studio.
+# Install with: python -m pip install -r requirements.txt
+# Versions match the verified local test environment (Python 3.12+ recommended).
+#
+# Licensing note (hosted/Docker): PyMuPDF is licensed under AGPL-3.0 (or an
+# Artifex commercial license). Resolve the licensing gate before launching any
+# closed-source hosted service.
+PyMuPDF==1.27.2.3
+opencv-python-headless==4.13.0.92
+numpy==2.4.3
+Pillow==12.1.1

@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -23,8 +24,15 @@ def _load_dotenv_file(path):
             if not name:
                 continue
             value = value.strip()
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
-                value = value[1:-1]
+            if value[:1] in ('"', "'"):
+                quote = value[0]
+                end = value.find(quote, 1)
+                tail = value[end + 1:].strip() if end != -1 else ''
+                if end != -1 and (not tail or tail.startswith('#')):
+                    value = value[1:end]
+            else:
+                # Unquoted inline comments (whitespace + '#') are documentation, not part of the value.
+                value = re.sub(r'\s+#.*$', '', value).strip()
             if name not in os.environ:
                 os.environ[name] = value
         return True
@@ -61,7 +69,6 @@ def _resolve_dirs():
 ROOT_DIR, WORKSPACE_DIR, SCRIPTS_DIR = _resolve_dirs()
 OUTPUT_DIR = WORKSPACE_DIR / 'output'
 JOBS_DIR = OUTPUT_DIR / 'jobs'
-DB_PATH = OUTPUT_DIR / 'data' / 'cad_studio.db'
 UPLOADS_DIR = ROOT_DIR / 'uploads'
 
 SESSION_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
@@ -69,10 +76,6 @@ SESSION_FILE_EXTS = ('.sc', '.sldprt', '.sldasm', '.step', '.stp', '.json', '.pn
 
 for _dotenv_candidate in (WORKSPACE_DIR / '.env', ROOT_DIR / '.env'):
     _load_dotenv_file(_dotenv_candidate)
-
-_env_db_path = os.environ.get('CAD_STUDIO_DB_PATH', '').strip()
-if _env_db_path:
-    DB_PATH = Path(_env_db_path).expanduser().resolve()
 
 KERNEL_SOLIDCRAFT = 'solidcraft'
 KERNEL_SOLIDWORKS = 'solidworks'
@@ -111,6 +114,31 @@ try:
     import api_agent_bridge  # noqa: E402
 except ImportError:
     api_agent_bridge = None
+
+
+def is_hosted_mode() -> bool:
+    """Return True when CAD_STUDIO_MODE=hosted (disables desktop-only actions)."""
+    return (os.environ.get('CAD_STUDIO_MODE') or '').strip().lower() == 'hosted'
+
+
+def find_solidcraft_cli() -> str | None:
+    """Locate the solidcraft-cli binary honoring SOLIDCRAFT_CLI, PATH, and Windows default."""
+    override = (os.environ.get('SOLIDCRAFT_CLI') or '').strip()
+    if override:
+        if Path(override).is_file():
+            return override
+        resolved = shutil.which(override)
+        if resolved:
+            return resolved
+        return None
+    on_path = shutil.which('solidcraft-cli')
+    if on_path:
+        return on_path
+    if os.name == 'nt':
+        win_default = r'C:\Program Files\SolidCraft\solidcraft-cli.exe'
+        if os.path.isfile(win_default):
+            return win_default
+    return None
 
 
 def server_attr(name, default=None):

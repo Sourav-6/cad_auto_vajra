@@ -27,7 +27,6 @@ export function setAuthMode(mode) {
   const titleEl = document.getElementById('authCardTitle');
   const subEl = document.getElementById('authCardSubtitle');
   const nameWrap = document.getElementById('authDisplayNameWrap');
-  const emailWrap = document.getElementById('authEmailWrap');
   const submitBtn = document.getElementById('authSubmitBtn');
   const tabsWrap = document.getElementById('authModeTabs');
   const tabLogin = document.getElementById('authTabLogin');
@@ -38,9 +37,8 @@ export function setAuthMode(mode) {
     if (tabsWrap) tabsWrap.hidden = true;
     if (setupBanner) setupBanner.hidden = false;
     if (nameWrap) nameWrap.hidden = false;
-    if (emailWrap) emailWrap.hidden = false;
     if (titleEl) titleEl.textContent = 'Create Admin Account';
-    if (subEl) subEl.textContent = 'First-time setup for SolidFlow CAD Studio';
+    if (subEl) subEl.textContent = 'First-time setup · secured by Appwrite Auth';
     if (submitBtn) submitBtn.textContent = 'Create Admin & Enter';
     return;
   }
@@ -51,11 +49,10 @@ export function setAuthMode(mode) {
   if (tabLogin) tabLogin.classList.toggle('is-active', !isReg);
   if (tabReg) tabReg.classList.toggle('is-active', isReg);
   if (nameWrap) nameWrap.hidden = !isReg;
-  if (emailWrap) emailWrap.hidden = !isReg;
   if (titleEl) titleEl.textContent = isReg ? 'Create Account' : 'Sign In';
   if (subEl) subEl.textContent = isReg
-    ? 'Register a workspace account to save sessions and models'
-    : 'Sign in to access SolidFlow CAD Studio';
+    ? 'Register with Appwrite Auth to save sessions and models'
+    : 'Sign in with your Appwrite account';
   if (submitBtn) submitBtn.textContent = isReg ? 'Sign Up & Enter' : 'Sign In';
 }
 
@@ -79,7 +76,7 @@ function showAuthOverlay(show) {
   if (!overlay) return;
   overlay.hidden = !show;
   if (show) {
-    const input = document.getElementById('authUsername');
+    const input = document.getElementById('authEmail');
     if (input) setTimeout(() => input.focus(), 40);
   }
 }
@@ -90,6 +87,12 @@ export async function initAuth(onAuthenticated) {
     const res = await fetch('/api/auth/status', { credentials: 'same-origin' });
     const data = await res.json();
     _needsSetup = Boolean(data.needs_setup);
+    if (data.configured === false) {
+      setAuthMode('login');
+      setAuthError('Appwrite Auth is not configured. Set APPWRITE_PROJECT_ID in .env and restart the server.');
+      showAuthOverlay(true);
+      return;
+    }
     if (data.authenticated && data.user) {
       if (data.user.role === 'admin' && !_stayOnWorkbench()) {
         window.location.replace('/admin');
@@ -115,21 +118,20 @@ export async function initAuth(onAuthenticated) {
 export async function submitAuthForm(event) {
   if (event) event.preventDefault();
   setAuthError('');
-  const username = (document.getElementById('authUsername')?.value || '').trim();
+  const email = (document.getElementById('authEmail')?.value || '').trim();
   const password = document.getElementById('authPassword')?.value || '';
   const displayName = (document.getElementById('authDisplayName')?.value || '').trim();
-  const email = (document.getElementById('authEmail')?.value || '').trim();
   const submitBtn = document.getElementById('authSubmitBtn');
-  if (!username || !password) {
-    setAuthError('Username and password are required.');
+  if (!email || !password) {
+    setAuthError('Email and password are required.');
     return;
   }
   const endpoint = _authMode === 'setup'
     ? '/api/auth/setup'
     : (_authMode === 'register' ? '/api/auth/register' : '/api/auth/login');
   const body = _authMode === 'login'
-    ? { username, password }
-    : { username, password, display_name: displayName, email };
+    ? { email, password }
+    : { email, password, display_name: displayName };
   if (submitBtn) submitBtn.disabled = true;
   try {
     const res = await fetch(endpoint, {

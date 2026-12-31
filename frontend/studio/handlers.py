@@ -15,7 +15,7 @@ from http.server import HTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 from socketserver import ThreadingMixIn
 
-from . import admin_api, agent_api, analytics_pdf, auth, build_runner, builds, config, db, history, kernels, preview, sessions
+from . import admin_api, agent_api, analytics_pdf, appwrite, appwrite_db as db, auth, build_runner, builds, config, history, kernels, preview, sessions
 
 
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
@@ -29,12 +29,36 @@ def _is_loopback_host(hostname):
     return h in ('127.0.0.1', 'localhost', '::1')
 
 
+def _allowed_hosts():
+    raw = os.environ.get('CAD_STUDIO_ALLOWED_HOSTS', '')
+    return {
+        h.strip().lower().strip('[]').split(':', 1)[0]
+        for h in raw.split(',')
+        if h.strip() and h.strip() != '*'
+    }
+
+
+def _allowed_origins():
+    raw = os.environ.get('CAD_STUDIO_ALLOWED_ORIGINS', '')
+    return {o.strip().rstrip('/') for o in raw.split(',') if o.strip() and o.strip() != '*'}
+
+
+def _is_allowed_host(hostname):
+    h = str(hostname or '').strip().lower().strip('[]')
+    return _is_loopback_host(h) or (h in _allowed_hosts())
+
+
 def _is_allowed_local_origin(origin):
     if not origin:
         return True
     try:
         parsed = urllib.parse.urlparse(origin)
-        return parsed.scheme in ('http', 'https') and _is_loopback_host(parsed.hostname)
+        if parsed.scheme not in ('http', 'https'):
+            return False
+        if _is_loopback_host(parsed.hostname):
+            return True
+        norm = f'{parsed.scheme}://{parsed.netloc}'.rstrip('/')
+        return norm in _allowed_origins()
     except Exception:
         return False
 
@@ -112,7 +136,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         host_hdr = str(self.headers.get('Host') or '').strip()
         if host_hdr:
             host_only = host_hdr.split(']', 1)[0].lstrip('[') if host_hdr.startswith('[') else host_hdr.split(':', 1)[0]
-            if not _is_loopback_host(host_only):
+            if not _is_allowed_host(host_only):
                 self.send_json({'ok': False, 'error': 'Forbidden Host header'}, 403)
                 return False
         origin = str(self.headers.get('Origin') or '').strip()
@@ -120,6 +144,43 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             self.send_json({'ok': False, 'error': 'Cross-origin request blocked'}, 403)
             return False
         return True
+
+    def _require_local_desktop_mode(self):
+        if config.is_hosted_mode():
+            self.send_json({'ok': False, 'error': 'This endpoint is disabled in hosted mode.'}, 403)
+            return False
+        return True
+
+    def _readyz_payload(self):
+        def _writable(path):
+            try:
+                p = Path(path)
+                p.mkdir(parents=True, exist_ok=True)
+                probe = p / f'.readyz_{uuid.uuid4().hex[:8]}'
+                probe.write_bytes(b'ok')
+                probe.unlink(missing_ok=True)
+                return True
+            except OSError:
+                return False
+
+        out_ok = _writable(sessions._output_dir())
+        up_ok = _writable(sessions._uploads_dir())
+        aw_auth_ok = appwrite.configured()
+        aw_db_ok = appwrite.db_configured()
+        sc_ok = bool(config.find_solidcraft_cli())
+        ready = out_ok and up_ok and aw_auth_ok and aw_db_ok and sc_ok
+        return (200 if ready else 503), {
+            'ok': ready,
+            'status': 'ready' if ready else 'degraded',
+            'mode': 'hosted' if config.is_hosted_mode() else 'local',
+            'checks': {
+                'storage_output': out_ok,
+                'storage_uploads': up_ok,
+                'appwrite_auth_configured': aw_auth_ok,
+                'appwrite_db_configured': aw_db_ok,
+                'solidcraft_cli_found': sc_ok,
+            },
+        }
 
     def do_OPTIONS(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -148,8 +209,12 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             return None
 
     def _check_job_access(self, user, job_id):
-        if auth.can_access_job(user, job_id):
+        result = auth.check_job_access(user, job_id)
+        if result == 'ok':
             return True
+        if result == 'unavailable':
+            self.send_json({'ok': False, 'error': 'Appwrite Database is unavailable or not configured.'}, 503)
+            return False
         self.send_json({'ok': False, 'error': 'Forbidden: session belongs to another user.'}, 403)
         return False
 
@@ -160,6 +225,14 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         if admin_api.dispatch(self, 'GET', parsed):
             return
         path = parsed.path
+
+        if path == '/healthz':
+            self.send_json({'ok': True, 'status': 'alive'})
+            return
+        if path == '/readyz':
+            code, payload = self._readyz_payload()
+            self.send_json(payload, code)
+            return
 
         if path in ('/admin', '/admin.html'):
             user = auth.get_current_user(self)
@@ -196,11 +269,12 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             qs = urllib.parse.parse_qs(parsed.query)
             date_from = (qs.get('from', [''])[0] or '').strip() or None
             date_to = (qs.get('to', [''])[0] or '').strip() or None
-            self.send_json({'ok': True, 'users': db.get_admin_usage_summary(date_from=date_from, date_to=date_to)})
-        elif re.fullmatch(r'/api/admin/usage/users/\d+/sessions', path):
+            summary_rows = db.get_admin_usage_summary(date_from=date_from, date_to=date_to)
+            self.send_json({'ok': True, 'users': auth.attach_appwrite_roles(summary_rows)})
+        elif re.fullmatch(r'/api/admin/usage/users/[A-Za-z0-9._-]{1,64}/sessions', path):
             if not self._auth_admin():
                 return
-            uid = int(path.split('/')[5])
+            uid = path.split('/')[5]
             qs = urllib.parse.parse_qs(parsed.query)
             include_deleted = qs.get('include_deleted', ['1'])[0] not in ('0', 'false', 'no')
             target_user = db.get_user_by_id(uid)
@@ -208,7 +282,11 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 self.send_json({'ok': False, 'error': 'User not found'}, 404)
                 return
             rows = db.list_working_sessions(user_id=uid, include_deleted=include_deleted, limit=500)
-            self.send_json({'ok': True, 'user': db.public_user_dict(target_user), 'sessions': rows})
+            self.send_json({
+                'ok': True,
+                'user': db.public_user_dict(target_user, role=auth.appwrite_role_for_user_id(uid)),
+                'sessions': rows,
+            })
         elif re.fullmatch(r'/api/admin/usage/sessions/[A-Za-z0-9._-]+/detail', path):
             if not self._auth_admin():
                 return
@@ -217,13 +295,15 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 self.send_json({'ok': False, 'error': 'Invalid session id'}, 400)
                 return
             ws = db.get_working_session(job_id)
+            work_records = db.list_work_records(job_id=job_id, limit=50)
             job_dir = sessions._resolve_session_dir(job_id)
-            if ws is None and job_dir is None:
+            if ws is None and job_dir is None and not work_records:
                 self.send_json({'ok': False, 'error': 'Session not found'}, 404)
                 return
             owner = db.get_user_by_id(ws['user_id']) if (ws and ws.get('user_id') is not None) else None
             runs = db.get_usage_events(job_id=job_id, limit=200)
             disk_details = None
+            saved_details = None
             if job_dir is not None:
                 summary = sessions._session_summary(job_dir)
                 events, ver_logs, _meas_logs, _syn = history.load_effective_interactions(job_dir)
@@ -243,17 +323,41 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                     'interactions': events[-50:],
                     'verification_count': len(ver_logs or []),
                 }
+            if work_records:
+                latest = work_records[0]
+                m = latest.get('metrics') or {}
+                saved_details = {
+                    'source': 'appwrite_work_records',
+                    'record_id': latest.get('id'),
+                    'prompt': latest.get('prompt_text') or '',
+                    'part_name': latest.get('part_name') or '',
+                    'volume_mm3': m.get('volume_mm3'),
+                    'body_count': m.get('body_count'),
+                    'closed': m.get('closed'),
+                    'features': m.get('features'),
+                    'model': latest.get('model') or '',
+                    'drawings': [d.get('name') if isinstance(d, dict) else str(d) for d in (latest.get('drawings') or [])],
+                    'outputs': latest.get('outputs') or [],
+                    'failure_reason': '',
+                    'review_summary': latest.get('validation_summary') or '',
+                    'clarification_text': latest.get('clarification_text') or '',
+                    'findings': latest.get('findings') or [],
+                    'interactions': latest.get('interactions') or [],
+                }
             self.send_json({
                 'ok': True,
                 'session': ws,
-                'user': db.public_user_dict(owner),
+                'user': db.public_user_dict(owner, role=auth.appwrite_role_for_user_id(owner['id']) if owner else 'user'),
                 'runs': runs,
+                'work_records': work_records,
                 'disk_details': disk_details,
+                'saved_details': saved_details,
             })
         elif path == '/api/admin/users':
             if not self._auth_admin():
                 return
-            self.send_json({'ok': True, 'users': [db.public_user_dict(u) for u in db.list_users()]})
+            local_users = auth.attach_appwrite_roles(db.list_users())
+            self.send_json({'ok': True, 'users': [db.public_user_dict(u, role=u['role']) for u in local_users]})
         elif path == '/api/status':
             if not self._auth_user():
                 return
@@ -290,6 +394,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 return
             self._send_binary_or_json(*preview.render_pdf_preview_png(parsed.query), content_type='image/png')
         elif path == '/api/open_folder':
+            if not self._require_local_desktop_mode():
+                return
             if not self._require_local_request():
                 return
             if not self._auth_user():
@@ -443,11 +549,11 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 self.send_json({'ok': False, 'error': exc.message}, exc.status)
             except ValueError as exc:
                 self.send_json({'ok': False, 'error': str(exc)}, 400)
-        elif re.fullmatch(r'/api/admin/users/\d+/update', path):
+        elif re.fullmatch(r'/api/admin/users/[A-Za-z0-9._-]{1,64}/update', path):
             actor = self._auth_admin()
             if not actor:
                 return
-            uid = int(path.split('/')[4])
+            uid = path.split('/')[4]
             try:
                 data = self._read_json_body(max_bytes=16384)
                 self.send_json(auth.admin_update_user(actor, uid, data), 200)
@@ -465,6 +571,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 return
             self.handle_convert()
         elif path == '/api/execute_raw':
+            if not self._require_local_desktop_mode():
+                return
             if not self._auth_user():
                 return
             try:
@@ -474,20 +582,28 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 return
             self.send_json(build_runner.execute_raw_code(req))
         elif path == '/api/test_opencode':
+            if not self._require_local_desktop_mode():
+                return
             if not self._auth_user():
                 return
             self.handle_test_opencode()
         elif path == '/api/open_folder':
+            if not self._require_local_desktop_mode():
+                return
             if not self._auth_user():
                 return
             self.handle_open_folder()
         elif path == '/api/upload':
-            if not self._auth_user():
+            user = self._auth_user()
+            if not user:
                 return
             try:
                 req = self._read_json_body(max_bytes=64 * 1024 * 1024)
             except ValueError as exc:
                 self.send_json({'ok': False, 'error': str(exc)}, 400)
+                return
+            sid_upload = str(req.get('session_id') or '').strip()
+            if sid_upload and not self._check_job_access(user, sid_upload):
                 return
             status_code, payload = preview.process_uploads(req)
             self.send_json(payload, status_code)
@@ -506,6 +622,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 return
             self.handle_delete_session(user=user)
         elif path == '/api/sessions/open_folder':
+            if not self._require_local_desktop_mode():
+                return
             user = self._auth_user()
             if not user:
                 return
@@ -650,7 +768,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             'pdf_conversion': {
                 'configured': bool(os.environ.get('API_KEY') or os.environ.get('OPENAI_API_KEY')),
                 'model': config.pdf_cad.MODEL,
-                'solidcraft_cli': shutil.which('solidcraft-cli') or r'C:\Program Files\SolidCraft\solidcraft-cli.exe'
+                'solidcraft_cli': config.find_solidcraft_cli() or ''
             },
             'codex_acp': codex_status,
             'api_agent': api_status,
@@ -747,8 +865,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             if not pdf.is_relative_to(uploads_dir.resolve()):
                 raise ValueError('Invalid upload path.')
             config.pdf_cad.validate_pdf(pdf)
-            cli = shutil.which('solidcraft-cli') or r'C:\Program Files\SolidCraft\solidcraft-cli.exe'
-            if not Path(cli).is_file() and not shutil.which(cli):
+            cli = config.find_solidcraft_cli()
+            if not cli:
                 raise RuntimeError('SolidCraft CLI is not installed.')
             if not (os.environ.get('API_KEY') or os.environ.get('OPENAI_API_KEY')):
                 raise RuntimeError('Set API_KEY and restart the web server to enable AI conversion.')
@@ -811,8 +929,15 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         try:
             uid = user['id'] if user else None
             is_admin = (user.get('role') == 'admin') if user else True
-            items = sessions._scan_sessions(limit=limit, user_id=uid, is_admin=is_admin)
+            items = sessions._scan_sessions(
+                limit=limit,
+                user_id=uid,
+                is_admin=is_admin,
+                raise_on_db_error=(user is not None and not is_admin),
+            )
             self.send_json({'ok': True, 'sessions': items, 'active_builds': len(builds._active_job_ids())})
+        except appwrite.AppwriteError as exc:
+            self.send_json({'ok': False, 'error': exc.message}, status=exc.status if exc.status >= 400 else 503)
         except Exception as exc:
             self.send_json({'ok': False, 'error': str(exc)}, status=500)
 
@@ -824,6 +949,8 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             backend = str(data.get('backend') or data.get('kernel') or '').strip().lower()
             session = sessions._create_session(name, engine=engine, backend=backend, user_id=user['id'] if user else None)
             self.send_json({'ok': True, 'session': session})
+        except appwrite.AppwriteError as exc:
+            self.send_json({'ok': False, 'error': exc.message}, status=exc.status if exc.status >= 400 else 503)
         except Exception as exc:
             self.send_json({'ok': False, 'error': str(exc)}, status=500)
 
@@ -847,7 +974,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             job_id = str(data.get('job_id') or '').strip()
             if user and job_id and not self._check_job_access(user, job_id):
                 return
-            status_code, payload = sessions.approve_session(job_id)
+            status_code, payload = sessions.approve_session(job_id, user=user)
             self.send_json(payload, status=status_code)
         except Exception as exc:
             self.send_json({'ok': False, 'error': str(exc)}, status=500)
@@ -885,7 +1012,7 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
             jid = str(data.get('job_id') or '').strip()
             if user and jid and not self._check_job_access(user, jid):
                 return
-            status_code, payload = history.record_user_clarification(data)
+            status_code, payload = history.record_user_clarification(data, user=user)
             self.send_json(payload, status=status_code)
         except Exception as exc:
             self.send_json({'ok': False, 'error': str(exc)}, status=500)
@@ -1027,6 +1154,9 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
                 emit=emit,
                 user=user,
             )
+        except Exception as exc:
+            emit('log', {'text': f'[ERROR] Unexpected build error: {exc}', 'level': 'warning'})
+            emit('complete', {'ok': False, 'error': str(exc), 'backend': kernel})
         finally:
             builds._unregister_build(build_id)
 
@@ -1045,7 +1175,6 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
 
 
 def main():
-    db.init_db()
     auth.bootstrap_env_admin()
     raw_port = os.environ.get('CAD_STUDIO_PORT', '').strip()
     try:
@@ -1068,5 +1197,4 @@ def main():
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nStopping studio...")
-        db.close_all_connections()
         httpd.server_close()

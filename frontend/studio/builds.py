@@ -109,12 +109,12 @@ def _list_active_builds():
     return items
 
 
-def _active_job_ids():
+def _active_job_ids(exclude_build_id=None):
     with ACTIVE_BUILDS_LOCK:
         return frozenset(
             entry.get('job_id')
-            for entry in ACTIVE_BUILDS.values()
-            if entry.get('job_id') and not entry['cancel_event'].is_set()
+            for bid, entry in ACTIVE_BUILDS.items()
+            if bid != exclude_build_id and entry.get('job_id') and not entry['cancel_event'].is_set()
         )
 
 
@@ -149,14 +149,16 @@ def _stop_active_build(build_id=None):
     return stopped
 
 
-def _stop_active_builds_for_job(job_id):
+def _stop_active_builds_for_job(job_id, exclude_build_id=None):
     """Cancel and detach any active build registered to a single job folder without blocking."""
     if not job_id:
         return 0
     procs_to_kill = []
     stopped = 0
     with ACTIVE_BUILDS_LOCK:
-        for entry in ACTIVE_BUILDS.values():
+        for bid, entry in ACTIVE_BUILDS.items():
+            if bid == exclude_build_id:
+                continue
             if entry.get('job_id') == job_id:
                 entry['job_id'] = None
                 entry['cancel_event'].set()

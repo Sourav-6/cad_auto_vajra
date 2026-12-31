@@ -1727,7 +1727,7 @@ html[data-theme="dark"] .verify-switch-input:checked + .verify-switch-track .ver
   color: var(--ink-secondary);
   white-space: nowrap;
 }
-.auth-overlay, .admin-modal-backdrop {
+.auth-overlay {
   position: fixed;
   inset: 0;
   z-index: 1200;
@@ -1743,7 +1743,8 @@ html[data-theme="dark"] .verify-switch-input:checked + .verify-switch-track .ver
 .auth-field[hidden],
 .auth-error[hidden],
 .auth-setup-banner[hidden],
-.user-pill-wrap[hidden] { display: none; }
+.user-pill-wrap[hidden],
+#btnAdminPanel[hidden] { display: none; }
 .auth-card {
   width: min(410px, 100%);
   background: var(--bg-surface);
@@ -1809,4 +1810,6 @@ html[data-theme="dark"] .verify-switch-input:checked + .verify-switch-track .ver
   border: 1px solid rgba(220, 38, 38, 0.4);
   color: #dc2626;
   font-size: 12px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }

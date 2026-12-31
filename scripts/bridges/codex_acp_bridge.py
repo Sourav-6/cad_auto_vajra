@@ -765,12 +765,21 @@ def build_with_codex_acp(
     workspace_dir = Path(workspace_dir or ROOT_DIR).resolve()
     if not solidcraft_args:
         if is_solidworks:
-            adapter = Path(__file__).resolve().parent.parent / "solidworks" / "solidworks_mcp_server.py"
-            solidcraft_args = [sys.executable, str(adapter), "--stdio"]
+            if getattr(sys, "frozen", False):
+                solidcraft_args = [sys.executable, "--solidworks-mcp", "--stdio"]
+            else:
+                adapter = Path(__file__).resolve().parent.parent / "solidworks" / "solidworks_mcp_server.py"
+                solidcraft_args = [sys.executable, str(adapter), "--stdio"]
         else:
-            cli_path = r"C:\Program Files\SolidCraft\solidcraft-cli.exe"
-            if not os.path.exists(cli_path):
-                cli_path = "solidcraft-cli"
+            override = (os.environ.get("SOLIDCRAFT_CLI") or "").strip()
+            if override:
+                cli_path = override
+            else:
+                cli_path = shutil.which("solidcraft-cli") or (
+                    r"C:\Program Files\SolidCraft\solidcraft-cli.exe"
+                    if os.name == "nt" and os.path.exists(r"C:\Program Files\SolidCraft\solidcraft-cli.exe")
+                    else "solidcraft-cli"
+                )
             solidcraft_args = [cli_path, "mcp", "--headless"]
             if os.environ.get("CAD_STUDIO_ALLOW_ANY_PATH", "").strip() == "1":
                 solidcraft_args.append("--allow-any-path")

@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import auth, builds, config, db, kernels, sessions
+from . import appwrite, appwrite_db as db, auth, builds, config, kernels, sessions
 
 _STARTED_AT_ISO = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 _BUILD_ID_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
@@ -102,7 +102,7 @@ def _backend_health_snapshot() -> dict[str, Any]:
         'solidcraft': {
             'connected': bool(sc_live),
             'status': 'ONLINE' if sc_live else 'HEADLESS READY',
-            'cli_found': bool(shutil.which('solidcraft-cli') or Path(r'C:\Program Files\SolidCraft\solidcraft-cli.exe').is_file()),
+            'cli_found': bool(config.find_solidcraft_cli()),
         },
         'solidworks': {
             'available': bool(sw_status.get('available')),
@@ -120,13 +120,6 @@ def _backend_health_snapshot() -> dict[str, Any]:
 
 
 def _system_info_payload() -> dict[str, Any]:
-    db_path = db.get_db_path()
-    wal_path = Path(str(db_path) + '-wal')
-    shm_path = Path(str(db_path) + '-shm')
-    db_bytes = db_path.stat().st_size if db_path.is_file() else 0
-    wal_bytes = wal_path.stat().st_size if wal_path.is_file() else 0
-    shm_bytes = shm_path.stat().st_size if shm_path.is_file() else 0
-
     jobs_dir = sessions._jobs_dir()
     job_count = 0
     jobs_bytes = 0
@@ -157,19 +150,18 @@ def _system_info_payload() -> dict[str, Any]:
             'platform': f'{platform.system()} {platform.release()}',
             'executable_name': Path(sys.executable).name,
         },
-        'database': {
-            'path': str(db_path),
-            'schema_version': db.SCHEMA_VERSION,
-            'size_bytes': db_bytes,
-            'wal_bytes': wal_bytes,
-            'shm_bytes': shm_bytes,
-        },
+        'database': db.database_status(),
         'storage': {
             'jobs_dir': str(jobs_dir),
             'job_folder_count': job_count,
             'jobs_size_bytes': jobs_bytes,
         },
         'auth': {
+            'provider': 'appwrite',
+            'configured': appwrite.configured(),
+            'endpoint': appwrite.endpoint(),
+            'project_id': appwrite.project_id(),
+            'admin_label': appwrite.admin_label(),
             'signup_enabled': True,
             'cookie_secure': os.environ.get('CAD_STUDIO_COOKIE_SECURE', '').strip().lower() in ('1', 'true', 'yes'),
             'session_ttl_h': os.environ.get('CAD_STUDIO_SESSION_TTL_H', '168').strip() or '168',
@@ -190,7 +182,15 @@ def dispatch(handler: Any, method: str, parsed: Any) -> bool:
     path = parsed.path
     if not path.startswith('/api/admin/'):
         return False
+    try:
+        return _dispatch_inner(handler, method, parsed)
+    except appwrite.AppwriteError as exc:
+        handler.send_json({'ok': False, 'error': exc.message}, exc.status if 400 <= exc.status < 600 else 503)
+        return True
 
+
+def _dispatch_inner(handler: Any, method: str, parsed: Any) -> bool:
+    path = parsed.path
     qs = urllib.parse.parse_qs(parsed.query)
 
     if method == 'GET':
@@ -201,6 +201,7 @@ def dispatch(handler: Any, method: str, parsed: Any) -> bool:
             stats = db.get_admin_overview_stats(date_from=date_from, date_to=date_to)
             live_builds = builds._list_active_builds()
             stats['totals']['live_builds'] = len(live_builds)
+            stats['totals']['admin_count'] = auth.count_appwrite_admins()
             handler.send_json({
                 'ok': True,
                 'range': {'from': date_from, 'to': date_to},
@@ -245,9 +246,9 @@ def dispatch(handler: Any, method: str, parsed: Any) -> bool:
             if not actor:
                 return True
             uid_raw = (qs.get('user_id', [''])[0] or '').strip()
-            uid = int(uid_raw) if uid_raw.isdigit() else None
+            uid = uid_raw or None
             limit = _parse_int((qs.get('limit', ['200'])[0] or ''), 200, minimum=1, maximum=500)
-            rows = db.list_active_auth_sessions(user_id=uid, limit=limit)
+            rows = auth.attach_appwrite_roles(db.list_active_auth_sessions(user_id=uid, limit=limit), id_key='user_id')
             handler.send_json({
                 'ok': True,
                 'sessions': rows,
@@ -260,7 +261,7 @@ def dispatch(handler: Any, method: str, parsed: Any) -> bool:
                 return True
             date_from, date_to = _parse_date_range(qs)
             uid_raw = (qs.get('user_id', [''])[0] or '').strip()
-            uid = int(uid_raw) if uid_raw.isdigit() else None
+            uid = uid_raw or None
             include_deleted = (qs.get('include_deleted', ['1'])[0] or '1') not in ('0', 'false', 'no')
             limit = _parse_int((qs.get('limit', ['100'])[0] or ''), 100, minimum=1, maximum=500)
             offset = _parse_int((qs.get('offset', ['0'])[0] or ''), 0, minimum=0, maximum=100000)
@@ -295,7 +296,7 @@ def dispatch(handler: Any, method: str, parsed: Any) -> bool:
                 return True
             date_from, date_to = _parse_date_range(qs)
             uid_raw = (qs.get('user_id', [''])[0] or '').strip()
-            uid = int(uid_raw) if uid_raw.isdigit() else None
+            uid = uid_raw or None
             kwargs = {
                 'user_id': uid,
                 'job_id': (qs.get('job_id', [''])[0] or '').strip() or None,
@@ -318,7 +319,7 @@ def dispatch(handler: Any, method: str, parsed: Any) -> bool:
                 return True
             date_from, date_to = _parse_date_range(qs)
             actor_raw = (qs.get('actor_user_id', [''])[0] or '').strip()
-            actor_uid = int(actor_raw) if actor_raw.isdigit() else None
+            actor_uid = actor_raw or None
             kwargs = {
                 'action': (qs.get('action', [''])[0] or '').strip() or None,
                 'actor_user_id': actor_uid,
@@ -339,13 +340,112 @@ def dispatch(handler: Any, method: str, parsed: Any) -> bool:
             handler.send_json(_system_info_payload())
             return True
 
+        if path == '/api/admin/work-records':
+            if not _require_admin_actor(handler):
+                return True
+            date_from, date_to = _parse_date_range(qs)
+            kwargs = {
+                'user_id': (qs.get('user_id', [''])[0] or '').strip() or None,
+                'job_id': (qs.get('job_id', [''])[0] or '').strip() or None,
+                'status': (qs.get('status', [''])[0] or '').strip() or None,
+                'engine': (qs.get('engine', [''])[0] or '').strip() or None,
+                'kernel': (qs.get('kernel', [''])[0] or '').strip() or None,
+                'event_type': (qs.get('event_type', [''])[0] or '').strip() or None,
+                'q': (qs.get('q', [''])[0] or '').strip() or None,
+                'date_from': date_from,
+                'date_to': date_to,
+            }
+            limit = _parse_int((qs.get('limit', ['50'])[0] or ''), 50, minimum=1, maximum=500)
+            offset = _parse_int((qs.get('offset', ['0'])[0] or ''), 0, minimum=0, maximum=100000)
+            records = db.list_work_records(limit=limit, offset=offset, **kwargs)
+            total = db.count_work_records(**kwargs)
+            handler.send_json({'ok': True, 'records': records, 'total': total, 'limit': limit, 'offset': offset})
+            return True
+
+        m_wr = re.fullmatch(r'/api/admin/work-records/([A-Za-z0-9._-]{1,64})', path)
+        if m_wr:
+            if not _require_admin_actor(handler):
+                return True
+            rid = m_wr.group(1)
+            rec = db.get_work_record_by_id(rid)
+            if not rec:
+                handler.send_json({'ok': False, 'error': 'Work record not found'}, 404)
+                return True
+            has_local = sessions._resolve_session_dir(rec['job_id']) is not None
+            handler.send_json({'ok': True, 'record': rec, 'has_local_files': has_local})
+            return True
+
+        m_uwr = re.fullmatch(r'/api/admin/users/([A-Za-z0-9._-]{1,64})/work-records', path)
+        if m_uwr:
+            if not _require_admin_actor(handler):
+                return True
+            uid = m_uwr.group(1)
+            target_user = db.get_user_by_id(uid)
+            if not target_user:
+                handler.send_json({'ok': False, 'error': 'User not found'}, 404)
+                return True
+            limit = _parse_int((qs.get('limit', ['50'])[0] or ''), 50, minimum=1, maximum=500)
+            offset = _parse_int((qs.get('offset', ['0'])[0] or ''), 0, minimum=0, maximum=100000)
+            records = db.list_work_records(user_id=uid, limit=limit, offset=offset)
+            total = db.count_work_records(user_id=uid)
+            handler.send_json({'ok': True, 'user': target_user, 'records': records, 'total': total})
+            return True
+
+        if path == '/api/admin/export/work-records.csv':
+            actor = _require_admin_actor(handler)
+            if not actor:
+                return True
+            date_from, date_to = _parse_date_range(qs)
+            records = db.list_work_records(
+                user_id=(qs.get('user_id', [''])[0] or '').strip() or None,
+                job_id=(qs.get('job_id', [''])[0] or '').strip() or None,
+                status=(qs.get('status', [''])[0] or '').strip() or None,
+                engine=(qs.get('engine', [''])[0] or '').strip() or None,
+                kernel=(qs.get('kernel', [''])[0] or '').strip() or None,
+                event_type=(qs.get('event_type', [''])[0] or '').strip() or None,
+                q=(qs.get('q', [''])[0] or '').strip() or None,
+                date_from=date_from,
+                date_to=date_to,
+                limit=5000,
+                offset=0,
+            )
+            csv_bytes = _build_csv_bytes(
+                [
+                    'timestamp', 'record_id', 'username', 'display_name', 'session_name', 'job_id',
+                    'event_type', 'engine', 'kernel', 'model', 'status', 'part_name',
+                    'drawings', 'outputs', 'volume_mm3', 'body_count', 'closed',
+                    'validation_summary', 'clarification_text', 'prompt_text',
+                    'duration_s', 'input_tokens', 'cached_tokens', 'output_tokens', 'reasoning_tokens', 'total_tokens',
+                ],
+                [
+                    [
+                        r.get('created_at'), r.get('id'), r.get('username'), r.get('display_name'),
+                        r.get('session_name'), r.get('job_id'), r.get('event_type'),
+                        r.get('engine'), r.get('kernel'), r.get('model'), r.get('status'), r.get('part_name'),
+                        ', '.join(str(d.get('name') if isinstance(d, dict) else d) for d in (r.get('drawings') or [])),
+                        ', '.join(str(o.get('name') if isinstance(o, dict) else o) for o in (r.get('outputs') or [])),
+                        (r.get('metrics') or {}).get('volume_mm3'),
+                        (r.get('metrics') or {}).get('body_count'),
+                        (r.get('metrics') or {}).get('closed'),
+                        r.get('validation_summary'), r.get('clarification_text'), r.get('prompt_text'),
+                        r.get('duration_s'),
+                        r.get('input_tokens'), r.get('cached_tokens'), r.get('output_tokens'),
+                        r.get('reasoning_tokens'), r.get('total_tokens'),
+                    ]
+                    for r in records
+                ],
+            )
+            db.log_audit(actor_user_id=actor['id'], actor_username=actor['username'], action='admin_csv_exported', target_type='export', target_id='work-records.csv', detail={'rows': len(records)})
+            _send_csv(handler, 'cad_studio_work_records.csv', csv_bytes)
+            return True
+
         if path == '/api/admin/export/usage.csv':
             actor = _require_admin_actor(handler)
             if not actor:
                 return True
             date_from, date_to = _parse_date_range(qs)
             uid_raw = (qs.get('user_id', [''])[0] or '').strip()
-            uid = int(uid_raw) if uid_raw.isdigit() else None
+            uid = uid_raw or None
             rows = db.get_usage_events(
                 user_id=uid,
                 job_id=(qs.get('job_id', [''])[0] or '').strip() or None,
@@ -381,7 +481,7 @@ def dispatch(handler: Any, method: str, parsed: Any) -> bool:
                 return True
             date_from, date_to = _parse_date_range(qs)
             uid_raw = (qs.get('user_id', [''])[0] or '').strip()
-            uid = int(uid_raw) if uid_raw.isdigit() else None
+            uid = uid_raw or None
             include_deleted = (qs.get('include_deleted', ['1'])[0] or '1') not in ('0', 'false', 'no')
             rows, _ = db.list_all_working_sessions(
                 status=(qs.get('status', [''])[0] or '').strip() or None,
@@ -435,40 +535,49 @@ def dispatch(handler: Any, method: str, parsed: Any) -> bool:
             handler.send_json({'ok': True, 'build_id': build_id, 'stopped': stopped})
             return True
 
-        m_rev = re.fullmatch(r'/api/admin/auth_sessions/(\d+)/revoke', path)
+        m_rev = re.fullmatch(r'/api/admin/auth_sessions/([A-Za-z0-9._-]{1,64})/revoke', path)
         if m_rev:
             actor = _require_admin_actor(handler)
             if not actor:
                 return True
-            sid = int(m_rev.group(1))
-            target = db.get_auth_session_by_id(sid)
-            if not target:
+            sid = m_rev.group(1)
+            body = {}
+            try:
+                body = handler._read_json_body(max_bytes=4096)
+            except Exception:
+                body = {}
+            hint_uid = str(body.get('user_id') or '').strip() or None
+            revoked, target = db.revoke_auth_session_by_id(sid, user_id=hint_uid)
+            if not revoked:
                 handler.send_json({'ok': False, 'error': 'Login session not found'}, 404)
                 return True
-            revoked = db.revoke_auth_session_by_id(sid)
+            auth._cache_clear()
             db.log_audit(
                 actor_user_id=actor['id'],
+                actor_username=actor['username'],
                 action='admin_session_revoked',
                 target_type='auth_session',
-                target_id=str(sid),
-                detail={'user_id': target.get('user_id'), 'username': target.get('username')},
+                target_id=sid,
+                detail={'user_id': (target or {}).get('id'), 'username': (target or {}).get('username')},
             )
-            handler.send_json({'ok': True, 'revoked': revoked, 'session_id': sid})
+            handler.send_json({'ok': True, 'revoked': True, 'session_id': sid})
             return True
 
-        m_rev_all = re.fullmatch(r'/api/admin/users/(\d+)/revoke_sessions', path)
+        m_rev_all = re.fullmatch(r'/api/admin/users/([A-Za-z0-9._-]{1,64})/revoke_sessions', path)
         if m_rev_all:
             actor = _require_admin_actor(handler)
             if not actor:
                 return True
-            uid = int(m_rev_all.group(1))
+            uid = m_rev_all.group(1)
             target_user = db.get_user_by_id(uid)
             if not target_user:
                 handler.send_json({'ok': False, 'error': 'User not found'}, 404)
                 return True
             db.revoke_user_auth_sessions(uid)
+            auth._cache_clear()
             db.log_audit(
                 actor_user_id=actor['id'],
+                actor_username=actor['username'],
                 action='admin_user_sessions_revoked',
                 target_type='user',
                 target_id=str(uid),

@@ -1036,16 +1036,12 @@
       <div class="auth-error" id="authErrorBox" hidden></div>
       <form id="authForm" onsubmit="submitAuthForm(event)">
         <label class="auth-field">
-          <span>Username</span>
-          <input type="text" id="authUsername" autocomplete="username" minlength="3" maxlength="40" required placeholder="Enter username" />
+          <span>Email</span>
+          <input type="email" id="authEmail" autocomplete="email" maxlength="160" required placeholder="you@example.com" />
         </label>
         <label class="auth-field" id="authDisplayNameWrap" hidden>
           <span>Display Name</span>
           <input type="text" id="authDisplayName" maxlength="80" placeholder="Optional full name" />
-        </label>
-        <label class="auth-field" id="authEmailWrap" hidden>
-          <span>Email</span>
-          <input type="email" id="authEmail" maxlength="160" placeholder="Optional email" />
         </label>
         <label class="auth-field">
           <span>Password</span>

@@ -8,13 +8,15 @@ import {
   loadSessionsView,
   loadTokenAnalytics,
   loadUsersDirectory,
-} from './admin_views.js?v=20261228d';
+  loadWorkRecordsView,
+} from './admin_views.js?v=20261230a';
 
 const VIEW_META = {
   overview: ['Overview', 'Real-time user activity, builds, and token consumption'],
   live: ['Live Monitor', 'Running CAD builds and active browser login sessions'],
   users: ['Users & Activity', 'Select any user to inspect completed tasks, tokens, and sessions'],
   sessions: ['All Sessions', 'Cross-user working sessions, review queue, and exports'],
+  'work-records': ['Work Records', 'Permanent admin-only archive of every user build, review, clarification, and approval'],
   tokens: ['Token Analytics', 'Global token breakdowns, run ledger, and CSV export'],
   audit: ['Audit & System', 'Security audit trail and read-only server diagnostics'],
 };
@@ -295,6 +297,7 @@ export async function refreshActiveView() {
   if (v === 'live') return loadLiveMonitor();
   if (v === 'users') return loadUsersDirectory();
   if (v === 'sessions') return loadSessionsView();
+  if (v === 'work-records') return loadWorkRecordsView();
   if (v === 'tokens') return loadTokenAnalytics();
   if (v === 'audit') return loadAuditAndSystem();
 }

@@ -38,9 +38,13 @@ def normalize_kernel(value, default=None):
 
 
 def get_solidcraft_args(host='127.0.0.1', port=27878):
-    cli_path = r'C:\Program Files\SolidCraft\solidcraft-cli.exe'
-    if not os.path.exists(cli_path):
-        cli_path = 'solidcraft-cli'
+    cli_path = config.find_solidcraft_cli() or 'solidcraft-cli'
+    allow_any = os.environ.get('CAD_STUDIO_ALLOW_ANY_PATH', '').strip() == '1'
+    if config.is_hosted_mode():
+        args = [cli_path, 'mcp', '--headless']
+        if allow_any:
+            args.append('--allow-any-path')
+        return args, False, "SolidCraft Engine (Headless MCP)"
 
     token = None
     local_app_data = os.environ.get('LOCALAPPDATA', '')
@@ -69,7 +73,6 @@ def get_solidcraft_args(host='127.0.0.1', port=27878):
     finally:
         s.close()
 
-    allow_any = os.environ.get('CAD_STUDIO_ALLOW_ANY_PATH', '').strip() == '1'
     if is_live:
         args = [cli_path, 'mcp', '--connect', f'{host}:{port}']
         if token:
@@ -232,10 +235,14 @@ def get_solidworks_args(*_args, **_kwargs):
     status = status_fn()
     if not status.get('available'):
         raise BackendUnavailable(f"SolidWorks backend unavailable: {status.get('reason') or 'not ready'}")
-    scripts_dir = Path(config.server_attr('SCRIPTS_DIR', config.SCRIPTS_DIR))
-    adapter = scripts_dir / 'solidworks' / 'solidworks_mcp_server.py'
+    if getattr(sys, 'frozen', False):
+        cmd = [sys.executable, '--solidworks-mcp', '--stdio']
+    else:
+        scripts_dir = Path(config.server_attr('SCRIPTS_DIR', config.SCRIPTS_DIR))
+        adapter = scripts_dir / 'solidworks' / 'solidworks_mcp_server.py'
+        cmd = [sys.executable, str(adapter), '--stdio']
     return (
-        [sys.executable, str(adapter), '--stdio'],
+        cmd,
         bool(status.get('running')),
         f"SolidWorks COM Adapter ({status.get('version') or 'detected'})",
     )

@@ -285,16 +285,19 @@ def _create_session(name, engine='', jobs_root=None, backend='', user_id=None):
         backend=kernel_name,
     )
     if user_id is not None:
+        from . import appwrite as _aw_mod, appwrite_db as _db_mod
         try:
-            from . import db as _db_mod
             _db_mod.upsert_working_session(
                 job_id=job_dir.name,
-                user_id=int(user_id),
+                user_id=str(user_id),
                 session_name=clean,
                 engine=engine_name,
                 kernel=kernel_name,
                 status='new',
             )
+        except _aw_mod.AppwriteError:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise
         except Exception:
             pass
     return _session_summary(job_dir)
@@ -675,11 +678,11 @@ def _session_summary(job_dir, active_ids=frozenset()):
     }
 
 
-def _scan_sessions(limit=50, jobs_root=None, active_ids=None, user_id=None, is_admin=True):
+def _scan_sessions(limit=50, jobs_root=None, active_ids=None, user_id=None, is_admin=True, raise_on_db_error=False):
     """Return build sessions newest first, one per output/jobs/<job_id> folder.
 
     When user_id is provided and is_admin is False, returns only active sessions
-    owned by that user in SQLite (leaving legacy pre-auth folders admin-only).
+    owned by that user in Appwrite Databases (leaving legacy folders admin-only).
     """
     root = Path(jobs_root) if jobs_root is not None else _jobs_dir()
     if active_ids is None:
@@ -690,15 +693,19 @@ def _scan_sessions(limit=50, jobs_root=None, active_ids=None, user_id=None, is_a
 
     ws_by_job = {}
     if user_id is not None or is_admin:
+        from . import appwrite as _aw_mod, appwrite_db as _db_mod
         try:
-            from . import db as _db_mod
             if jobs_root is None:
                 for row in _db_mod.list_working_sessions(
-                    user_id=None if is_admin else int(user_id),
+                    user_id=None if is_admin else str(user_id),
                     include_deleted=False,
                     limit=500,
                 ):
                     ws_by_job[row['job_id']] = row
+        except _aw_mod.AppwriteError:
+            if raise_on_db_error:
+                raise
+            ws_by_job = {}
         except Exception:
             ws_by_job = {}
 
@@ -716,7 +723,7 @@ def _scan_sessions(limit=50, jobs_root=None, active_ids=None, user_id=None, is_a
             break
         ws_row = ws_by_job.get(job_dir.name)
         if user_id is not None and not is_admin:
-            if not ws_row or ws_row.get('user_id') != int(user_id):
+            if not ws_row or ws_row.get('user_id') != str(user_id):
                 continue
         try:
             item = _session_summary(job_dir, active_ids)
@@ -761,14 +768,14 @@ def _delete_session(job_id, jobs_root=None):
         return {'ok': False, 'error': str(exc)}
     if jobs_root is None:
         try:
-            from . import db as _db_mod
+            from . import appwrite_db as _db_mod
             _db_mod.soft_delete_working_session(job_id)
         except Exception:
             pass
     return {'ok': True, 'job_id': job_id, 'removed_files': removed_files}
 
 
-def approve_session(job_id):
+def approve_session(job_id, user=None):
     """Mark a review-required session as user-approved and completed."""
     target = _resolve_session_dir(job_id)
     if target is None:
@@ -821,9 +828,39 @@ def approve_session(job_id):
     )
     summary['interaction_count'] = len(_history_mod.load_interactions(target))
     try:
-        from . import db as _db_mod
+        from . import appwrite_db as _db_mod
         if _db_mod.get_working_session(job_id):
             _db_mod.upsert_working_session(job_id=job_id, status='completed')
+        snap = _history_mod._snapshot_job_work_files(target)
+        _db_mod.record_work_detail(
+            idempotency_key=f'approve_{now_str}:{job_id}',
+            job_id=job_id,
+            user_id=user['id'] if user else None,
+            username=(user or {}).get('username', ''),
+            display_name=(user or {}).get('display_name', ''),
+            session_name=summary.get('title') or job_id,
+            event_type='approve',
+            engine=summary.get('engine', ''),
+            kernel=summary.get('backend', 'solidcraft'),
+            model=summary.get('model', ''),
+            status='approved',
+            part_name=summary.get('part_name', ''),
+            prompt_text=summary.get('prompt', ''),
+            drawings=snap['drawings'],
+            outputs=snap['outputs'],
+            metrics={
+                k: v for k, v in (
+                    ('volume_mm3', summary.get('volume_mm3')),
+                    ('target_volume_mm3', summary.get('target_volume_mm3')),
+                    ('closed', summary.get('closed')),
+                    ('body_count', summary.get('body_count')),
+                    ('features', summary.get('features')),
+                ) if v is not None
+            },
+            validation_summary='User approved review & marked completed.',
+            findings=snap['findings'],
+            interactions=snap['interactions'],
+        )
     except Exception:
         pass
     return 200, {'ok': True, 'job_id': job_id, 'status': 'completed', 'session': summary}

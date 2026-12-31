@@ -1,10 +1,11 @@
-"""Unit & HTTP integration tests for SQLite auth, self-signup, RBAC, and token usage tracking."""
+"""Integration & unit tests for Appwrite-only Auth, Databases, admin-only work_records, and TLS."""
 
 from __future__ import annotations
 
 import http.cookiejar
 import json
 import os
+import ssl
 import sys
 import tempfile
 import threading
@@ -19,8 +20,13 @@ FRONTEND_DIR = REPO_ROOT / 'frontend'
 if str(FRONTEND_DIR) not in sys.path:
     sys.path.insert(0, str(FRONTEND_DIR))
 
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
+
 import server  # noqa: E402
-from studio import auth, config, db, history  # noqa: E402
+from appwrite_fake import FakeAppwriteServer  # noqa: E402
+from studio import appwrite, appwrite_db, auth, builds, history, sessions  # noqa: E402
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -50,11 +56,16 @@ class _HttpClient:
             return err.code, dict(err.headers.items()), json.loads(raw) if raw.startswith('{') else raw
 
 
-class AuthAndUsageDbTests(unittest.TestCase):
+def _bootstrap_fake_db(aw: FakeAppwriteServer, db_id: str = 'cad_studio') -> None:
+    appwrite.create_database(db_id, 'CAD Studio')
+    for col in ('working_sessions', 'token_usage_events', 'work_records', 'audit_logs'):
+        appwrite.create_collection(col, col, permissions=[], document_security=False, db_id=db_id)
+
+
+class AppwriteAuthAndWorkRecordsTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp_root = Path(self._tmp.name)
-        self.db_path = self.tmp_root / 'data' / 'cad_studio.db'
         self.jobs_dir = self.tmp_root / 'jobs'
         self.uploads_dir = self.tmp_root / 'uploads'
         self.output_dir = self.tmp_root / 'output'
@@ -62,20 +73,28 @@ class AuthAndUsageDbTests(unittest.TestCase):
         self.uploads_dir.mkdir(parents=True)
         self.output_dir.mkdir(parents=True)
 
+        self.aw = FakeAppwriteServer()
+        self.aw.__enter__()
+
         self._orig_env = dict(os.environ)
-        os.environ['CAD_STUDIO_DB_PATH'] = str(self.db_path)
-        db.reset_db_cache()
+        os.environ['APPWRITE_ENDPOINT'] = self.aw.base_url
+        os.environ['APPWRITE_PROJECT_ID'] = self.aw.project_id
+        os.environ['APPWRITE_API_KEY'] = self.aw.api_key
+        os.environ['APPWRITE_DATABASE_ID'] = 'cad_studio'
+        os.environ['APPWRITE_ADMIN_LABEL'] = 'admin'
+        _bootstrap_fake_db(self.aw, 'cad_studio')
+
+        auth._cache_clear()
         auth._FAILED_LOGINS.clear()
+        appwrite_db.reset_cache()
 
         self._patches = [
-            mock.patch.object(config, 'DB_PATH', self.db_path),
             mock.patch.object(server.sessions, '_jobs_dir', return_value=self.jobs_dir),
             mock.patch.object(server.sessions, '_uploads_dir', return_value=self.uploads_dir),
             mock.patch.object(server.sessions, '_output_dir', return_value=self.output_dir),
         ]
         for p in self._patches:
             p.start()
-        db.init_db(self.db_path)
 
         self.srv = server.ThreadedHTTPServer(('127.0.0.1', 0), server.CADStudioHandler)
         self.port = self.srv.server_address[1]
@@ -86,361 +105,301 @@ class AuthAndUsageDbTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.srv.shutdown()
         self.srv.server_close()
-        db.reset_db_cache()
+        auth._cache_clear()
+        appwrite_db.reset_cache()
         for p in reversed(self._patches):
             p.stop()
+        self.aw.__exit__(None, None, None)
         os.environ.clear()
         os.environ.update(self._orig_env)
         self._tmp.cleanup()
 
-    def test_schema_wal_and_no_quota_column(self) -> None:
-        conn = db.get_conn(self.db_path)
-        mode = conn.execute('PRAGMA journal_mode;').fetchone()[0]
-        self.assertEqual(str(mode).lower(), 'wal')
-        cols = [r['name'] for r in conn.execute('PRAGMA table_info(users);').fetchall()]
-        self.assertNotIn('token_quota', cols)
-        mig = conn.execute('SELECT version FROM schema_migrations;').fetchone()[0]
-        self.assertEqual(mig, db.SCHEMA_VERSION)
-
-    def test_password_hashing_and_verification(self) -> None:
-        hashed = auth.hash_password('StrongPass!123')
-        self.assertTrue(hashed.startswith('scrypt$'))
-        self.assertNotIn('StrongPass!123', hashed)
-        self.assertTrue(auth.verify_password('StrongPass!123', hashed))
-        self.assertFalse(auth.verify_password('WrongPass!123', hashed))
-
-    def test_full_auth_signup_rbac_token_rollup_and_soft_delete_flow(self) -> None:
-        anon = _HttpClient(self.base)
-        st, _, data = anon.request('/api/auth/status')
+    def test_appwrite_only_work_records_admin_isolation_and_delete_retention(self) -> None:
+        anon = _HttpClient(self.base, follow_redirects=False)
+        st, _, status_data = anon.request('/api/auth/status')
         self.assertEqual(st, 200)
-        self.assertFalse(data['authenticated'])
-        self.assertTrue(data['needs_setup'])
-        self.assertTrue(data['signup_enabled'])
+        self.assertEqual(status_data['auth_provider'], 'appwrite')
+        self.assertEqual(status_data['db_provider'], 'appwrite')
+        self.assertTrue(status_data['needs_setup'])
 
-        # Unauthenticated workbench endpoints require login.
-        for protected in ('/api/status', '/api/sessions', '/api/admin/users'):
-            st, _, _ = anon.request(protected)
-            self.assertEqual(st, 401, f'Expected 401 for {protected}')
-        st, _, _ = anon.request('/api/execute_raw', method='POST', body={'code': ''})
-        self.assertEqual(st, 401)
-
-        # First-time admin setup.
-        admin_client = _HttpClient(self.base)
-        st, hdrs, data = admin_client.request('/api/auth/setup', method='POST', body={
-            'username': 'admin1',
-            'display_name': 'Admin One',
-            'password': 'AdminPassword!1',
+        # Admin setup (role stored exclusively in Appwrite labels).
+        admin = _HttpClient(self.base, follow_redirects=False)
+        st, hdrs, adm = admin.request('/api/auth/setup', method='POST', body={
+            'email': 'mgr@example.com',
+            'display_name': 'Manager One',
+            'password': 'ManagerPassword!1',
         })
         self.assertEqual(st, 201)
-        self.assertEqual(data['user']['role'], 'admin')
+        self.assertEqual(adm['user']['role'], 'admin')
         self.assertIn('HttpOnly', hdrs.get('Set-Cookie', ''))
-        self.assertIn('SameSite=Lax', hdrs.get('Set-Cookie', ''))
 
         # Second setup blocked.
         st, _, _ = anon.request('/api/auth/setup', method='POST', body={
-            'username': 'evil_admin',
+            'email': 'evil@example.com',
             'password': 'EvilPassword!1',
         })
         self.assertEqual(st, 403)
 
-        # Self-signup ignores role='admin' and creates role='user'.
-        alice = _HttpClient(self.base)
-        st, _, data = alice.request('/api/auth/register', method='POST', body={
-            'username': 'alice',
+        # User self-signup (always role='user').
+        alice = _HttpClient(self.base, follow_redirects=False)
+        st, _, reg = alice.request('/api/auth/register', method='POST', body={
+            'email': 'alice@example.com',
             'display_name': 'Alice',
             'password': 'AlicePassword!1',
             'role': 'admin',
         })
         self.assertEqual(st, 201)
-        self.assertEqual(data['user']['role'], 'user')
-        alice_id = data['user']['id']
+        self.assertEqual(reg['user']['role'], 'user')
+        alice_id = reg['user']['id']
 
-        bob = _HttpClient(self.base)
-        st, _, data = bob.request('/api/auth/register', method='POST', body={
-            'username': 'bob',
-            'display_name': 'Bob',
-            'password': 'BobPassword!1',
+        # Alice creates a session and completes a build + clarification + approval.
+        st, _, sa = alice.request('/api/sessions/create', method='POST', body={
+            'name': "=CMD|'/C calc'!A0",
+            'engine': 'codex',
         })
-        self.assertEqual(st, 201)
-        bob_id = data['user']['id']
-
-        # Open space: non-admin user can reach /api/execute_raw (validation error, not 403).
-        st, _, raw_resp = alice.request('/api/execute_raw', method='POST', body={'code': ''})
         self.assertEqual(st, 200)
-        self.assertFalse(raw_resp['ok'])
-        self.assertIn('No commands', raw_resp['error'])
+        job_id = sa['session']['id']
+        jdir = self.jobs_dir / job_id
+        (jdir / 'inputs').mkdir(parents=True, exist_ok=True)
+        (jdir / 'inputs' / 'bracket.pdf').write_bytes(b'%PDF-1.4 test')
+        (jdir / 'bracket.step').write_text('STEP-DATA', encoding='utf-8')
 
-        # Non-admin cannot access admin endpoints.
-        st, _, _ = alice.request('/api/admin/usage/summary')
-        self.assertEqual(st, 403)
-
-        # Alice & Bob create working sessions.
-        st, _, sa = alice.request('/api/sessions/create', method='POST', body={'name': 'Bracket One', 'engine': 'codex'})
-        self.assertEqual(st, 200)
-        job_a = sa['session']['id']
-
-        st, _, sb = bob.request('/api/sessions/create', method='POST', body={'name': 'Flange Two', 'engine': 'api'})
-        self.assertEqual(st, 200)
-        job_b = sb['session']['id']
-        (self.jobs_dir / job_b / 'secret.step').write_text('STEP-BOB', encoding='utf-8')
-
-        # Cross-user session & artifact access denied.
-        st, _, _ = alice.request(f'/api/sessions/history?job_id={job_b}')
-        self.assertEqual(st, 403)
-        st, _, _ = alice.request(f'/output/jobs/{job_b}/secret.step')
-        self.assertEqual(st, 403)
-
-        # Track token usage through BuildHistoryTracker (and verify idempotency).
-        t_a = history.BuildHistoryTracker(engine='codex', model='gpt-6.2-astra', kernel='solidcraft', user_id=alice_id, run_id='runA1', session_name='Bracket One')
-        t_a.set_job_dir(self.jobs_dir / job_a)
-        t_a.record_completion({'ok': True, 'usage': {'total_tokens': 4500, 'input_tokens': 3000, 'cached_tokens': 500, 'output_tokens': 1000, 'thought_tokens': 500}, 'elapsed_s': 10.0})
-        db.record_token_usage(idempotency_key=f'runA1:{job_a}', job_id=job_a, user_id=alice_id, usage={'total_tokens': 4500})
-
-        t_b = history.BuildHistoryTracker(engine='api', model='gpt-4.1-mini', kernel='solidcraft', user_id=bob_id, run_id='runB1', session_name='Flange Two')
-        t_b.set_job_dir(self.jobs_dir / job_b)
-        t_b.record_completion({'ok': True, 'usage': {'total_tokens': 1500, 'input_tokens': 1000, 'output_tokens': 500}, 'elapsed_s': 4.5})
-
-        # Alice sees only her own session in /api/sessions.
-        st, _, list_a = alice.request('/api/sessions')
-        self.assertEqual(st, 200)
-        ids_a = [s['id'] for s in list_a['sessions']]
-        self.assertEqual(ids_a, [job_a])
-        self.assertEqual(list_a['sessions'][0]['total_tokens'], 4500)
-
-        # Soft-deleting Alice's session removes folder from her list but preserves admin token history.
-        st, _, del_res = alice.request('/api/sessions/delete', method='POST', body={'job_id': job_a})
-        self.assertEqual(st, 200)
-        self.assertTrue(del_res['ok'])
-
-        st, _, summary = admin_client.request('/api/admin/usage/summary')
-        self.assertEqual(st, 200)
-        by_user = {u['username']: u for u in summary['users']}
-        self.assertEqual(by_user['alice']['total_tokens'], 4500)
-        self.assertEqual(by_user['alice']['completed_sessions'], 1)
-        self.assertEqual(by_user['alice']['deleted_sessions'], 1)
-        self.assertEqual(by_user['bob']['total_tokens'], 1500)
-        self.assertEqual(by_user['bob']['completed_sessions'], 1)
-
-        st, _, alice_sess = admin_client.request(f'/api/admin/usage/users/{alice_id}/sessions?include_deleted=1')
-        self.assertEqual(st, 200)
-        self.assertEqual(alice_sess['sessions'][0]['session_name'], 'Bracket One')
-        self.assertEqual(alice_sess['sessions'][0]['total_tokens'], 4500)
-        self.assertEqual(alice_sess['sessions'][0]['is_deleted'], 1)
-
-        # Admin session detail inspector: 403 for user, full details for admin (active & soft-deleted).
-        st, _, _ = bob.request(f'/api/admin/usage/sessions/{job_b}/detail')
-        self.assertEqual(st, 403)
-        st, _, det_b = admin_client.request(f'/api/admin/usage/sessions/{job_b}/detail')
-        self.assertEqual(st, 200)
-        self.assertEqual(det_b['session']['session_name'], 'Flange Two')
-        self.assertEqual(det_b['runs'][0]['total_tokens'], 1500)
-        self.assertIsNotNone(det_b['disk_details'])
-        st, _, det_a = admin_client.request(f'/api/admin/usage/sessions/{job_a}/detail')
-        self.assertEqual(st, 200)
-        self.assertIsNone(det_a['disk_details'])
-        self.assertEqual(det_a['runs'][0]['total_tokens'], 4500)
-
-        # Audit log never leaks passwords/hashes.
-        st, _, audit = admin_client.request('/api/admin/audit')
-        self.assertEqual(st, 200)
-        audit_blob = json.dumps(audit)
-        self.assertNotIn('AlicePassword!1', audit_blob)
-        self.assertNotIn('scrypt$', audit_blob)
-
-        # Disabling Alice revokes her session immediately.
-        st, _, _ = admin_client.request(f'/api/admin/users/{alice_id}/update', method='POST', body={'is_active': False})
-        self.assertEqual(st, 200)
-        st, _, _ = alice.request('/api/sessions')
-        self.assertEqual(st, 401)
-
-        # Logout revokes Bob's session.
-        st, _, _ = bob.request('/api/auth/logout', method='POST', body={})
-        self.assertEqual(st, 200)
-        st, _, _ = bob.request('/api/sessions')
-        self.assertEqual(st, 401)
-
-        # Login throttling after 5 failed attempts.
-        for _ in range(5):
-            st, _, _ = anon.request('/api/auth/login', method='POST', body={'username': 'bob', 'password': 'wrong'})
-            self.assertEqual(st, 401)
-        st, _, _ = anon.request('/api/auth/login', method='POST', body={'username': 'bob', 'password': 'wrong'})
-        self.assertEqual(st, 429)
-
-    def test_concurrent_token_writes_under_wal(self) -> None:
-        u = db.create_user(username='stress', password_hash='h', role='user', db_path=self.db_path)
-        db.upsert_working_session(job_id='job_stress', user_id=u['id'], session_name='Stress Test', db_path=self.db_path)
-        errors: list[Exception] = []
-
-        def worker(idx: int) -> None:
-            try:
-                for j in range(10):
-                    db.record_token_usage(
-                        idempotency_key=f't{idx}_r{j}',
-                        job_id='job_stress',
-                        user_id=u['id'],
-                        session_name='Stress Test',
-                        usage={'total_tokens': 100, 'input_tokens': 60, 'output_tokens': 40},
-                        db_path=self.db_path,
-                    )
-            except Exception as exc:
-                errors.append(exc)
-            finally:
-                db.close_thread_connections()
-
-        threads = [threading.Thread(target=worker, args=(i,)) for i in range(6)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        self.assertEqual(errors, [])
-        ws = db.get_working_session('job_stress', db_path=self.db_path)
-        self.assertEqual(ws['total_tokens'], 6000)
-        self.assertEqual(ws['run_count'], 60)
-
-    def test_dedicated_admin_console_gating_live_monitor_sessions_and_csv_sanitization(self) -> None:
-        anon = _HttpClient(self.base, follow_redirects=False)
-        st, hdrs, _ = anon.request('/admin')
-        self.assertEqual(st, 302)
-        self.assertEqual(hdrs.get('Location'), '/?next=/admin')
-
-        admin = _HttpClient(self.base, follow_redirects=False)
-        st, _, _ = admin.request('/api/auth/setup', method='POST', body={
-            'username': 'mgr1',
-            'display_name': 'Manager One',
-            'password': 'ManagerPassword!1',
-        })
-        self.assertEqual(st, 201)
-
-        user_c = _HttpClient(self.base, follow_redirects=False)
-        st, _, reg = user_c.request('/api/auth/register', method='POST', body={
-            'username': 'builder1',
-            'display_name': 'Builder One',
-            'password': 'BuilderPassword!1',
-        })
-        self.assertEqual(st, 201)
-        uid = reg['user']['id']
-
-        # Regular user redirected from /admin and blocked from all new admin APIs.
-        st, hdrs, _ = user_c.request('/admin')
-        self.assertEqual(st, 302)
-        self.assertEqual(hdrs.get('Location'), '/')
-        for ep in (
-            '/api/admin/overview',
-            '/api/admin/activity',
-            '/api/admin/builds/active',
-            '/api/admin/auth_sessions',
-            '/api/admin/sessions',
-            '/api/admin/usage/analytics',
-            '/api/admin/system',
-            '/api/admin/export/usage.csv',
-            '/api/admin/export/sessions.csv',
-        ):
-            st_a, _, _ = anon.request(ep)
-            st_u, _, _ = user_c.request(ep)
-            self.assertEqual(st_a, 401, f'Expected 401 anon on {ep}')
-            self.assertEqual(st_u, 403, f'Expected 403 user on {ep}')
-
-        # Admin gets dedicated admin.html.
-        st, hdrs, body = admin.request('/admin')
-        self.assertEqual(st, 200)
-        self.assertIn('text/html', hdrs.get('Content-Type', ''))
-        self.assertIn('SolidFlow Admin Console', body)
-        self.assertIn('admin.js', body)
-
-        # Create formula-injection session name to verify CSV neutralization.
-        dangerous_name = "=CMD|'/C calc'!A0"
-        st, _, s_res = user_c.request('/api/sessions/create', method='POST', body={'name': dangerous_name, 'engine': 'codex'})
-        self.assertEqual(st, 200)
-        job_id = s_res['session']['id']
-        db.record_token_usage(
-            idempotency_key=f'adm_ev_{job_id}',
-            job_id=job_id,
-            user_id=uid,
-            session_name=dangerous_name,
+        tracker = history.BuildHistoryTracker(
             engine='codex',
-            kernel='solidcraft',
             model='gpt-6.2-astra',
-            status='completed',
-            usage={'total_tokens': 2400, 'input_tokens': 1600, 'output_tokens': 800},
-            duration_s=7.2,
+            kernel='solidcraft',
+            prompt='Build a 100x60x10 mounting bracket with 4x M8 holes',
+            user_id=alice_id,
+            username='alice',
+            display_name='Alice',
+            run_id='run_aw_1',
+            session_name="=CMD|'/C calc'!A0",
+        )
+        tracker.set_job_dir(jdir)
+        completion = {
+            'ok': True,
+            'part_name': 'Mounting Bracket',
+            'volume_mm3': 57955.0,
+            'body_count': 1,
+            'closed': True,
+            'features': 6,
+            'elapsed_s': 12.4,
+            'usage': {'total_tokens': 3200, 'input_tokens': 2200, 'cached_tokens': 400, 'output_tokens': 1000},
+        }
+        tracker.record_completion(completion)
+
+        # Idempotent retry must NOT double-count tokens or duplicate work_records.
+        appwrite_db.record_token_usage(
+            idempotency_key=f'run_aw_1:{job_id}',
+            job_id=job_id,
+            user_id=alice_id,
+            usage={'total_tokens': 3200},
+        )
+        appwrite_db.record_work_detail(
+            idempotency_key=f'run_aw_1:{job_id}',
+            job_id=job_id,
+            user_id=alice_id,
+            session_name='dup',
         )
 
-        # Register an active in-memory build and test snapshot + force stop.
-        cancel_ev = server.builds._register_build('btest123', metadata={
+        # Clarification & approval also recorded in work_records.
+        st, _, _ = alice.request('/api/sessions/clarify', method='POST', body={
             'job_id': job_id,
-            'user_id': uid,
-            'username': 'builder1',
-            'display_name': 'Builder One',
-            'session_name': dangerous_name,
-            'engine': 'codex',
-            'kernel': 'solidcraft',
-            'model': 'gpt-6.2-astra',
+            'action': 'submitted',
+            'doubt_text': 'Confirm fillet radius',
+            'response_text': 'Use R2 on outer corners',
         })
-        try:
-            st, _, ov = admin.request('/api/admin/overview?days=7')
-            self.assertEqual(st, 200)
-            self.assertEqual(ov['totals']['live_builds'], 1)
-            self.assertEqual(ov['totals']['total_tokens'], 2400)
-            self.assertEqual(ov['totals']['completed_sessions'], 1)
-            self.assertTrue(len(ov['by_model']) >= 1)
-            self.assertTrue(len(ov['daily_tokens']) >= 1)
-
-            st, _, active = admin.request('/api/admin/builds/active')
-            self.assertEqual(st, 200)
-            self.assertEqual(active['builds'][0]['build_id'], 'btest123')
-            self.assertEqual(active['builds'][0]['username'], 'builder1')
-
-            st, _, stopped = admin.request('/api/admin/builds/btest123/stop', method='POST', body={})
-            self.assertEqual(st, 200)
-            self.assertEqual(stopped['stopped'], 1)
-            self.assertTrue(cancel_ev.is_set())
-        finally:
-            server.builds._unregister_build('btest123')
-
-        # Global sessions filter + CSV formula neutralization.
-        st, _, g_sess = admin.request('/api/admin/sessions?status=completed&q=CMD')
         self.assertEqual(st, 200)
-        self.assertEqual(g_sess['total'], 1)
-        st, hdrs, csv_text = admin.request('/api/admin/export/sessions.csv?status=completed')
+        st, _, _ = alice.request('/api/sessions/approve', method='POST', body={'job_id': job_id})
+        self.assertEqual(st, 200)
+
+        # Strict admin-only visibility: Alice CANNOT access work-records endpoints even for her own work!
+        for ep in (
+            '/api/admin/work-records',
+            f'/api/admin/users/{alice_id}/work-records',
+            '/api/admin/export/work-records.csv',
+            '/api/admin/overview',
+            '/api/admin/system',
+        ):
+            st_anon, _, _ = anon.request(ep)
+            st_usr, _, _ = alice.request(ep)
+            self.assertEqual(st_anon, 401, f'Expected 401 anon on {ep}')
+            self.assertEqual(st_usr, 403, f'Expected 403 user on {ep}')
+
+        # Regular /api/sessions never leaks admin work_records payloads.
+        st, _, my_sess = alice.request('/api/sessions')
+        self.assertEqual(st, 200)
+        self.assertNotIn('work_records', json.dumps(my_sess))
+
+        # Admin sees all 3 work records (build + clarify + approve).
+        st, _, wr_list = admin.request('/api/admin/work-records')
+        self.assertEqual(st, 200)
+        self.assertEqual(wr_list['total'], 3)
+        build_rec = next(r for r in wr_list['records'] if r['event_type'] == 'build')
+        self.assertEqual(build_rec['part_name'], 'Mounting Bracket')
+        self.assertIn('100x60x10', build_rec['prompt_text'])
+        self.assertEqual(build_rec['metrics']['volume_mm3'], 57955.0)
+        self.assertEqual(build_rec['total_tokens'], 3200)
+        self.assertEqual(build_rec['drawings'][0]['name'], 'bracket.pdf')
+
+        # Single work record endpoint blocked for Alice, allowed for Admin.
+        st, _, _ = alice.request(f"/api/admin/work-records/{build_rec['id']}")
+        self.assertEqual(st, 403)
+        st, _, wr_one = admin.request(f"/api/admin/work-records/{build_rec['id']}")
+        self.assertEqual(st, 200)
+        self.assertTrue(wr_one['has_local_files'])
+
+        # CSV export neutralizes formula injection.
+        st, hdrs, csv_text = admin.request('/api/admin/export/work-records.csv')
         self.assertEqual(st, 200)
         self.assertIn('text/csv', hdrs.get('Content-Type', ''))
         self.assertEqual(hdrs.get('X-Content-Type-Options'), 'nosniff')
         self.assertIn("'=CMD", csv_text)
 
-        # Active activity feed + system info.
-        st, _, act = admin.request('/api/admin/activity?limit=20')
-        self.assertEqual(st, 200)
-        self.assertTrue(len(act['items']) >= 1)
-        st, _, sys_info = admin.request('/api/admin/system')
-        self.assertEqual(st, 200)
-        self.assertEqual(sys_info['database']['schema_version'], db.SCHEMA_VERSION)
-
-        # Admin archive/soft-delete preserves token history.
-        st, _, del_res = admin.request(f'/api/admin/sessions/{job_id}/delete', method='POST', body={})
+        # Soft-deleting Alice's session removes local folder, but Admin STILL sees full saved work details!
+        st, _, del_res = alice.request('/api/sessions/delete', method='POST', body={'job_id': job_id})
         self.assertEqual(st, 200)
         self.assertTrue(del_res['ok'])
-        st, _, ov2 = admin.request('/api/admin/overview?days=all')
-        self.assertEqual(st, 200)
-        self.assertEqual(ov2['totals']['deleted_sessions'], 1)
-        self.assertEqual(ov2['totals']['total_tokens'], 2400)
 
-        # Active login session listing + single revoke immediately locks out builder1.
+        st, _, det = admin.request(f'/api/admin/usage/sessions/{job_id}/detail')
+        self.assertEqual(st, 200)
+        self.assertIsNone(det['disk_details'])
+        self.assertIsNotNone(det['saved_details'])
+        self.assertEqual(det['saved_details']['source'], 'appwrite_work_records')
+        self.assertEqual(det['runs'][0]['total_tokens'], 3200)
+
+        # System info reports Appwrite Database health.
+        st, _, sys_info = admin.request('/api/admin/system')
+        self.assertEqual(st, 200)
+        self.assertEqual(sys_info['database']['provider'], 'appwrite')
+        self.assertTrue(sys_info['database']['healthy'])
+
+        # Active Appwrite Auth sessions list & single revoke.
         st, _, logins = admin.request('/api/admin/auth_sessions')
         self.assertEqual(st, 200)
-        builder_sess = [s for s in logins['sessions'] if s['username'] == 'builder1']
-        self.assertEqual(len(builder_sess), 1)
-        st, _, rev = admin.request(f"/api/admin/auth_sessions/{builder_sess[0]['id']}/revoke", method='POST', body={})
+        alice_logins = [s for s in logins['sessions'] if s['user_id'] == alice_id]
+        self.assertEqual(len(alice_logins), 1)
+        st, _, rev = admin.request(
+            f"/api/admin/auth_sessions/{alice_logins[0]['id']}/revoke",
+            method='POST',
+            body={'user_id': alice_id},
+        )
         self.assertEqual(st, 200)
         self.assertTrue(rev['revoked'])
-        st, _, _ = user_c.request('/api/sessions')
+        st, _, _ = alice.request('/api/sessions')
         self.assertEqual(st, 401)
 
-        # Audit log recorded the new managerial actions.
-        st, _, audit = admin.request('/api/admin/audit?limit=100')
-        self.assertEqual(st, 200)
-        actions = {row['action'] for row in audit['logs']}
-        for expected in ('admin_build_stopped', 'admin_csv_exported', 'admin_session_deleted', 'admin_session_revoked'):
-            self.assertIn(expected, actions)
+    def test_fail_closed_when_database_id_missing(self) -> None:
+        os.environ.pop('APPWRITE_DATABASE_ID', None)
+        with self.assertRaises(appwrite.AppwriteError) as ctx:
+            appwrite_db.list_work_records()
+        self.assertEqual(ctx.exception.status, 503)
+
+    def test_build_self_cancel_guard(self) -> None:
+        c1 = builds._register_build('old_b', {'job_id': 'job_guard'})
+        c2 = builds._register_build('new_b', {'job_id': 'job_guard'})
+        try:
+            self.assertIn('job_guard', builds._active_job_ids(exclude_build_id='new_b'))
+            self.assertEqual(builds._stop_active_builds_for_job('job_guard', exclude_build_id='new_b'), 1)
+            self.assertTrue(c1.is_set())
+            self.assertFalse(c2.is_set())
+        finally:
+            builds._unregister_build('old_b')
+            builds._unregister_build('new_b')
+
+
+class AppwriteTlsTests(unittest.TestCase):
+    """TLS trust configuration and actionable certificate-error reporting."""
+
+    EXTRA_CA_PEM = """-----BEGIN CERTIFICATE-----
+MIIEoDCCA4igAwIBAgIIEYMc3ky1c+UwDQYJKoZIhvcNAQELBQAwgY8xCzAJBgNV
+BAYTAlVTMRAwDgYDVQQIEwdBcml6b25hMRMwEQYDVQQHEwpTY290dHNkYWxlMSUw
+IwYDVQQKExxTdGFyZmllbGQgVGVjaG5vbG9naWVzLCBJbmMuMTIwMAYDVQQDEylT
+dGFyZmllbGQgUm9vdCBDZXJ0aWZpY2F0ZSBBdXRob3JpdHkgLSBHMjAeFw0yMjA2
+MjIwMDAwMDBaFw0zMjA2MjEyMzU5NTlaMEUxCzAJBgNVBAYTAlVTMRIwEAYDVQQK
+EwlDZXJ0YWlubHkxIjAgBgNVBAMTGUNlcnRhaW5seSBJbnRlcm1lZGlhdGUgUjEw
+ggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQCW0khmsa1kAMrw6Q6kPsiZ
+6LfWXQcpcDnu1+Ql7+FYYyBKT3zFSsjx+ZTI2yRG2sFOwbBMchtQf5MGUoQfNznR
+ANlqUNXdWlMrkso93JburzqBEoNGy8utK0TNnepMbb1yc4YuXk/nMRZaBPA2Lh8u
+twUG3vMvNQHsliV48CQ+4CJutM34rvI9AfJeI2CkcxBUlCyYatGcA12nvCr7dGdy
+EKeG5G4XyBak48571FtQqNqkSkCQlqmv93LVoOHqzEQKcJWw8zPxZc0dnORZVmgL
+l3Ws/QltCsIf6OTyQOfGHi81ehr6P4j1KQ56MfgWcqBqdeIANxVcb0ZVVb3SiEhT
+AgMBAAGjggFHMIIBQzASBgNVHRMBAf8ECDAGAQH/AgEAMA4GA1UdDwEB/wQEAwIB
+hjAdBgNVHSUEFjAUBggrBgEFBQcDAQYIKwYBBQUHAwIwHQYDVR0OBBYEFL2Xnd+h
+2BslmeMMBAaJZBLXZSTHMB8GA1UdIwQYMBaAFHwMMh+n2TB/xH1oo2Kooc6rB1sn
+MF4GCCsGAQUFBwEBBFIwUDBOBggrBgEFBQcwAoZCaHR0cDovL2NlcnRpZmljYXRl
+cy5zdGFyZmllbGR0ZWNoLmNvbS9yZXBvc2l0b3J5L3Nmcm9vdC1nMi5jcnQuY2Vy
+MDsGA1UdHwQ0MDIwMKAuoCyGKmh0dHA6Ly9jcmwuc3RhcmZpZWxkdGVjaC5jb20v
+c2Zyb290LWcyLmNybDAhBgNVHSAEGjAYMAgGBmeBDAECATAMBgorBgEEAYOGGQEB
+MA0GCSqGSIb3DQEBCwUAA4IBAQBosoh/lcTPBVC36SxIqjmdnuKwHs4SUDa/o5+y
+AJ22DaZDIFMJS+LLhslCVPAO9lQ5LR0AviC8atueKWOxPUw5aNDodEpIe988xSNa
+LSuPXsAB93FJ5v2BxdCiDHlIZbJPAOVQAo+rP2WgaTcDFX6g6LvK1b/RS9kL+rCB
+OebvFIbOmhfErkXjR7F6p759ftTQ23tT1qoTgegkySRgugEp0mtveWq87UIsGgdI
+e3UVWONiA9l3hTmxRyHkaYLlBzDdVPt4MIUkFrxZAz/8ebh+x2KNfAO6Mxi/vdS0
+9NEqn0ekjRmQK5UvHXoBNHVvZ1VrbMv6hlIMCt++bfb6UBoK
+-----END CERTIFICATE-----
+"""
+
+    def setUp(self) -> None:
+        self._orig_env = dict(os.environ)
+        self._tmp = tempfile.TemporaryDirectory()
+        for name in ('APPWRITE_CA_FILE', 'APPWRITE_CA_BUNDLE', 'APPWRITE_TLS_INSECURE'):
+            os.environ.pop(name, None)
+        os.environ['APPWRITE_ENDPOINT'] = 'https://cloud.appwrite.io/v1'
+        os.environ['APPWRITE_PROJECT_ID'] = 'test-project'
+
+    def tearDown(self) -> None:
+        os.environ.clear()
+        os.environ.update(self._orig_env)
+        self._tmp.cleanup()
+
+    def test_default_context_verifies_and_custom_ca_is_added(self) -> None:
+        base = appwrite.ssl_context()
+        self.assertEqual(base.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(base.check_hostname)
+        base_ca_count = base.cert_store_stats()['x509']
+
+        ca_path = Path(self._tmp.name) / 'extra-ca.pem'
+        ca_path.write_text(self.EXTRA_CA_PEM, encoding='ascii')
+        os.environ['APPWRITE_CA_FILE'] = str(ca_path)
+
+        ctx = appwrite.ssl_context()
+        self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+        self.assertEqual(ctx.cert_store_stats()['x509'], base_ca_count + 1)
+
+    def test_tls_insecure_opt_in_disables_verification(self) -> None:
+        os.environ['APPWRITE_TLS_INSECURE'] = '1'
+        ctx = appwrite.ssl_context()
+        self.assertEqual(ctx.verify_mode, ssl.CERT_NONE)
+        self.assertFalse(ctx.check_hostname)
+
+    def test_invalid_ca_file_reports_config_error(self) -> None:
+        os.environ['APPWRITE_CA_FILE'] = str(Path(self._tmp.name) / 'missing.pem')
+        with self.assertRaises(appwrite.AppwriteError) as ctx:
+            appwrite.ssl_context()
+        self.assertEqual(ctx.exception.status, 503)
+        self.assertIn('APPWRITE_CA_FILE', ctx.exception.message)
+
+    def test_request_passes_context_and_explains_certificate_failure(self) -> None:
+        with mock.patch('urllib.request.urlopen') as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = b'{}'
+            appwrite.get_account('session-secret')
+            kwargs = urlopen.call_args.kwargs
+            self.assertEqual(kwargs['context'].verify_mode, ssl.CERT_REQUIRED)
+
+            urlopen.side_effect = urllib.error.URLError(
+                ssl.SSLCertVerificationError(
+                    1,
+                    '[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: '
+                    'unable to get local issuer certificate (_ssl.c:1087)',
+                )
+            )
+            with self.assertRaises(appwrite.AppwriteError) as ctx:
+                appwrite.get_account('session-secret')
+            self.assertEqual(ctx.exception.status, 503)
+            self.assertIn('TLS certificate verification failed', ctx.exception.message)
+            self.assertIn('APPWRITE_CA_FILE', ctx.exception.message)
+            self.assertIn('APPWRITE_TLS_INSECURE=1', ctx.exception.message)
 
 
 if __name__ == '__main__':
