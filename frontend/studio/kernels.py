@@ -38,9 +38,13 @@ def normalize_kernel(value, default=None):
 
 
 def get_solidcraft_args(host='127.0.0.1', port=27878):
-    cli_path = r'C:\Program Files\SolidCraft\solidcraft-cli.exe'
-    if not os.path.exists(cli_path):
-        cli_path = 'solidcraft-cli'
+    cli_path = config.find_solidcraft_cli() or 'solidcraft-cli'
+    allow_any = os.environ.get('CAD_STUDIO_ALLOW_ANY_PATH', '').strip() == '1'
+    if config.is_hosted_mode():
+        args = [cli_path, 'mcp', '--headless']
+        if allow_any:
+            args.append('--allow-any-path')
+        return args, False, "SolidCraft Engine (Headless MCP)"
 
     token = None
     local_app_data = os.environ.get('LOCALAPPDATA', '')
@@ -69,7 +73,6 @@ def get_solidcraft_args(host='127.0.0.1', port=27878):
     finally:
         s.close()
 
-    allow_any = os.environ.get('CAD_STUDIO_ALLOW_ANY_PATH', '').strip() == '1'
     if is_live:
         args = [cli_path, 'mcp', '--connect', f'{host}:{port}']
         if token:

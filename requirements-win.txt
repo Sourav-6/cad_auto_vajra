@@ -1,0 +1,4 @@
+# Windows desktop & PyInstaller build dependencies for SolidFlow CAD Studio.
+-r requirements.txt
+pywin32>=306; sys_platform == "win32"
+pyinstaller>=6.10

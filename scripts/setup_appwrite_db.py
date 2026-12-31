@@ -205,7 +205,49 @@ def _wait_for_attributes(db_id: str, col_id: str, expected_keys: set[str], timeo
     raise TimeoutError(f'Timed out waiting for attributes on {col_id}')
 
 
+def _check_schema(db_id: str) -> int:
+    """Verify database, tables/collections, columns/attributes, and indexes without mutating."""
+    missing = 0
+    try:
+        info = appwrite.get_database(db_id)
+        print(f'[OK] Database exists: {db_id} (type={info.get("type") or "databases"})')
+    except appwrite.AppwriteError as exc:
+        print(f'[MISSING] Database {db_id}: {exc.message}')
+        return 1
+    for spec in SCHEMA:
+        col_id = appwrite.collection_id(spec['key'])
+        try:
+            col = appwrite.get_collection(col_id, db_id=db_id)
+        except appwrite.AppwriteError as exc:
+            print(f'[MISSING] Table/Collection {col_id}: {exc.message}')
+            missing += 1
+            continue
+        perms = col.get('$permissions') or []
+        if any('any' in str(p).lower() or 'users' in str(p).lower() for p in perms):
+            print(f'[WARN] {col_id} has non-empty client permissions: {perms}')
+            missing += 1
+        attrs = col.get('attributes') or col.get('columns') or []
+        attr_status = {str(a.get('key')): str(a.get('status') or '') for a in attrs}
+        expected_attrs = {key for _, key, _ in spec['attrs']}
+        bad_attrs = sorted(k for k in expected_attrs if attr_status.get(k) != 'available')
+        idxs = col.get('indexes') or []
+        idx_status = {str(i.get('key')): str(i.get('status') or '') for i in idxs}
+        expected_idxs = {k for k, _, _, _ in spec['indexes']}
+        bad_idxs = sorted(k for k in expected_idxs if idx_status.get(k) != 'available')
+        if bad_attrs or bad_idxs:
+            print(f'[MISSING] {col_id}: attrs={bad_attrs} indexes={bad_idxs}')
+            missing += 1
+        else:
+            print(f'[OK] {col_id}: {len(expected_attrs)} cols, {len(expected_idxs)} indexes (server-only)')
+    if missing:
+        print(f'\nSchema check FAILED ({missing} issue(s)). Run without --check to repair.')
+        return 1
+    print('\nSchema check PASSED.')
+    return 0
+
+
 def main() -> int:
+    check_only = '--check' in sys.argv[1:]
     for dotenv_path in (REPO_ROOT / '.env', FRONTEND_DIR / '.env'):
         config._load_dotenv_file(dotenv_path)
     if not appwrite.admin_api_configured():
@@ -214,6 +256,8 @@ def main() -> int:
     db_id = appwrite.database_id()
     print(f'Endpoint: {appwrite.endpoint()}')
     print(f'Database: {db_id}')
+    if check_only:
+        return _check_schema(db_id)
     _ensure_database(db_id)
     for spec in SCHEMA:
         col_id = appwrite.collection_id(spec['key'])

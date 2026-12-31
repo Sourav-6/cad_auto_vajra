@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -113,6 +114,31 @@ try:
     import api_agent_bridge  # noqa: E402
 except ImportError:
     api_agent_bridge = None
+
+
+def is_hosted_mode() -> bool:
+    """Return True when CAD_STUDIO_MODE=hosted (disables desktop-only actions)."""
+    return (os.environ.get('CAD_STUDIO_MODE') or '').strip().lower() == 'hosted'
+
+
+def find_solidcraft_cli() -> str | None:
+    """Locate the solidcraft-cli binary honoring SOLIDCRAFT_CLI, PATH, and Windows default."""
+    override = (os.environ.get('SOLIDCRAFT_CLI') or '').strip()
+    if override:
+        if Path(override).is_file():
+            return override
+        resolved = shutil.which(override)
+        if resolved:
+            return resolved
+        return None
+    on_path = shutil.which('solidcraft-cli')
+    if on_path:
+        return on_path
+    if os.name == 'nt':
+        win_default = r'C:\Program Files\SolidCraft\solidcraft-cli.exe'
+        if os.path.isfile(win_default):
+            return win_default
+    return None
 
 
 def server_attr(name, default=None):

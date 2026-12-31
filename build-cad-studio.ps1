@@ -41,10 +41,10 @@ foreach ($p in @($dist, $build, $spec, (Join-Path $root "$name.spec"))) {
 if ($CleanOnly) { Write-Host "Clean complete."; exit 0 }
 
 if (-not $SkipInstall) {
-    Write-Host "==> Installing build/runtime deps"
+    Write-Host "==> Installing build/runtime deps from requirements-win.txt"
     & $Python -m pip install --upgrade pip
-    & $Python -m pip install --upgrade -r (Join-Path $root "requirements.txt")
-    & $Python -m pip install --upgrade pyinstaller pywin32
+    & $Python -m pip install -r (Join-Path $root "requirements-win.txt")
+    if ($LASTEXITCODE -ne 0) { throw "Dependency install failed ($LASTEXITCODE)" }
 }
 
 # Sanity check

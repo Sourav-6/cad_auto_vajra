@@ -285,8 +285,8 @@ def _create_session(name, engine='', jobs_root=None, backend='', user_id=None):
         backend=kernel_name,
     )
     if user_id is not None:
+        from . import appwrite as _aw_mod, appwrite_db as _db_mod
         try:
-            from . import appwrite_db as _db_mod
             _db_mod.upsert_working_session(
                 job_id=job_dir.name,
                 user_id=str(user_id),
@@ -295,6 +295,9 @@ def _create_session(name, engine='', jobs_root=None, backend='', user_id=None):
                 kernel=kernel_name,
                 status='new',
             )
+        except _aw_mod.AppwriteError:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise
         except Exception:
             pass
     return _session_summary(job_dir)
@@ -675,7 +678,7 @@ def _session_summary(job_dir, active_ids=frozenset()):
     }
 
 
-def _scan_sessions(limit=50, jobs_root=None, active_ids=None, user_id=None, is_admin=True):
+def _scan_sessions(limit=50, jobs_root=None, active_ids=None, user_id=None, is_admin=True, raise_on_db_error=False):
     """Return build sessions newest first, one per output/jobs/<job_id> folder.
 
     When user_id is provided and is_admin is False, returns only active sessions
@@ -690,8 +693,8 @@ def _scan_sessions(limit=50, jobs_root=None, active_ids=None, user_id=None, is_a
 
     ws_by_job = {}
     if user_id is not None or is_admin:
+        from . import appwrite as _aw_mod, appwrite_db as _db_mod
         try:
-            from . import appwrite_db as _db_mod
             if jobs_root is None:
                 for row in _db_mod.list_working_sessions(
                     user_id=None if is_admin else str(user_id),
@@ -699,6 +702,10 @@ def _scan_sessions(limit=50, jobs_root=None, active_ids=None, user_id=None, is_a
                     limit=500,
                 ):
                     ws_by_job[row['job_id']] = row
+        except _aw_mod.AppwriteError:
+            if raise_on_db_error:
+                raise
+            ws_by_job = {}
         except Exception:
             ws_by_job = {}
 

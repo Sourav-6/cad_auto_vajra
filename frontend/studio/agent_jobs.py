@@ -278,7 +278,7 @@ def _update_agent_meta(job_dir: Path, **updates: Any) -> dict[str, Any]:
 
 def health_payload(mode: str, auth_required: bool) -> dict[str, Any]:
     """Return capability discovery payload without exposing secrets or local paths."""
-    sc_cli_ok = bool(shutil.which('solidcraft-cli') or Path(r'C:\Program Files\SolidCraft\solidcraft-cli.exe').is_file())
+    sc_cli_ok = bool(config.find_solidcraft_cli())
     sw_status = kernels.get_solidworks_status()
     hosted = (mode == 'hosted')
     sw_available = (not hosted) and bool(sw_status.get('available'))
