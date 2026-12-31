@@ -217,6 +217,130 @@ Write-Host "Designers can now double-click 'CAD Studio' on the Desktop anytime."
 '@
 Set-Content -LiteralPath (Join-Path $outDir "Create-Desktop-Shortcut.ps1") -Value $shortcutScript -Encoding UTF8
 
+# One-click designer PC setup: installs Node.js + codex-acp (pinned) if missing,
+# checks SolidWorks/SolidCraft/.env, and creates the Desktop shortcut.
+$setupScript = @'
+param(
+    [switch]$SkipShortcut,
+    [string]$CodexAcpVersion = "2.13.0"
+)
+$ErrorActionPreference = "Stop"
+$here = $PSScriptRoot
+Write-Host ""
+Write-Host "=== SolidFlow CAD Studio - Designer PC Setup ==="
+Write-Host "Folder: $here"
+Write-Host ""
+
+function Refresh-SessionPath {
+    $machine = [Environment]::GetEnvironmentVariable("Path", "Machine")
+    $user = [Environment]::GetEnvironmentVariable("Path", "User")
+    $env:Path = ($machine, $user | Where-Object { $_ }) -join ";"
+}
+
+# 1. Node.js (required for Codex ACP)
+$nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+if (-not $nodeCmd) {
+    Write-Host "[1/5] Node.js not found. Installing Node.js LTS via winget..."
+    $winget = Get-Command winget -ErrorAction SilentlyContinue
+    if (-not $winget) {
+        Write-Warning "winget is not available. Please install Node.js LTS manually from https://nodejs.org and re-run this script."
+    } else {
+        & winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements
+        Refresh-SessionPath
+        $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+    }
+}
+$nodeOk = [bool]$nodeCmd
+if ($nodeOk) {
+    Write-Host "[OK]   Node.js: $(& node --version)"
+} else {
+    Write-Warning "[MISS] Node.js is still not installed."
+}
+
+# 2. @agentclientprotocol/codex-acp (pinned verified version)
+$codexCmd = Get-Command codex-acp.cmd -ErrorAction SilentlyContinue
+if (-not $codexCmd) { $codexCmd = Get-Command codex-acp -ErrorAction SilentlyContinue }
+if (-not $codexCmd -and $env:APPDATA) {
+    $cand = Join-Path $env:APPDATA "npm\codex-acp.cmd"
+    if (Test-Path -LiteralPath $cand -PathType Leaf) { $codexCmd = Get-Item -LiteralPath $cand }
+}
+if (-not $codexCmd -and $nodeOk) {
+    Write-Host "[2/5] Installing @agentclientprotocol/codex-acp@$CodexAcpVersion ..."
+    $npmCmd = Get-Command npm.cmd -ErrorAction SilentlyContinue
+    if (-not $npmCmd) { $npmCmd = Get-Command npm -ErrorAction SilentlyContinue }
+    if ($npmCmd) {
+        & $npmCmd.Source install -g "@agentclientprotocol/codex-acp@$CodexAcpVersion"
+        Refresh-SessionPath
+        $codexCmd = Get-Command codex-acp.cmd -ErrorAction SilentlyContinue
+        if (-not $codexCmd -and $env:APPDATA) {
+            $cand = Join-Path $env:APPDATA "npm\codex-acp.cmd"
+            if (Test-Path -LiteralPath $cand -PathType Leaf) { $codexCmd = Get-Item -LiteralPath $cand }
+        }
+    }
+}
+$codexOk = [bool]$codexCmd
+if ($codexOk) {
+    Write-Host "[OK]   codex-acp ready (sign in to your Codex account if prompted on first build)."
+} else {
+    Write-Warning "[MISS] codex-acp not installed. Run: npm install -g @agentclientprotocol/codex-acp@$CodexAcpVersion"
+}
+
+# 3. SolidWorks (primary CAD engine - must already be installed & licensed)
+$swFound = $null
+foreach ($envName in @("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)")) {
+    $base = [Environment]::GetEnvironmentVariable($envName)
+    if (-not $base) { continue }
+    $hit = Get-ChildItem -Path $base -Filter "SLDWORKS.exe" -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($hit) { $swFound = $hit.FullName; break }
+}
+if ($swFound) {
+    Write-Host "[OK]   SolidWorks found: $swFound"
+} else {
+    Write-Warning "[NOTE] SolidWorks was not auto-detected in Program Files."
+}
+
+# 4. SolidCraft CLI (backup CAD engine)
+$scFound = $null
+if ($env:SOLIDCRAFT_CLI -and (Test-Path -LiteralPath $env:SOLIDCRAFT_CLI -PathType Leaf)) {
+    $scFound = $env:SOLIDCRAFT_CLI
+} else {
+    $scCmd = Get-Command solidcraft-cli -ErrorAction SilentlyContinue
+    if ($scCmd) { $scFound = $scCmd.Source }
+    elseif (Test-Path -LiteralPath "C:\Program Files\SolidCraft\solidcraft-cli.exe" -PathType Leaf) {
+        $scFound = "C:\Program Files\SolidCraft\solidcraft-cli.exe"
+    }
+}
+if ($scFound) {
+    Write-Host "[OK]   SolidCraft CLI (backup) found: $scFound"
+} else {
+    Write-Warning "[NOTE] SolidCraft CLI (backup) not installed. Install SolidCraft later if backup engine is needed."
+}
+
+# 5. .env file + Desktop shortcut
+$envOk = Test-Path -LiteralPath (Join-Path $here ".env") -PathType Leaf
+if ($envOk) {
+    Write-Host "[OK]   .env file found."
+} else {
+    Write-Warning "[MISS] Copy your team .env file separately into: $here\.env"
+}
+
+if (-not $SkipShortcut) {
+    $scScript = Join-Path $here "Create-Desktop-Shortcut.ps1"
+    if (Test-Path -LiteralPath $scScript -PathType Leaf) {
+        & $scScript
+    }
+}
+
+Write-Host ""
+if ($nodeOk -and $codexOk -and $envOk) {
+    Write-Host "Setup complete! Double-click 'CAD Studio' on your Desktop to launch."
+} else {
+    Write-Host "Setup finished with items noted above. Fix any [MISS] lines, then launch 'CAD Studio'."
+}
+Write-Host ""
+'@
+Set-Content -LiteralPath (Join-Path $outDir "Setup-Designer-PC.ps1") -Value $setupScript -Encoding UTF8
+
 Write-Host ""
 Write-Host "==> Build complete: $outDir"
 Write-Host "Distribute the whole '$name' folder (onedir)."

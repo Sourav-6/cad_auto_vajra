@@ -39,8 +39,9 @@ powershell -ExecutionPolicy Bypass -File .\build-cad-studio.ps1
 What it creates:
 - `dist\CadStudio\CadStudio.exe` (standalone app with custom CAD Studio icon — designers do **not** need Python!)
 - `dist\CadStudio\cad-studio.ico` (custom multi-size Violet Velvet & Python Green icon)
+- `dist\CadStudio\Setup-Designer-PC.ps1` (1-click setup: installs **Node.js LTS + `codex-acp@2.13.0`** if missing, checks SolidWorks / SolidCraft backup / `.env`, creates the Desktop shortcut)
 - `dist\CadStudio\Start-CadStudio.ps1` (smart launcher: detects if already running, opens Chrome/Edge `--app` window, warns if `.env` is missing)
-- `dist\CadStudio\Create-Desktop-Shortcut.ps1` (1-click helper to place the **CAD Studio** icon on each designer's Desktop)
+- `dist\CadStudio\Create-Desktop-Shortcut.ps1` (creates the **CAD Studio** icon on each designer's Desktop)
 - `dist\CadStudio\.env.example` (blank config template — **no real secrets**)
 
 Zip the `dist\CadStudio` folder (for example, `CadStudio-v1.0.0-internal.zip`) and put it on your **private company shared drive** or a **private GitHub Release**.
@@ -60,14 +61,16 @@ Zip the `dist\CadStudio` folder (for example, `CadStudio-v1.0.0-internal.zip`) a
      - `APPWRITE_DATABASE_ID`
      - `API_KEY` / `API_BASE_URL` / `API_MODEL` (if using the API engine)
      - Optional: `CAD_BACKEND=solidworks` (makes SolidWorks the default kernel)
-3. **CAD software on the PC:**
-   - **SolidWorks** (primary): already installed and licensed on the designer's PC.
-   - **SolidCraft CLI** (backup): install SolidCraft so `solidcraft-cli` is available on `PATH` (or at `C:\Program Files\SolidCraft\solidcraft-cli.exe`).
-4. **Create the Desktop shortcut (one time):**
+3. **Run the 1-click PC setup script (one time):**
    ```powershell
-   powershell -ExecutionPolicy Bypass -File C:\CadStudio\Create-Desktop-Shortcut.ps1
+   powershell -ExecutionPolicy Bypass -File C:\CadStudio\Setup-Designer-PC.ps1
    ```
-   From now on, the designer just **double-clicks the `CAD Studio` icon on their Desktop** (it opens in a clean app window; double-clicking again while open just brings the window back).
+   This automatically checks/installs **Node.js LTS** and **`@agentclientprotocol/codex-acp@2.13.0`** (for the **Codex ACP** engine), checks **SolidWorks**, **SolidCraft CLI (backup)**, and `.env`, and creates the **`CAD Studio`** icon on the Desktop.
+   - Designers use their existing **Codex account** signed in on their PC (note: on the very first Codex ACP run, make sure they are signed in to Codex if prompted).
+   - **SolidWorks** (primary): must already be installed & licensed on the PC.
+   - **SolidCraft CLI** (backup): install SolidCraft separately if they want the backup engine (`solidcraft-cli` on `PATH` or `C:\Program Files\SolidCraft\solidcraft-cli.exe`).
+4. **Launch & Sign Up:**
+   Double-click **`CAD Studio`** on the Desktop (opens in a clean app window; double-clicking again while open just brings the window back).
 5. The designer clicks **Sign Up** to create their own account.
    - You (as **Admin**) can see all 8 designers' sessions, token usage, and work records at **`http://127.0.0.1:8080/admin`**.
 6. Quick health check in browser (optional):
