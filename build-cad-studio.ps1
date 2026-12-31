@@ -1,4 +1,4 @@
-# Build SolidFlow CAD Studio as a standalone local Windows app (PyInstaller onedir).
+﻿# Build SolidFlow CAD Studio as a standalone local Windows app (PyInstaller onedir).
 # Run from repo root:
 #   powershell -ExecutionPolicy Bypass -File .\build-cad-studio.ps1
 param(
@@ -50,6 +50,7 @@ if (-not $SkipInstall) {
 # Sanity check
 & $Python -c "import PyInstaller, fitz; print('PyInstaller+PyMuPDF OK')" | Write-Host
 
+$iconPath = Join-Path $root "frontend\assets\cad-studio.ico"
 Write-Host "==> Building $name (onedir)"
 $pyiArgs = @(
     "-m", "PyInstaller",
@@ -59,6 +60,7 @@ $pyiArgs = @(
     "--name", $name,
     "--onedir",
     "--console",                 # keep console for logs / Ctrl+C
+    "--icon", $iconPath,
     "--paths", (Join-Path $root 'frontend'),
     "--paths", (Join-Path $root 'scripts'),
     "--paths", (Join-Path $root 'scripts\bridges'),
@@ -103,38 +105,81 @@ $pyiArgs = @(
 & $Python @pyiArgs
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed ($LASTEXITCODE)" }
 
-# Ship a config template next to the EXE
+# Ship config template and custom icon next to the EXE
 $outDir = Join-Path $dist $name
 Copy-Item -LiteralPath (Join-Path $root ".env.example") -Destination (Join-Path $outDir ".env.example") -Force
+if (Test-Path -LiteralPath $iconPath -PathType Leaf) {
+    Copy-Item -LiteralPath $iconPath -Destination (Join-Path $outDir "cad-studio.ico") -Force
+}
 
-# Convenience launcher (sets local defaults, warns if .env missing, auto-opens browser)
+# Smart launcher: detects if already running, opens Chrome/Edge --app window, warns on missing .env
 $launcher = @'
 $ErrorActionPreference = "Stop"
 $here = $PSScriptRoot
 $env:CAD_STUDIO_HOST = if ($env:CAD_STUDIO_HOST) { $env:CAD_STUDIO_HOST } else { "127.0.0.1" }
 $env:CAD_STUDIO_PORT = if ($env:CAD_STUDIO_PORT) { $env:CAD_STUDIO_PORT } else { "8080" }
+$url = "http://$($env:CAD_STUDIO_HOST):$($env:CAD_STUDIO_PORT)"
+$healthUrl = "$url/healthz"
+
+function Open-CadStudioWindow([string]$OpenUrl) {
+    $candidates = @(
+        (Join-Path $env:ProgramFiles "Google\Chrome\Application\chrome.exe"),
+        (Join-Path ${env:ProgramFiles(x86)} "Google\Chrome\Application\chrome.exe"),
+        (Join-Path $env:LocalAppData "Google\Chrome\Application\chrome.exe"),
+        (Join-Path ${env:ProgramFiles(x86)} "Microsoft\Edge\Application\msedge.exe"),
+        (Join-Path $env:ProgramFiles "Microsoft\Edge\Application\msedge.exe")
+    )
+    foreach ($browser in $candidates) {
+        if ($browser -and (Test-Path -LiteralPath $browser -PathType Leaf)) {
+            Start-Process -FilePath $browser -ArgumentList "--app=$OpenUrl"
+            return
+        }
+    }
+    Start-Process $OpenUrl
+}
+
+function Test-CadStudioAlive([string]$CheckUrl) {
+    try {
+        $r = Invoke-WebRequest -Uri $CheckUrl -UseBasicParsing -TimeoutSec 2
+        return ($r.StatusCode -eq 200)
+    } catch {
+        return $false
+    }
+}
+
+try { $Host.UI.RawUI.WindowTitle = "CAD Studio — Close this window to stop" } catch {}
 Set-Location $here
+
+# If CAD Studio is already running, just open the app window and exit cleanly.
+if (Test-CadStudioAlive $healthUrl) {
+    Open-CadStudioWindow $url
+    exit 0
+}
+
 if (-not (Test-Path -LiteralPath (Join-Path $here ".env") -PathType Leaf)) {
     Write-Warning "No .env file found in $here. Copy .env from IT (or rename .env.example to .env) before signing in."
 }
-$url = "http://$($env:CAD_STUDIO_HOST):$($env:CAD_STUDIO_PORT)"
-$healthUrl = "$url/healthz"
-$browserJob = Start-Job -ArgumentList $url, $healthUrl -ScriptBlock {
-    param($OpenUrl, $CheckUrl)
+
+$openFnDef = ${function:Open-CadStudioWindow}.ToString()
+$browserJob = Start-Job -ArgumentList $url, $healthUrl, $openFnDef -ScriptBlock {
+    param($OpenUrl, $CheckUrl, $FnBody)
+    Set-Item -Path Function:Open-CadStudioWindow -Value $FnBody
     $deadline = (Get-Date).AddSeconds(30)
     while ((Get-Date) -lt $deadline) {
         try {
-            Invoke-WebRequest -Uri $CheckUrl -UseBasicParsing -TimeoutSec 2 | Out-Null
-            Start-Process $OpenUrl
-            return
-        } catch {
-            Start-Sleep -Milliseconds 300
-        }
+            $r = Invoke-WebRequest -Uri $CheckUrl -UseBasicParsing -TimeoutSec 2
+            if ($r.StatusCode -eq 200) {
+                Open-CadStudioWindow $OpenUrl
+                return
+            }
+        } catch {}
+        Start-Sleep -Milliseconds 300
     }
 }
+
 try {
     Write-Host "Starting CAD Studio at $url"
-    Write-Host "Keep this window open while using CAD Studio. Press Ctrl+C to stop."
+    Write-Host "Keep this window open (minimized is fine) while using CAD Studio. Close it or press Ctrl+C to stop."
     & (Join-Path $here "CadStudio.exe")
 } finally {
     Stop-Job -Job $browserJob -ErrorAction SilentlyContinue
@@ -142,6 +187,34 @@ try {
 }
 '@
 Set-Content -LiteralPath (Join-Path $outDir "Start-CadStudio.ps1") -Value $launcher -Encoding UTF8
+
+# One-click helper to create the "CAD Studio" Desktop shortcut with the custom icon
+$shortcutScript = @'
+$ErrorActionPreference = "Stop"
+$here = $PSScriptRoot
+$launcher = Join-Path $here "Start-CadStudio.ps1"
+$icon = Join-Path $here "cad-studio.ico"
+if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
+    throw "Start-CadStudio.ps1 not found in $here"
+}
+$desktop = [Environment]::GetFolderPath("Desktop")
+$lnkPath = Join-Path $desktop "CAD Studio.lnk"
+$shell = New-Object -ComObject WScript.Shell
+$shortcut = $shell.CreateShortcut($lnkPath)
+$shortcut.TargetPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+$shortcut.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Minimized -File `"$launcher`""
+$shortcut.WorkingDirectory = $here
+$shortcut.Description = "Launch SolidFlow CAD Studio"
+if (Test-Path -LiteralPath $icon -PathType Leaf) {
+    $shortcut.IconLocation = "$icon,0"
+} else {
+    $shortcut.IconLocation = "$(Join-Path $here 'CadStudio.exe'),0"
+}
+$shortcut.Save()
+Write-Host "Desktop shortcut created: $lnkPath"
+Write-Host "Designers can now double-click 'CAD Studio' on the Desktop anytime."
+'@
+Set-Content -LiteralPath (Join-Path $outDir "Create-Desktop-Shortcut.ps1") -Value $shortcutScript -Encoding UTF8
 
 Write-Host ""
 Write-Host "==> Build complete: $outDir"

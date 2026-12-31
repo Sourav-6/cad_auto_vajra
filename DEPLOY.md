@@ -37,13 +37,15 @@ powershell -ExecutionPolicy Bypass -File .\build-cad-studio.ps1
 ```
 
 What it creates:
-- `dist\CadStudio\CadStudio.exe` (the standalone app — designers do **not** need Python installed!)
-- `dist\CadStudio\Start-CadStudio.ps1` (double-click / PowerShell launcher)
+- `dist\CadStudio\CadStudio.exe` (standalone app with custom CAD Studio icon — designers do **not** need Python!)
+- `dist\CadStudio\cad-studio.ico` (custom multi-size Violet Velvet & Python Green icon)
+- `dist\CadStudio\Start-CadStudio.ps1` (smart launcher: detects if already running, opens Chrome/Edge `--app` window, warns if `.env` is missing)
+- `dist\CadStudio\Create-Desktop-Shortcut.ps1` (1-click helper to place the **CAD Studio** icon on each designer's Desktop)
 - `dist\CadStudio\.env.example` (blank config template — **no real secrets**)
 
 Zip the `dist\CadStudio` folder (for example, `CadStudio-v1.0.0-internal.zip`) and put it on your **private company shared drive** or a **private GitHub Release**.
 
-*(First time building on a PC that doesn't have `pyinstaller` / `pywin32` yet? The script installs them automatically from `requirements-win.txt`.)*
+> **Tip (smaller ZIP for 8 PCs):** Build from a clean Python virtual environment containing only `requirements-win.txt` (pass `-SkipInstall -Python <venv>\Scripts\python.exe`) so PyInstaller does not pull in unrelated global libraries like `torch` or `pandas`.
 
 ---
 
@@ -61,14 +63,14 @@ Zip the `dist\CadStudio` folder (for example, `CadStudio-v1.0.0-internal.zip`) a
 3. **CAD software on the PC:**
    - **SolidWorks** (primary): already installed and licensed on the designer's PC.
    - **SolidCraft CLI** (backup): install SolidCraft so `solidcraft-cli` is available on `PATH` (or at `C:\Program Files\SolidCraft\solidcraft-cli.exe`).
-4. **Start CAD Studio:**
+4. **Create the Desktop shortcut (one time):**
    ```powershell
-   powershell -ExecutionPolicy Bypass -File C:\CadStudio\Start-CadStudio.ps1
+   powershell -ExecutionPolicy Bypass -File C:\CadStudio\Create-Desktop-Shortcut.ps1
    ```
-5. Open **`http://127.0.0.1:8080`** in the browser.
-6. The designer clicks **Sign Up** to create their own account.
+   From now on, the designer just **double-clicks the `CAD Studio` icon on their Desktop** (it opens in a clean app window; double-clicking again while open just brings the window back).
+5. The designer clicks **Sign Up** to create their own account.
    - You (as **Admin**) can see all 8 designers' sessions, token usage, and work records at **`http://127.0.0.1:8080/admin`**.
-7. Quick health check in browser (optional):
+6. Quick health check in browser (optional):
    - `http://127.0.0.1:8080/healthz` → `{"ok": true, "status": "alive"}`
    - `http://127.0.0.1:8080/readyz` → `"status": "ready"` when storage, Appwrite config, and `solidcraft-cli` are all detected.
 
