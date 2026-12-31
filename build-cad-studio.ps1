@@ -107,16 +107,39 @@ if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed ($LASTEXITCODE)" }
 $outDir = Join-Path $dist $name
 Copy-Item -LiteralPath (Join-Path $root ".env.example") -Destination (Join-Path $outDir ".env.example") -Force
 
-# Convenience launcher (sets local defaults; user sets API_KEY in this window or .env)
+# Convenience launcher (sets local defaults, warns if .env missing, auto-opens browser)
 $launcher = @'
 $ErrorActionPreference = "Stop"
 $here = $PSScriptRoot
 $env:CAD_STUDIO_HOST = if ($env:CAD_STUDIO_HOST) { $env:CAD_STUDIO_HOST } else { "127.0.0.1" }
 $env:CAD_STUDIO_PORT = if ($env:CAD_STUDIO_PORT) { $env:CAD_STUDIO_PORT } else { "8080" }
 Set-Location $here
-Write-Host "Starting CAD Studio at http://$($env:CAD_STUDIO_HOST):$($env:CAD_STUDIO_PORT)"
-Write-Host "Set API_KEY/API_BASE_URL/API_MODEL in this window before launch if needed."
-& (Join-Path $here "CadStudio.exe")
+if (-not (Test-Path -LiteralPath (Join-Path $here ".env") -PathType Leaf)) {
+    Write-Warning "No .env file found in $here. Copy .env from IT (or rename .env.example to .env) before signing in."
+}
+$url = "http://$($env:CAD_STUDIO_HOST):$($env:CAD_STUDIO_PORT)"
+$healthUrl = "$url/healthz"
+$browserJob = Start-Job -ArgumentList $url, $healthUrl -ScriptBlock {
+    param($OpenUrl, $CheckUrl)
+    $deadline = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $deadline) {
+        try {
+            Invoke-WebRequest -Uri $CheckUrl -UseBasicParsing -TimeoutSec 2 | Out-Null
+            Start-Process $OpenUrl
+            return
+        } catch {
+            Start-Sleep -Milliseconds 300
+        }
+    }
+}
+try {
+    Write-Host "Starting CAD Studio at $url"
+    Write-Host "Keep this window open while using CAD Studio. Press Ctrl+C to stop."
+    & (Join-Path $here "CadStudio.exe")
+} finally {
+    Stop-Job -Job $browserJob -ErrorAction SilentlyContinue
+    Remove-Job -Job $browserJob -Force -ErrorAction SilentlyContinue
+}
 '@
 Set-Content -LiteralPath (Join-Path $outDir "Start-CadStudio.ps1") -Value $launcher -Encoding UTF8
 
