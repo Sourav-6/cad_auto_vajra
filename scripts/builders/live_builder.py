@@ -11,6 +11,7 @@ Usage:
 """
 
 import os
+import shutil
 import sys
 import re
 import json
@@ -35,9 +36,15 @@ def get_solidcraft_args(host='127.0.0.1', port=27878):
     """
     Finds SolidCraft CLI and reads the live control token from LocalAppData.
     """
-    cli_path = r'C:\Program Files\SolidCraft\solidcraft-cli.exe'
-    if not os.path.exists(cli_path):
-        cli_path = 'solidcraft-cli'
+    override = (os.environ.get('SOLIDCRAFT_CLI') or '').strip()
+    if override:
+        cli_path = override
+    else:
+        cli_path = shutil.which('solidcraft-cli') or (
+            r'C:\Program Files\SolidCraft\solidcraft-cli.exe'
+            if os.name == 'nt' and os.path.exists(r'C:\Program Files\SolidCraft\solidcraft-cli.exe')
+            else 'solidcraft-cli'
+        )
 
     token = None
     local_app_data = os.environ.get('LOCALAPPDATA', '')

@@ -41,9 +41,10 @@ foreach ($p in @($dist, $build, $spec, (Join-Path $root "$name.spec"))) {
 if ($CleanOnly) { Write-Host "Clean complete."; exit 0 }
 
 if (-not $SkipInstall) {
-    Write-Host "==> Installing build/runtime deps"
+    Write-Host "==> Installing build/runtime deps from requirements-win.txt"
     & $Python -m pip install --upgrade pip
-    & $Python -m pip install --upgrade pyinstaller pymupdf pywin32
+    & $Python -m pip install -r (Join-Path $root "requirements-win.txt")
+    if ($LASTEXITCODE -ne 0) { throw "Dependency install failed ($LASTEXITCODE)" }
 }
 
 # Sanity check
@@ -78,6 +79,7 @@ $pyiArgs = @(
     "--collect-submodules", "studio",
     "--hidden-import", "pdf_cad",
     "--hidden-import", "cad_synthesizer",
+    "--hidden-import", "blueprint_analyzer",
     "--hidden-import", "codex_acp_bridge",
     "--hidden-import", "api_agent_bridge",
     "--hidden-import", "studio.admin_api",

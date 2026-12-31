@@ -19,7 +19,7 @@ python frontend/server.py
 ```
 
 Open the local URL printed by the launcher, upload a PDF, select it, and click **Convert selected PDF with AI**. SolidCraft CLI must be installed (`C:\Program Files\SolidCraft\solidcraft-cli.exe` or on `PATH`). The API key is read only by the server process; do not put it in the browser or commit it to this folder.
-PDF validation uses PyMuPDF (`pip install pymupdf`) or Poppler's `pdfinfo` on `PATH`.
+PDF validation uses PyMuPDF or Poppler's `pdfinfo` on `PATH`. Install the Python runtime dependencies (NumPy, OpenCV, PyMuPDF, Pillow) with `python -m pip install -r requirements.txt`.
 
 The job states are `analyzing`, `building`, `completed`, `review_required`, `unsupported`, and `failed`. Downloads appear only after SolidCraft writes a native file, a STEP file, and a validation report for one closed solid. When three overall dimensions are available, the converter checks the model bounding box against them within 1% or 0.5 mm. `review_required` includes drawings with ambiguity, assumptions, missing overall dimensions, or a size mismatch. Always compare detailed features with the labeled views before using the model for fit or manufacturing. A valid solid is not proof of full dimensional conformity.
 

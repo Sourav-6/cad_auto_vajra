@@ -102,7 +102,7 @@ def _backend_health_snapshot() -> dict[str, Any]:
         'solidcraft': {
             'connected': bool(sc_live),
             'status': 'ONLINE' if sc_live else 'HEADLESS READY',
-            'cli_found': bool(shutil.which('solidcraft-cli') or Path(r'C:\Program Files\SolidCraft\solidcraft-cli.exe').is_file()),
+            'cli_found': bool(config.find_solidcraft_cli()),
         },
         'solidworks': {
             'available': bool(sw_status.get('available')),

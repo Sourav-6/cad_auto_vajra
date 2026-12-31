@@ -262,18 +262,23 @@ def require_admin(handler: Any) -> dict[str, Any]:
     return user
 
 
-def can_access_job(user: dict[str, Any] | None, job_id: str) -> bool:
+def check_job_access(user: dict[str, Any] | None, job_id: str) -> str:
+    """Return 'ok', 'forbidden', or 'unavailable' (when Appwrite DB cannot be reached)."""
     if not user:
-        return False
+        return 'forbidden'
     if user.get('role') == 'admin':
-        return True
+        return 'ok'
     try:
         ws = appwrite_db.get_working_session(str(job_id or '').strip())
     except appwrite.AppwriteError:
-        return False
+        return 'unavailable'
     if not ws or ws.get('is_deleted'):
-        return False
-    return ws.get('user_id') == user.get('id')
+        return 'forbidden'
+    return 'ok' if ws.get('user_id') == user.get('id') else 'forbidden'
+
+
+def can_access_job(user: dict[str, Any] | None, job_id: str) -> bool:
+    return check_job_access(user, job_id) == 'ok'
 
 
 def auth_status_payload(handler: Any) -> dict[str, Any]:
