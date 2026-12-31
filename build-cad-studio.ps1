@@ -1,4 +1,4 @@
-﻿# Build SolidFlow CAD Studio as a standalone local Windows app (PyInstaller onedir).
+# Build SolidFlow CAD Studio as a standalone local Windows app (PyInstaller onedir).
 # Run from repo root:
 #   powershell -ExecutionPolicy Bypass -File .\build-cad-studio.ps1
 param(
@@ -147,7 +147,7 @@ function Test-CadStudioAlive([string]$CheckUrl) {
     }
 }
 
-try { $Host.UI.RawUI.WindowTitle = "CAD Studio — Close this window to stop" } catch {}
+try { $Host.UI.RawUI.WindowTitle = "CAD Studio - Close this window to stop" } catch {}
 Set-Location $here
 
 # If CAD Studio is already running, just open the app window and exit cleanly.
