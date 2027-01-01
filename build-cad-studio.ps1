@@ -260,6 +260,8 @@ $browserJob = Start-Job -ArgumentList $url, $healthUrl, $openFnDef -ScriptBlock 
 try {
     Write-Host "Starting CAD Studio at $url"
     Write-Host "Keep this window open (minimized is fine) while using CAD Studio. Close it or press Ctrl+C to stop."
+    # The launcher opens the browser (Chrome/Edge --app) after /healthz is ready.
+    $env:CAD_STUDIO_NO_BROWSER = "1"
     & (Join-Path $here "CadStudio.exe")
 } finally {
     Stop-Job -Job $browserJob -ErrorAction SilentlyContinue

@@ -1174,6 +1174,28 @@ class CADStudioHandler(SimpleHTTPRequestHandler):
         self.wfile.write(content)
 
 
+def _open_browser_when_ready(url, health_url, timeout_s=30):
+    """Open the web UI once the local server is responding (best-effort)."""
+    import threading
+    import time
+    import urllib.request
+    import webbrowser
+
+    def _worker():
+        deadline = time.time() + timeout_s
+        while time.time() < deadline:
+            try:
+                with urllib.request.urlopen(health_url, timeout=2) as resp:
+                    if 200 <= resp.status < 300:
+                        webbrowser.open(url)
+                        return
+            except Exception:
+                pass
+            time.sleep(0.3)
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
 def main():
     auth.bootstrap_env_admin()
     raw_port = os.environ.get('CAD_STUDIO_PORT', '').strip()
@@ -1183,16 +1205,22 @@ def main():
         port = 8080
     if not (1 <= port <= 65535):
         port = 8080
-    server_address = (os.environ.get('CAD_STUDIO_HOST', '127.0.0.1'), port)
+    host = os.environ.get('CAD_STUDIO_HOST', '127.0.0.1')
+    server_address = (host, port)
     httpd = ThreadedHTTPServer(server_address, CADStudioHandler)
+    display_host = 'localhost' if host in ('127.0.0.1', '0.0.0.0', '::', 'localhost') else host
+    url = f"http://{display_host}:{port}"
     print("\n=======================================================")
     print(" SOLIDFLOW CAD STUDIO - WITH CHATGPT PRO BRIDGE")
-    print(f" Web Studio:    http://localhost:{port}")
+    print(f" Web Studio:    {url}")
     print(" OpenCode:      http://127.0.0.1:4096 (Active)")
     print(" SolidCraft:    127.0.0.1:27878 / Headless Engine")
     print(" ChatGPT Pro:   Desktop App / Paste & Execute Enabled")
     print(" Theme:         Minimal Off-White & Cherry Red")
     print("=======================================================\n")
+    no_browser = str(os.environ.get('CAD_STUDIO_NO_BROWSER', '')).strip().lower()
+    if no_browser not in ('1', 'true', 'yes', 'on'):
+        _open_browser_when_ready(url, f"{url}/healthz")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
