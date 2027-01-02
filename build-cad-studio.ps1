@@ -80,6 +80,7 @@ $pyiArgs = @(
     "--add-data", "$(Join-Path $root 'scripts');scripts",
     # Dynamic/optional imports
     "--collect-submodules", "studio",
+    "--collect-data", "certifi",
     "--hidden-import", "pdf_cad",
     "--hidden-import", "cad_synthesizer",
     "--hidden-import", "blueprint_analyzer",
@@ -198,6 +199,95 @@ function Invoke-SharedFolderUpdate([string]$InstallDir) {
     }
 }
 
+function ConvertTo-PemCert([byte[]]$DerBytes) {
+    $b64 = [Convert]::ToBase64String($DerBytes)
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.AppendLine("-----BEGIN CERTIFICATE-----")
+    for ($i = 0; $i -lt $b64.Length; $i += 64) {
+        $len = [Math]::Min(64, $b64.Length - $i)
+        [void]$sb.AppendLine($b64.Substring($i, $len))
+    }
+    [void]$sb.AppendLine("-----END CERTIFICATE-----")
+    return $sb.ToString()
+}
+
+function Ensure-AppwriteTlsBundle([string]$InstallDir) {
+    # Windows SChannel fetches missing intermediate/root CAs automatically, while OpenSSL
+    # inside Python does not. Warm the chain and export Windows Trusted Roots + intermediates
+    # into output\data\appwrite-ca-bundle.pem without ever disabling TLS verification.
+    $insecure = "$env:APPWRITE_TLS_INSECURE".Trim().ToLowerInvariant()
+    if ($insecure -in @("1", "true", "yes", "on")) { return }
+    if ($env:APPWRITE_CA_FILE -or $env:APPWRITE_CA_BUNDLE) { return }
+    $envPath = Join-Path $InstallDir ".env"
+    if (Read-DotEnvValue $envPath "APPWRITE_CA_FILE") { return }
+    if (Read-DotEnvValue $envPath "APPWRITE_CA_BUNDLE") { return }
+    $ep = if ($env:APPWRITE_ENDPOINT) { $env:APPWRITE_ENDPOINT.Trim() } else { Read-DotEnvValue $envPath "APPWRITE_ENDPOINT" }
+    if (-not $ep) { $ep = "https://cloud.appwrite.io/v1" }
+    try { $uri = [Uri]$ep } catch { return }
+    if ($uri.Scheme -ne "https") { return }
+    $hostName = $uri.Host
+    $port = if ($uri.Port -gt 0) { $uri.Port } else { 443 }
+
+    $chainDers = New-Object System.Collections.Generic.List[byte[]]
+    $tcp = $null
+    $ssl = $null
+    try {
+        $tcp = New-Object System.Net.Sockets.TcpClient
+        $iar = $tcp.BeginConnect($hostName, $port, $null, $null)
+        if ($iar.AsyncWaitHandle.WaitOne(5000)) {
+            $tcp.EndConnect($iar)
+            $stream = $tcp.GetStream()
+            $stream.ReadTimeout = 5000
+            $stream.WriteTimeout = 5000
+            $ssl = New-Object System.Net.Security.SslStream($stream, $false, { param($s, $c, $ch, $e) return $true })
+            $ssl.AuthenticateAsClient($hostName)
+            $leaf = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($ssl.RemoteCertificate)
+            $chain = New-Object System.Security.Cryptography.X509Certificates.X509Chain
+            $chain.ChainPolicy.RevocationMode = [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
+            $chain.ChainPolicy.UrlRetrievalTimeout = [TimeSpan]::FromSeconds(5)
+            $null = $chain.Build($leaf)
+            foreach ($el in $chain.ChainElements) { $chainDers.Add($el.Certificate.RawData) }
+        }
+    } catch {
+        return
+    } finally {
+        if ($ssl) { $ssl.Dispose() }
+        if ($tcp) { $tcp.Close() }
+    }
+
+    $seen = @{}
+    $parts = New-Object System.Collections.Generic.List[string]
+    foreach ($scope in @("LocalMachine", "CurrentUser")) {
+        $store = New-Object System.Security.Cryptography.X509Certificates.X509Store("Root", [System.Security.Cryptography.X509Certificates.StoreLocation]::$scope)
+        try {
+            $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+            foreach ($cert in $store.Certificates) {
+                if (-not $seen.ContainsKey($cert.Thumbprint)) {
+                    $seen[$cert.Thumbprint] = $true
+                    $parts.Add((ConvertTo-PemCert $cert.RawData))
+                }
+            }
+        } catch {} finally {
+            $store.Close()
+        }
+    }
+    foreach ($der in $chainDers) {
+        $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($der)
+        if (-not $seen.ContainsKey($cert.Thumbprint)) {
+            $seen[$cert.Thumbprint] = $true
+            $parts.Add((ConvertTo-PemCert $cert.RawData))
+        }
+    }
+    if ($parts.Count -eq 0) { return }
+    $bundlePath = Join-Path $InstallDir "output\data\appwrite-ca-bundle.pem"
+    try {
+        $dir = Split-Path -Parent $bundlePath
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        [System.IO.File]::WriteAllText($bundlePath, ($parts -join "`n"))
+        $env:APPWRITE_CA_FILE = $bundlePath
+    } catch {}
+}
+
 function Open-CadStudioWindow([string]$OpenUrl) {
     $candidates = @(
         (Join-Path $env:ProgramFiles "Google\Chrome\Application\chrome.exe"),
@@ -235,6 +325,9 @@ if (Test-CadStudioAlive $healthUrl) {
 
 # Check optional shared folder for updates before launching CadStudio.exe.
 Invoke-SharedFolderUpdate $here
+
+# Ensure Python/OpenSSL trusts Appwrite TLS on fresh Windows PCs or corporate proxies.
+Ensure-AppwriteTlsBundle $here
 
 if (-not (Test-Path -LiteralPath (Join-Path $here ".env") -PathType Leaf)) {
     Write-Warning "No .env file found in $here. Copy .env from IT (or rename .env.example to .env) before signing in."

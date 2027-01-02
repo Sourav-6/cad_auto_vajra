@@ -108,6 +108,15 @@ def ssl_context() -> ssl.SSLContext:
         ctx.verify_mode = ssl.CERT_NONE
         return ctx
     ctx = ssl.create_default_context()
+    # Also trust Mozilla's certifi CA bundle (bundled into CadStudio.exe) so fresh
+    # Windows PCs that have not run automatic root updates still verify Appwrite TLS.
+    try:
+        import certifi
+        c_path = certifi.where()
+        if c_path and os.path.isfile(c_path):
+            ctx.load_verify_locations(cafile=c_path)
+    except Exception:
+        pass
     bundle = ca_bundle()
     if bundle:
         try:
