@@ -1,6 +1,4 @@
-# Automatic safety checker (CI) for SolidFlow CAD Studio.
-# Every time you push to main or open a Pull Request, GitHub automatically
-# checks Python syntax, JavaScript syntax, and runs all unit tests.
+
 name: CI Checks
 
 on:
