@@ -1197,7 +1197,10 @@ def _open_browser_when_ready(url, health_url, timeout_s=30):
 
 
 def main():
-    auth.bootstrap_env_admin()
+    try:
+        auth.bootstrap_env_admin()
+    except Exception as exc:
+        print(f"[WARN] Admin bootstrap skipped: {exc}", flush=True)
     raw_port = os.environ.get('CAD_STUDIO_PORT', '').strip()
     try:
         port = int(raw_port) if raw_port else 8080
@@ -1217,7 +1220,7 @@ def main():
     print(" SolidCraft:    127.0.0.1:27878 / Headless Engine")
     print(" ChatGPT Pro:   Desktop App / Paste & Execute Enabled")
     print(" Theme:         Minimal Off-White & Cherry Red")
-    print("=======================================================\n")
+    print("=======================================================\n", flush=True)
     no_browser = str(os.environ.get('CAD_STUDIO_NO_BROWSER', '')).strip().lower()
     if no_browser not in ('1', 'true', 'yes', 'on'):
         _open_browser_when_ready(url, f"{url}/healthz")

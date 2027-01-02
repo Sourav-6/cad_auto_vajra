@@ -298,11 +298,17 @@ function Open-CadStudioWindow([string]$OpenUrl) {
     )
     foreach ($browser in $candidates) {
         if ($browser -and (Test-Path -LiteralPath $browser -PathType Leaf)) {
-            Start-Process -FilePath $browser -ArgumentList "--app=$OpenUrl"
-            return
+            try {
+                Start-Process -FilePath $browser -ArgumentList "--app=$OpenUrl"
+                return
+            } catch {}
         }
     }
-    Start-Process $OpenUrl
+    try {
+        Start-Process $OpenUrl
+    } catch {
+        Write-Warning "Could not auto-open browser. Open manually: $OpenUrl"
+    }
 }
 
 function Test-CadStudioAlive([string]$CheckUrl) {
@@ -333,32 +339,51 @@ if (-not (Test-Path -LiteralPath (Join-Path $here ".env") -PathType Leaf)) {
     Write-Warning "No .env file found in $here. Copy .env from IT (or rename .env.example to .env) before signing in."
 }
 
-$openFnDef = ${function:Open-CadStudioWindow}.ToString()
-$browserJob = Start-Job -ArgumentList $url, $healthUrl, $openFnDef -ScriptBlock {
-    param($OpenUrl, $CheckUrl, $FnBody)
-    Set-Item -Path Function:Open-CadStudioWindow -Value $FnBody
-    $deadline = (Get-Date).AddSeconds(30)
-    while ((Get-Date) -lt $deadline) {
-        try {
-            $r = Invoke-WebRequest -Uri $CheckUrl -UseBasicParsing -TimeoutSec 2
-            if ($r.StatusCode -eq 200) {
-                Open-CadStudioWindow $OpenUrl
-                return
-            }
-        } catch {}
-        Start-Sleep -Milliseconds 300
-    }
+$exePath = Join-Path $here "CadStudio.exe"
+if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
+    Write-Warning "CadStudio.exe not found in $here."
+    Read-Host "Press Enter to close"
+    exit 1
 }
 
+Write-Host "Starting CAD Studio at $url"
+Write-Host "Keep this window open (minimized is fine) while using CAD Studio. Close it or press Ctrl+C to stop."
+# Stream Python logs immediately and let this main process open the browser once ready
+# (avoids Start-Job silent failures on Windows Terminal / Desktop shortcuts).
+$env:PYTHONUNBUFFERED = "1"
+$env:CAD_STUDIO_NO_BROWSER = "1"
+
+$proc = $null
 try {
-    Write-Host "Starting CAD Studio at $url"
-    Write-Host "Keep this window open (minimized is fine) while using CAD Studio. Close it or press Ctrl+C to stop."
-    # The launcher opens the browser (Chrome/Edge --app) after /healthz is ready.
-    $env:CAD_STUDIO_NO_BROWSER = "1"
-    & (Join-Path $here "CadStudio.exe")
+    $proc = Start-Process -FilePath $exePath -WorkingDirectory $here -NoNewWindow -PassThru
+    $deadline = (Get-Date).AddSeconds(45)
+    $ready = $false
+    while ((Get-Date) -lt $deadline) {
+        if ($proc.HasExited) {
+            Write-Host ""
+            Write-Warning "CAD Studio exited early (exit code $($proc.ExitCode)). See messages above."
+            Read-Host "Press Enter to close"
+            exit $proc.ExitCode
+        }
+        if (Test-CadStudioAlive $healthUrl) {
+            $ready = $true
+            break
+        }
+        Start-Sleep -Milliseconds 300
+    }
+    if ($ready) {
+        Write-Host "[OK]   CAD Studio is ready! Opening window..."
+        Open-CadStudioWindow $url
+        Write-Host "[INFO] If no window opened automatically, open this link in your browser: $url"
+    } else {
+        Write-Warning "CAD Studio is taking longer than expected to respond at $healthUrl."
+        Write-Host "[INFO] Try opening $url in your browser once you see the startup banner above."
+    }
+    Wait-Process -Id $proc.Id -ErrorAction SilentlyContinue
 } finally {
-    Stop-Job -Job $browserJob -ErrorAction SilentlyContinue
-    Remove-Job -Job $browserJob -Force -ErrorAction SilentlyContinue
+    if ($proc -and -not $proc.HasExited) {
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+    }
 }
 '@
 Set-Content -LiteralPath (Join-Path $outDir "Start-CadStudio.ps1") -Value $launcher -Encoding UTF8
