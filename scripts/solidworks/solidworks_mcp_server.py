@@ -70,7 +70,7 @@ _DOCUMENT_TOOLS = {
 
 _SKILL = """# SolidWorks modeling (SolidFlow adapter)
 
-You are driving SolidWorks 2026 through the SolidWorks kernel.  SolidCraft
+You are driving SolidWorks through the SolidWorks kernel.  SolidCraft
 remains the default kernel; use this backend only when it was selected.
 
 Units and coordinates

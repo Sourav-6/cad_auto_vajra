@@ -28,6 +28,7 @@ import ast
 import math
 import os
 import queue
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -585,32 +586,85 @@ class SolidWorksSession:
     def document(self) -> Optional["SolidWorksDocument"]:
         return self._doc
 
+    @staticmethod
+    def _candidate_progids() -> List[str]:
+        """Return ordered SolidWorks COM ProgIDs (2027/35, 2026/34, 2025/33, 2024/32, ...)."""
+        by_year = (
+            ("2027", "SldWorks.Application.35"),
+            ("2026", "SldWorks.Application.34"),
+            ("2025", "SldWorks.Application.33"),
+            ("2024", "SldWorks.Application.32"),
+            ("2023", "SldWorks.Application.31"),
+        )
+        explicit_progid = (os.environ.get("SOLIDWORKS_PROGID") or "").strip()
+        if explicit_progid:
+            return [explicit_progid]
+        explicit_ver = (os.environ.get("SOLIDWORKS_VERSION") or "").strip()
+        if explicit_ver:
+            for year, progid in by_year:
+                if explicit_ver == year or explicit_ver == progid.rsplit(".", 1)[-1]:
+                    return [progid, "SldWorks.Application"]
+        return ["SldWorks.Application"] + [progid for _, progid in by_year]
+
+    @staticmethod
+    def _find_assembly_templates(program_data: Optional[str] = None) -> List[str]:
+        """Discover installed SolidWorks assembly templates sorted newest year first."""
+        base = Path(program_data or os.environ.get("ProgramData") or r"C:\ProgramData") / "SOLIDWORKS"
+        found: List[Tuple[int, str]] = []
+        if base.is_dir():
+            try:
+                subdirs = list(base.glob("SOLIDWORKS *"))
+            except OSError:
+                subdirs = []
+            for sub in subdirs:
+                tdir = sub / "templates"
+                if not tdir.is_dir():
+                    continue
+                m = re.search(r"(20\d{2})", sub.name)
+                year = int(m.group(1)) if m else 0
+                for name in ("Assembly.asmdot", "asm.asmdot"):
+                    cand = tdir / name
+                    if cand.is_file():
+                        found.append((year, str(cand)))
+        found.sort(key=lambda item: (item[0], item[1].lower()), reverse=True)
+        return [p for _, p in found]
+
     def connect(self) -> "SolidWorksSession":
-        """Attach to a running SolidWorks, or start one through COM."""
+        """Attach to a running SolidWorks (2026/2027/etc.), or start one through COM."""
         if self._app is not None:
             return self
 
         launched_here = False
+        progids = self._candidate_progids()
 
         def attach() -> Any:
             nonlocal launched_here
             app = None
             get_active = getattr(self._com, "GetActiveObject", None)
             if callable(get_active):
-                try:
-                    app = get_active("SldWorks.Application")
-                except Exception:
-                    app = None
+                for progid in progids:
+                    try:
+                        app = get_active(progid)
+                        if app is not None:
+                            break
+                    except Exception:
+                        app = None
             if app is None:
-                try:
-                    app = self._com.Dispatch("SldWorks.Application")
-                    launched_here = True
-                except Exception as exc:
+                last_exc: Optional[Exception] = None
+                for progid in progids:
+                    try:
+                        app = self._com.Dispatch(progid)
+                        if app is not None:
+                            launched_here = True
+                            break
+                    except Exception as exc:
+                        last_exc = exc
+                if app is None:
                     raise SolidWorksUnavailable(
-                        "SolidWorks could not be started or attached through COM: "
-                        f"{exc}.  SolidWorks must be installed and a desktop session "
-                        "must be available."
-                    ) from exc
+                        "SolidWorks could not be started or attached through COM "
+                        f"(tried {', '.join(progids)}): {last_exc}.  SolidWorks must "
+                        "be installed and a desktop session must be available."
+                    ) from last_exc
             try:
                 app.Visible = self.visible
             except Exception:
@@ -675,14 +729,10 @@ class SolidWorksSession:
                 except Exception:
                     selected = None
             if not selected:
-                # Fall back to searching common template paths
-                for candidate in (
-                    r"C:\ProgramData\SOLIDWORKS\SOLIDWORKS 2026\templates\Assembly.asmdot",
-                    r"C:\ProgramData\SOLIDWORKS\SOLIDWORKS 2026\templates\asm.asmdot",
-                ):
-                    if os.path.exists(candidate):
-                        selected = candidate
-                        break
+                # Fall back to searching installed SolidWorks templates (newest year first: 2027, 2026, ...).
+                candidates = self._find_assembly_templates()
+                if candidates:
+                    selected = candidates[0]
             if not selected:
                 raise SolidWorksUnavailable(
                     "no assembly template is configured; set SOLIDWORKS_ASSEMBLY_TEMPLATE or "

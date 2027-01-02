@@ -819,7 +819,7 @@ def _system_prompt(cfg: Dict[str, Any], backend: str = "solidcraft") -> str:
     if backend == "solidworks":
         skill = _read_local_text("solidworks_SKILL.md")
         reference = _read_local_text("solidworks_reference.md") if cfg.get("include_reference") else ""
-        product = "SolidWorks 2026 through the provided MCP tools"
+        product = "SolidWorks through the provided MCP tools"
         skill_name = "SOLIDWORKS MODELING SKILL"
         reference_name = "SOLIDWORKS MODELING REFERENCE"
         native = "`.sldprt`"
