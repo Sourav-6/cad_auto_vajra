@@ -459,18 +459,52 @@ if ($codexOk) {
     Write-Warning "[MISS] codex-acp not installed. Run: npm install -g @agentclientprotocol/codex-acp@$CodexAcpVersion"
 }
 
-# 3. SolidWorks (primary CAD engine - must already be installed & licensed)
+# 3. SolidWorks (primary CAD engine - supports 2026, 2027, and earlier via COM + Program Files)
 $swFound = $null
-foreach ($envName in @("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)")) {
-    $base = [Environment]::GetEnvironmentVariable($envName)
-    if (-not $base) { continue }
-    $hit = Get-ChildItem -Path $base -Filter "SLDWORKS.exe" -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($hit) { $swFound = $hit.FullName; break }
+$swVer = ""
+if ($env:SOLIDWORKS_EXE -and (Test-Path -LiteralPath $env:SOLIDWORKS_EXE -PathType Leaf)) {
+    $swFound = $env:SOLIDWORKS_EXE
+}
+if (-not $swFound) {
+    $progMap = @(
+        @{ ProgId = "SldWorks.Application"; Year = "" },
+        @{ ProgId = "SldWorks.Application.35"; Year = "2027" },
+        @{ ProgId = "SldWorks.Application.34"; Year = "2026" },
+        @{ ProgId = "SldWorks.Application.33"; Year = "2025" },
+        @{ ProgId = "SldWorks.Application.32"; Year = "2024" }
+    )
+    foreach ($entry in $progMap) {
+        try {
+            $clsid = (Get-ItemProperty -Path "Registry::HKEY_CLASSES_ROOT\$($entry.ProgId)\CLSID" -ErrorAction Stop)."(default)"
+            if (-not $clsid) { continue }
+            $rawSrv = [string](Get-ItemProperty -Path "Registry::HKEY_CLASSES_ROOT\CLSID\$clsid\LocalServer32" -ErrorAction Stop)."(default)"
+            if ($rawSrv -match '^"([^"]+)"') { $cand = $Matches[1] }
+            elseif ($rawSrv -match '^(.*?sldworks\.exe)') { $cand = $Matches[1].Trim() }
+            else { $cand = ($rawSrv -split '\s+')[0] }
+            if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) {
+                $swFound = $cand
+                $swVer = $entry.Year
+                break
+            }
+        } catch {}
+    }
+}
+if (-not $swFound) {
+    foreach ($envName in @("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)")) {
+        $base = [Environment]::GetEnvironmentVariable($envName)
+        if (-not $base) { continue }
+        $hit = Get-ChildItem -Path $base -Filter "SLDWORKS.exe" -Recurse -Depth 4 -ErrorAction SilentlyContinue |
+            Sort-Object { if ($_.FullName -match '(20\d{2})') { [int]$Matches[1] } else { 0 } } -Descending |
+            Select-Object -First 1
+        if ($hit) { $swFound = $hit.FullName; break }
+    }
 }
 if ($swFound) {
-    Write-Host "[OK]   SolidWorks found: $swFound"
+    if (-not $swVer -and $swFound -match '(20\d{2})') { $swVer = $Matches[1] }
+    $label = if ($swVer) { "SolidWorks $swVer" } else { "SolidWorks" }
+    Write-Host "[OK]   $label found: $swFound"
 } else {
-    Write-Warning "[NOTE] SolidWorks was not auto-detected in Program Files."
+    Write-Warning "[NOTE] SolidWorks was not auto-detected in COM registry or Program Files."
 }
 
 # 4. SolidCraft CLI (backup CAD engine)

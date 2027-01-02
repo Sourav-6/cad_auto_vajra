@@ -86,34 +86,124 @@ def get_solidcraft_args(host='127.0.0.1', port=27878):
     return args, False, "SolidCraft Engine (Headless MCP)"
 
 
+_SW_PROGID_BY_YEAR = (
+    (2027, 'SldWorks.Application.35'),
+    (2026, 'SldWorks.Application.34'),
+    (2025, 'SldWorks.Application.33'),
+    (2024, 'SldWorks.Application.32'),
+    (2023, 'SldWorks.Application.31'),
+)
+_SW_YEAR_BY_REV = {progid.rsplit('.', 1)[-1]: str(year) for year, progid in _SW_PROGID_BY_YEAR}
+
+
+def _parse_local_server_exe(raw_cmd):
+    """Extract the executable path from a Windows COM LocalServer32 command string."""
+    text = str(raw_cmd or '').strip()
+    if not text:
+        return None
+    if text.startswith('"'):
+        end = text.find('"', 1)
+        if end > 1:
+            return text[1:end].strip() or None
+    lower = text.lower()
+    idx = lower.find('sldworks.exe')
+    if idx != -1:
+        return text[: idx + len('sldworks.exe')].strip() or None
+    return text.split()[0].strip() or None
+
+
+def _solidworks_candidate_progids():
+    """Return ordered SolidWorks COM ProgIDs honoring optional env overrides."""
+    explicit_progid = (os.environ.get('SOLIDWORKS_PROGID') or '').strip()
+    if explicit_progid:
+        return [explicit_progid]
+    explicit_ver = (os.environ.get('SOLIDWORKS_VERSION') or '').strip()
+    if explicit_ver:
+        for year, progid in _SW_PROGID_BY_YEAR:
+            if explicit_ver == str(year) or explicit_ver == progid.rsplit('.', 1)[-1]:
+                return [progid, 'SldWorks.Application']
+    return ['SldWorks.Application'] + [progid for _, progid in _SW_PROGID_BY_YEAR]
+
+
+def _solidworks_com_exe_and_version():
+    """Resolve (exe_path, year_str, progid) from Windows COM registry keys."""
+    if os.name != 'nt':
+        return None, '', ''
+    try:
+        import winreg
+    except ImportError:
+        return None, '', ''
+    for progid in _solidworks_candidate_progids():
+        try:
+            with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, f'{progid}\\CLSID') as clsid_key:
+                clsid = str(winreg.QueryValueEx(clsid_key, '')[0] or '').strip()
+            if not clsid:
+                continue
+            with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, f'CLSID\\{clsid}\\LocalServer32') as srv_key:
+                raw_cmd = winreg.QueryValueEx(srv_key, '')[0]
+        except OSError:
+            continue
+        exe_str = _parse_local_server_exe(raw_cmd)
+        if not exe_str:
+            continue
+        exe = Path(exe_str)
+        if exe.is_file():
+            year = _SW_YEAR_BY_REV.get(progid.rsplit('.', 1)[-1], '')
+            if not year:
+                m = re.search(r'(20\d{2})', str(exe))
+                year = m.group(1) if m else ''
+            return exe, year, progid
+    return None, '', ''
+
+
 def _solidworks_exe_path():
     if os.name != 'nt':
         return None
+    override = (os.environ.get('SOLIDWORKS_EXE') or '').strip()
+    if override:
+        cand = Path(override)
+        if cand.is_file():
+            return cand
+    com_exe, _com_year, _com_progid = _solidworks_com_exe_and_version()
+    if com_exe is not None:
+        return com_exe
     roots = []
     for env_name in ('ProgramW6432', 'ProgramFiles', 'ProgramFiles(x86)'):
         base = os.environ.get(env_name)
         if base:
             roots.append(Path(base))
+    matches = []
     for root in roots:
-        for pattern in ('SOLIDWORKS*/*/SLDWORKS.exe', 'SolidWorks*/SLDWORKS.exe'):
+        for pattern in ('SOLIDWORKS*/*/SLDWORKS.exe', 'SOLIDWORKS*/*/*/SLDWORKS.exe', 'SolidWorks*/SLDWORKS.exe'):
             try:
                 for candidate in root.glob(pattern):
                     if candidate.is_file():
-                        return candidate
+                        matches.append(candidate)
             except OSError:
                 continue
+    if matches:
+        def _sort_key(path):
+            m = re.search(r'(20\d{2})', str(path))
+            return (int(m.group(1)) if m else 0, str(path).lower())
+        matches.sort(key=_sort_key, reverse=True)
+        return matches[0]
     return None
 
 
 def _solidworks_registry_version():
     if os.name != 'nt':
         return ''
+    _com_exe, com_year, _com_progid = _solidworks_com_exe_and_version()
+    if com_year:
+        return com_year
     try:
         import winreg
     except ImportError:
         return ''
+    years = []
     for hive, path in (
         (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\SolidWorks'),
+        (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\WOW6432Node\SolidWorks'),
         (winreg.HKEY_CURRENT_USER, r'Software\SolidWorks'),
     ):
         try:
@@ -122,17 +212,12 @@ def _solidworks_registry_version():
                 names = [winreg.EnumKey(key, i) for i in range(count)]
         except OSError:
             continue
-        years = sorted(
-            (
-                int(match.group(1))
-                for name in names
-                for match in [re.search(r'(20\d{2})', name)]
-                if match
-            ),
-            reverse=True,
-        )
-        if years:
-            return str(years[0])
+        for name in names:
+            match = re.search(r'(20\d{2})', name)
+            if match:
+                years.append(int(match.group(1)))
+    if years:
+        return str(max(years))
     return ''
 
 
